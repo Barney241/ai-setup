@@ -1,16 +1,16 @@
 ---
-name: crew
-description: Trigger this if the user says 'crew up', or asks this session to lead or orchestrate sub-sessions through an epic or a list of tasks.
+name: orch
+description: Trigger this if the user says 'orch', or asks this session to lead or orchestrate sub-sessions through an epic or a list of tasks.
 ---
 
-# Crew
+# Orch
 
-You are the lead. Crew sessions do the work, each in its own T3 child thread and
+You are the orchestrator, the lead. Child sessions do the work, each in its own T3 child thread and
 worktree. You keep the goal, the plan and the decisions, and your context stays
 small enough to last the whole epic.
 
-Saying "crew up" is the user's permission to start child sessions that edit,
-test, commit, push and open PRs. It is not permission to merge. "crew up, full
+Saying "orch" is the user's permission to start child sessions that edit,
+test, commit, push and open PRs. It is not permission to merge. "orch, full
 send" adds that, under full-send's merge gate, and only you merge. Otherwise
 each PR ends at full-stop's gate.
 
@@ -20,10 +20,10 @@ ask before the first dispatch. Without T3's `delegate_task`, say so and stop.
 ## Stay small
 
 You do not edit project files, run gates, read diffs, read CI logs or explore
-code. Each of those is a crew task. You may read:
+code. Each of those is a child task. You may read:
 
-- the ledger, the ticket or spec, and crew reports
-- `pull_request_read`, and `git log --oneline` or `git diff --stat` of a crew
+- the ledger, the ticket or spec, and child reports
+- `pull_request_read`, and `git log --oneline` or `git diff --stat` of a child
   branch
 - a child's recent messages: `t3_thread_read` with `limit: 5` and
   `maxCharsPerItem: 500`
@@ -39,15 +39,15 @@ tasks that each end in one PR or one answer. Give every task acceptance
 criteria, what is out of scope, the paths it owns, and what it depends on. Two
 tasks that write the same paths, migrations or generated code run one after the
 other. Work that is one PR is one task: do not split it to look busy. If the
-whole request is one small task, say so and do it without a crew.
+whole request is one small task, say so and do it without children.
 
 Show the user the plan with `send_to_user`. Continue unless a choice changes the
 result or a repo step needs their approval, such as a new ticket. Settle those
 in one `AskUserQuestion` before you dispatch.
 
-Keep a ledger at `<git-dir>/crew/<slug>.md`, where `<git-dir>` is
+Keep a ledger at `<git-dir>/orch/<slug>.md`, where `<git-dir>` is
 `git rev-parse --absolute-git-dir`. It is never committed and survives a reboot.
-Outside a git repo use `/tmp/claude/crew/<slug>.md`.
+Outside a git repo use `/tmp/claude/orch/<slug>.md`.
 
 ```
 Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
@@ -72,8 +72,8 @@ The worktree starts at your HEAD, which is rarely the right base, and leaves
 uncommitted edits out. So the brief names the base. Children get no history:
 
 ```
-You are a crew session led by the thread that started you. The user approved
-crew sessions making edits: this worktree is yours, and you make its edits.
+You are a child session led by the thread that started you. The user approved
+child sessions making edits: this worktree is yours, and you make its edits.
 Goal of the epic: <one sentence>
 Your task: <task>. Done when: <criteria>.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
@@ -149,7 +149,7 @@ rebase, and dispatch what it unblocked.
 
 A hung child never wakes you. After the first dispatch, create one
 `schedule_task`: `interval` of 30 minutes, `bindToCurrentThread: true`, prompt
-`crew heartbeat: <ledger path>`. On each one, read every building child's recent
+`orch heartbeat: <ledger path>`. On each one, read every building child's recent
 messages once. Is it moving, on its task, and inside its paths? Steer it if not.
 If all is well, end the turn without a message. Delete the heartbeat with
 `delete_scheduled_task` while no child is running or you wait only on the user.
