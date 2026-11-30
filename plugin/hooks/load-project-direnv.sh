@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -u
 [ -n "${CLAUDE_ENV_FILE:-}" ] || exit 0
+
+shell_defaults() {
+  echo '[ -z "${ZSH_VERSION:-}" ] || setopt no_nomatch'
+  [ ! -e /etc/NIXOS ] || echo 'export UV_PYTHON_DOWNLOADS=never UV_PYTHON="${UV_PYTHON:-$(command -v python3)}"'
+}
+grep -qs no_nomatch "$CLAUDE_ENV_FILE" || shell_defaults >> "$CLAUDE_ENV_FILE"
+
 command -v direnv >/dev/null || exit 0
 cd "${CLAUDE_PROJECT_DIR:-$PWD}" || exit 0
 main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
@@ -35,6 +42,9 @@ if [ -n "$exports" ]; then
   umask 077
   mkdir -p "$exports_dir"
   printf '%s\n' "$exports" > "$exports_file"
-  printf 'if [ -r %q ]; then . %q; fi\n' "$exports_file" "$exports_file" > "$CLAUDE_ENV_FILE"
+  {
+    printf 'if [ -r %q ]; then . %q; fi\n' "$exports_file" "$exports_file"
+    shell_defaults
+  } > "$CLAUDE_ENV_FILE"
 fi
 warn_when_inlined_env_is_large

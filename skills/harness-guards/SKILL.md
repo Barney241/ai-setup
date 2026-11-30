@@ -58,9 +58,6 @@ string.
 - A `cd` outside the working directories moves later calls there, and "no such
   file" then looks like a missing file. Run a command elsewhere in a subshell:
   `(cd <dir> && …)`.
-- `git push -u` can fail on a busy or read-only `.git/config`. Push without
-  `-u`, then run `git branch --set-upstream-to=origin/<branch>` with the bypass:
-  PR tools report an unpushed branch without it.
 
 ## E2BIG on every Bash call
 
