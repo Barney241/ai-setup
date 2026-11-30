@@ -69,10 +69,14 @@ worktrees of a repo share one file.
   `dangerouslyDisableSandbox`. For a long job that needs the bypass, start it
   detached from a foreground call
   (`setsid nohup bash -c '…; touch /tmp/claude/<job>.done' >
-  /tmp/claude/<job>.log 2>&1 < /dev/null & disown`), then wait with one Monitor call whose
-  until-condition is the `.done` file. In a repo with an `.envrc`, run the job as
+  /tmp/claude/<job>.log 2>&1 < /dev/null & disown`), then wait with one
+  `run_in_background: true` Bash call that loops until the `.done` file exists
+  (not Monitor: the sleep-poll hook sees it as foreground Bash and blocks it).
+  Under T3, pass the id that call returned to `t3_background_wait` as
+  `taskIds: ["<id>"]`. Skip it when the task has already finished: it rejects finished,
+  Agent and delegate ids. In a repo with an `.envrc`, run the job as
   `direnv exec <worktree> …` inside that `bash -c`: a detached shell does not inherit the
-  dev shell, so tools like linters are missing or stale. Never poll from a Bash call with `sleep`, `until` or
+  dev shell, so tools like linters are missing or stale. Never poll from a foreground Bash call with `sleep`, `until` or
   `for i in $(seq …)` loops: they keep the session alive for hours and re-read
   its whole context on every turn. A T3 restart or reboot kills detached jobs,
   so a missing `.done` after a restart means rerun, not wait.
@@ -83,6 +87,9 @@ worktrees of a repo share one file.
   `hosts.yml`, or use the Actions runs/jobs API.
 - `gh repo clone` can fail inside the sandbox on SSH config permissions. Clone
   over HTTPS instead.
+- zsh aborts on an unmatched glob: quote `--include='*.go'` and any `find` or
+  `grep` pattern. `uv` downloads a Python that NixOS cannot run: set
+  `UV_PYTHON_DOWNLOADS=never` and `UV_PYTHON="$(which python3)"`.
 - Nix commands need the daemon socket, which the sandbox blocks. Run them with
   the sandbox bypass.
 - Playwright: `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` points at a Nix-built

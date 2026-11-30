@@ -19,9 +19,9 @@ DETACHED_LAUNCH = re.compile(COMMAND_START + r"(setsid|nohup|systemd-run)\s")
 HINT = (
     "A foreground sleep loop holds the turn and replays the whole context on every wake-up. "
     "A background Bash task re-invokes you when it exits, so never poll its output file. "
-    "To wait on a detached job, have it touch a .done file and wait with one Monitor call on that file, "
-    "or run the same loop with run_in_background: true. "
-    "Under T3, wait on a background task with t3_background_wait."
+    "To wait on a detached job, have it touch a .done file and run the until-loop on that file in one Bash call "
+    "with run_in_background: true. Not in Monitor: hooks see Monitor calls as foreground Bash, so this blocks them too. "
+    "Under T3, then call t3_background_wait with taskIds: [\"<id that Bash call returned>\"]."
 )
 
 

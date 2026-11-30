@@ -54,7 +54,7 @@ unresolved threads, PR closed), and 2 on bad input.
   Macroscope.
 - `any-change`: exit on the first event.
 
-In Claude Code, run it with the Monitor tool (`timeout_ms: 3600000`), so each
+In Claude Code, run it with the Monitor tool (`timeout_ms: 1800000`, re-arm on expiry), so each
 line wakes you. Without a monitor, run it as one long command. It ends on its
 own.
 

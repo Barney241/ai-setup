@@ -17,6 +17,8 @@ SLICING_READERS = {"head", "tail"}
 
 SPLIT_OPERATORS = re.compile(r"\|\||&&|[;|&\n]")
 
+OUTPUT_REDIRECT = re.compile(r"\d?>>?\s*[^\s<>|;&'\"]+")
+
 COUNT_FLAG = re.compile(r"^-(\d+)$")
 
 GLOB_CHARS = "*?["
@@ -120,7 +122,7 @@ def check_bash(command):
         return
     in_papercuts_directory = False
     for segment in SPLIT_OPERATORS.split(command):
-        tokens = tokens_of(segment.strip())
+        tokens = tokens_of(OUTPUT_REDIRECT.sub(" ", segment).strip())
         if not tokens:
             continue
         if tokens[0] in {"cd", "pushd"}:
