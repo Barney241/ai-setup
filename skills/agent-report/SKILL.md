@@ -28,8 +28,9 @@ To close the gaps: <the exact next queries>
 
 ## Rules
 
-1. One row per tool call that fed the answer, with the exact query or
-   arguments, not a paraphrase.
+1. Group by source and query pattern rather than logging every trivial shell or
+   file step; include the exact query or arguments for each data source that
+   fed a number or claim.
 2. `Complete?` is `NO, hit <limit>` whenever the result count equals the
    limit passed or the tool's default cap. Rows from a truncated result are a
    sample: never present them as a total or a rate.

@@ -72,8 +72,6 @@ A `blocker` without evidence does not get published.
   saw it.
 - Delete a finding only when you can point at what disproves it. "I could not
   verify this" is a reason to keep it.
-- A checker that keeps everything proves nothing. Now and then plant a
-  fabricated finding and confirm it gets caught.
 
 ## Scope
 

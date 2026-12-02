@@ -17,8 +17,10 @@ review command. Preflight:
   `git diff --stat` for unrelated files.
 - A ticket pattern is configured: take the ticket from the branch name. If
   none is found, ask. Never guess one.
-- Run the repo's checks (`prove`) and its pre-PR review command, if any.
-  Fix once; if a gate is still red, report instead of filing.
+- Run the repo's checks (`prove`) and its pre-PR review command, if any —
+  unless they already passed on this exact HEAD in the current session. Fix
+  once; if a gate is still red, report instead of filing.
+- If the repo ships its own `open-pr` skill, follow that instead.
 - Use `.github/pull_request_template.md` when the repo has one.
 - The description reports only checks that actually ran.
 

@@ -6,8 +6,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import otlp
-
 COMMAND_START = r"(^|[\s;&|('\"])"
 
 LOOP = re.compile(COMMAND_START + r"(until|while|for)\s")
@@ -43,6 +41,7 @@ def main():
         sys.exit(0)
     if not is_foreground_sleep_poll(payload.get("tool_input") or {}):
         sys.exit(0)
+    import otlp
     otlp.emit("hook_block", {"session.id": payload.get("session_id", ""), "hook": "block-sleep-poll", "reason": "foreground sleep loop"})
     print("BLOCKED: a foreground polling loop with sleep.", file=sys.stderr)
     print(HINT, file=sys.stderr)

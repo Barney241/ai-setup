@@ -1,6 +1,6 @@
 {
   "model": "sonnet",
-  "effortLevel": "high",
+  "effortLevel": "medium",
   "modelSettings": {
     "claude-fable-5-1": {
       "effortLevel": "high"
@@ -12,9 +12,9 @@
       "effortLevel": "high"
     }
   },
-  "advisorModel": "opus",
+  "advisorModel": null,
   "autoCompactEnabled": true,
-  "autoCompactWindow": 300000,
+  "autoCompactWindow": 200000,
   "autoMemoryEnabled": false,
   "autoDreamEnabled": false,
   "claudeMdExcludes": [
@@ -42,8 +42,9 @@
   "askUserQuestionTimeout": "never",
   "skipWorkflowUsageWarning": true,
   "env": {
-    "BASH_MAX_OUTPUT_LENGTH": "15000",
-    "MAX_MCP_OUTPUT_TOKENS": "10000"
+    "BASH_MAX_OUTPUT_LENGTH": "12000",
+    "MAX_MCP_OUTPUT_TOKENS": "10000",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
   },
   "enabledPlugins": {
     "github@claude-plugins-official": false,

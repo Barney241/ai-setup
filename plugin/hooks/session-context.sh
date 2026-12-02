@@ -12,11 +12,26 @@ cwd=$(jq -r '.cwd // empty' <<<"$input")
 common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 case "$common" in
   */.git) project=$(basename "$(dirname "$common")") ;;
-  *) project=$(basename "$cwd") ;;
+  *)
+    if [[ "$cwd" =~ /\.t3/worktrees/([^/]+)(/|$) ]]; then
+      project="${BASH_REMATCH[1]}"
+    elif [[ "$cwd" =~ /([^/]+)/\.claude/worktrees/ ]]; then
+      project="${BASH_REMATCH[1]}"
+    else
+      project=$(basename "$cwd")
+    fi
+    ;;
 esac
 branch=$(git -C "$cwd" branch --show-current 2>/dev/null)
 t3_thread="${T3CODE_THREAD_ID:-}"
 t3_title=$(python3 "$(dirname "$0")/t3-title.py" 2>/dev/null)
+
+state_file="/tmp/ai-setup-ctx-${session}.state"
+state_key="${project}|${branch}|${t3_thread}|${t3_title}"
+if [ -f "$state_file" ] && [ "$(cat "$state_file" 2>/dev/null)" = "$state_key" ]; then
+  exit 0
+fi
+printf '%s' "$state_key" > "$state_file" 2>/dev/null || true
 
 payload=$(jq -n \
   --arg session "$session" --arg project "$project" --arg branch "$branch" \
@@ -42,7 +57,7 @@ payload=$(jq -n \
     }]
   }')
 
-curl --silent --output /dev/null --max-time 2 \
+(curl --silent --output /dev/null --max-time 2 \
   --header 'Content-Type: application/json' \
-  --data-binary "$payload" "$endpoint/v1/logs"
+  --data-binary "$payload" "$endpoint/v1/logs" &) >/dev/null 2>&1
 exit 0

@@ -43,46 +43,34 @@ one appears.
 ## Steps
 
 Repo settings (base branch, checks, gating bots, merge method) come from
-`.agents/ai-setup.md` when it exists.
+`.agents/ai-setup.md` when it exists. Repo-specific PR/review skills (such as
+`open-pr`, `watch-pr`, `review-swarm`) win over generic ones.
 
-1. **Finish the change.** Complete the goal from the user's request with the
-   smallest change that works. Fix the case that happened, not every case
-   that could. If you are on the default branch, create a branch first.
-2. **Prove it.** Get proof for every change you made with the `prove` skill.
-   See "Proof".
-3. **Get feedback.** Use the `sol-loop` skill to verify changes. If the user
-   also said "council", use `council` instead.
-4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Add one short line to the description that says how you proved
-   the change.
-5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
-   failures. Get proof for each fix before you push it.
+1. **Finish the change.** Complete the goal with the smallest change that works.
+   Create a branch first if on the default branch.
+2. **Prove it.** Follow `prove` for every change you made (direct command output,
+   reproduction, or downscaled UI check). Ask if you cannot prove it.
+3. **Get feedback.** Skip review only for trivial format/rename/doc-only diffs
+   (<30L, no risk paths). Otherwise run the repo's review skill or `sol-loop`
+   (or `council` if requested or touching risk paths: migrations, auth, billing,
+   wire contracts).
+4. **File the PR** with the repo's `open-pr` skill, else `file-pr`. Rebase/sync
+   with the base branch first and add one short proof line to the description.
+   Do not re-run `prove` or pre-PR review inside `file-pr` if already green on
+   this exact HEAD.
+5. **Babysit the PR in a fresh lightweight thread** (preferred in T3 when your
+   context exceeds ~120k tokens): launch a fresh thread bound to the same
+   worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree", worktreePath: ...}`)
+   carrying only the PR URL, branch, head SHA, proof summary, and merge/stop mode,
+   so it watches via `watch-pr` / `babysit-pr` and fixes CI/review findings at low
+   context, then settle this implementation thread (`t3_thread_organize: settle`).
+   If staying in this thread (e.g. small <120k context or outside T3), run
+   `watch-pr` / `babysit-pr` directly via `watch_pull_request`.
 6. **Merge** when the merge gate passes.
-7. **Report** in your final message: the PR link, the merge commit, your proof,
-   and each decision you made for the user.
+7. **Report** the PR link, merge commit, proof, and decisions made.
 
-Stay active from step 1 to step 7. If you end your turn while checks or bots are
-pending, the work stops, because nobody will prompt you again. Wait with the
-watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
-Code that is `watch_pull_request`. If you stop before the merge, call
-`unwatch_pull_request` first.
-
-## Proof
-
-Proof is evidence you observed yourself in this session: command output, a
-reproduction, a screenshot. Use the most direct proof the change allows:
-
-- Reproduce the original failure, apply the fix, then watch the same
-  reproduction pass.
-- Run the checks that the repo's CI runs (typecheck, lint, tests).
-- Add one focused test that fails without the fix, when the behavior has none
-  and the repo has a test setup.
-- For UI and runtime behavior, run the app and look at the change. Green mocked
-  tests do not prove that the user experience works. Attach screenshots to the
-  PR when they help and you have a way to upload them.
-
-When you cannot find a way to prove a change, you do not have full confidence.
-Ask the user.
+Stay active until handed off to the fresh watcher thread or merged. If stopping
+before merge in this thread, call `unwatch_pull_request` first.
 
 ## Merge gate
 

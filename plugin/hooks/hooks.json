@@ -4,19 +4,7 @@
       {
         "matcher": "Read|Edit|MultiEdit|Write|NotebookEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/block-secrets.py\"", "timeout": 10 }
-        ]
-      },
-      {
-        "matcher": "Read|Bash",
-        "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/block-papercuts-dump.py\"", "timeout": 10 }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/block-sleep-poll.py\"", "timeout": 10 }
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-guards.py\"", "timeout": 10 }
         ]
       }
     ],

@@ -10,6 +10,11 @@ right.
 
 ## Waiting
 
+If the repo ships its own PR-watch skill (such as `watch-pr`), follow that
+instead of this skill. When handing off from a heavy implementation session
+(>120k context) in T3, launch a fresh lightweight thread on the same worktree
+to own watching and fixes, and settle the implementation thread.
+
 Never write your own watcher, polling loop, or `sleep` loop. Use one watcher
 per PR: `watch_pull_request` in T3 Code, `pr-wait` everywhere else. Never run
 both on the same PR. Every watcher on a GitHub account shares one rate limit.

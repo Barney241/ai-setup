@@ -29,10 +29,12 @@ full row before calling the work done.
   watch the same reproduction pass.
 - **A green task is not proof tests ran.** Read the counts: test result files,
   the `ok`/`PASS` lines, the number of tests executed. Zero tests is a failure.
-- **A new test must fail without the fix.** Prove it on the base: check the
-  base out into a disposable worktree
-  (`git worktree add <scratch> <merge-base>`), copy the new test in, watch it
-  fail. Remove the worktree after.
+- **A new regression test must fail without the fix.** Prefer TDD order (write
+  the failing test before the fix) or an in-worktree revert/mutation check so
+  you prove failure without a cold build; use a disposable merge-base worktree
+  (`git worktree add <scratch> <merge-base>`) only when an in-worktree check is
+  unsafe. Skip merge-base worktree checks for pure greenfield symbols that do
+  not exist on base (use a mutation check on the new logic instead).
 - **Never weaken an expectation to make a test pass.** If the app is wrong,
   fix the app.
 - **Drive it live when it can be driven.** Real request, real rows, real logs,
@@ -61,9 +63,13 @@ Pick the first that is available:
 
    Prefer the test runner over a standalone node script.
 
-Check every variant the change touches: locales, themes, viewport sizes,
-logged in and out. Save screenshots under `$TMPDIR` and show them to the user
-by absolute path. Attach them to the PR when the harness can upload.
+Check every variant the change actually affects: both themes when CSS, layout,
+or colors changed; both locales when copy, i18n, or text-width layout changed;
+key viewports and auth states when responsive/auth behavior changed. Downscale
+screenshots before reading (`≤1024px` JPEG, ~30KB instead of 600KB raw PNG) or
+inspect them in a disposable vision subagent so raw images never bloat the main
+context. Save screenshots under `$TMPDIR` and show them to the user by absolute
+path. Attach them to the PR when the harness can upload.
 
 ## 5. Running the stack
 

@@ -32,6 +32,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `cut-release` | "cut a release" | Version, gates that mirror prod, tag, notes, deploy, health checks. |
 | `retro` | "retro" | Why did the agent do that? A better next prompt, and a patch to the skill. |
 | `fleet-analytics` | "fleet analytics", "how much did I use" | Answers usage questions from the fleet telemetry store. |
+| `harness-audit` | "harness audit", "audit my ai usage" | Deep audit of token/context bloat, gate timelines, local transcripts, and global/repo AI setups. |
 | `proxy-hub` | "proxy hub", "cliproxy" | Answers quota, usage and failure questions from CLIProxy Hub, my LLM proxy. |
 | `harness-guards` | (automatic) | What to do when the sandbox, a worktree guard or dcg rejects a command. |
 | `agent-report` | (automatic) | Coverage block for investigation subagents. |

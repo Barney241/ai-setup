@@ -26,9 +26,11 @@ PR still belongs in the product.
 ## Establish the PR's intent
 
 Resolve the PR and record its URL, state, base, head repository and branch,
-current head SHA, author, checks, and review state. Read the title, body, linked
-issues, commits, review threads, and complete diff. State the smallest coherent
-goal the PR was trying to accomplish before judging its implementation.
+current head SHA, author, checks, and review state. Start with the title, body,
+linked issues, commit list, review threads, and `git diff --stat` — inspect full
+file diffs selectively for touched paths instead of dumping large diffs wholesale
+into context. State the smallest coherent goal the PR was trying to accomplish
+before judging its implementation.
 
 Fetch the latest remote base and PR head. Use the PR's actual base branch,
 usually `main`, rather than assuming the local branch is current. Record the

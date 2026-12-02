@@ -225,9 +225,6 @@ refresh_claude_plugin() {
 
 register_codex_mcp() {
   has codex || return 0
-  if has playwright-mcp && ! codex mcp get playwright >/dev/null 2>&1; then
-    codex mcp add playwright -- playwright-mcp --headless >/dev/null && say "registered playwright MCP for codex"
-  fi
   if [ -n "$AI_SETUP_TELEMETRY_QUERY_URL" ] && ! codex mcp get ai-setup-telemetry >/dev/null 2>&1; then
     codex mcp add ai-setup-telemetry -- ai-setup telemetry-mcp >/dev/null && say "registered telemetry MCP for codex"
   fi
@@ -348,6 +345,34 @@ configure_claude_settings() {
   chmod --reference="$CLAUDE_SETTINGS" "$updated"
   mv "$updated" "$CLAUDE_SETTINGS"
   say "updated managed Claude settings"
+}
+
+configure_codex_settings() {
+  local updated
+  [ -f "$CODEX_CONFIG" ] || return 0
+  updated="$(mktemp "$CODEX_CONFIG.XXXXXX")"
+  python3 - "$CODEX_CONFIG" "$updated" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src).read()
+line = "model_auto_compact_token_limit = 200000"
+if re.search(r"^model_auto_compact_token_limit\s*=", text, re.M):
+    new_text = re.sub(r"^model_auto_compact_token_limit\s*=.*$", line, text, count=1, flags=re.M)
+else:
+    m = re.search(r"^\[", text, re.M)
+    if m:
+        new_text = text[:m.start()].rstrip("\n") + "\n" + line + "\n\n" + text[m.start():]
+    else:
+        new_text = text.rstrip("\n") + "\n" + line + "\n"
+open(dst, "w").write(new_text)
+PY
+  if cmp -s "$updated" "$CODEX_CONFIG"; then
+    unlink "$updated"
+    return 0
+  fi
+  chmod --reference="$CODEX_CONFIG" "$updated"
+  mv "$updated" "$CODEX_CONFIG"
+  say "updated managed Codex settings"
 }
 
 codex_telemetry_block() {
@@ -620,6 +645,7 @@ cmd_sync() {
   register_antigravity_mcp
   register_claude_hub_mcp
   configure_claude_telemetry
+  configure_codex_settings
   configure_codex_telemetry
   configure_antigravity_telemetry
   sync_claude_accounts

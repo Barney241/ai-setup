@@ -148,11 +148,13 @@ rebase, and dispatch what it unblocked.
 ### Heartbeat
 
 A hung child never wakes you. After the first dispatch, create one
-`schedule_task`: `interval` of 30 minutes, `bindToCurrentThread: true`, prompt
-`orch heartbeat: <ledger path>`. On each one, read every building child's recent
-messages once. Is it moving, on its task, and inside its paths? Steer it if not.
-If all is well, end the turn without a message. Delete the heartbeat with
-`delete_scheduled_task` while no child is running or you wait only on the user.
+`schedule_task`: `interval` of 60 minutes (or `freshSession: true` reading the
+ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
+On each one, read every building child's recent messages once (`limit: 5`,
+`maxCharsPerItem: 500`). Is it moving, on its task, and inside its paths? Steer
+it if not. If all is well, end the turn without a message. Delete the heartbeat
+with `delete_scheduled_task` while no child is running or you wait only on the
+user.
 
 ## Stay on task
 

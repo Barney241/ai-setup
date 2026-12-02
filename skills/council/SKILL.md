@@ -11,12 +11,11 @@ fixes until reviews return. If the user wants to discard the implementation
 and explore new ideas, skip fixes to code being replaced.
 
 Bring in three delegates to help with the user's request, usually for review
-or feedback. Use one strong model from each of three different providers, at
-high reasoning effort. If the user's instructions name council members, use
-those: the model roster in the global rules names the default seats (Claude
-Opus on `claudeAgent`, GPT Sol on `codex`, Gemini Neon on `antigravity`).
-Otherwise pick the latest flagship model from each provider. Give every
-delegate the `precision-review` contract for code reviews.
+or feedback. Use the default seats from the global model roster:
+`Claude Opus (low effort)` on `claudeAgent`, `GPT Sol (high)` on `codex`, and
+`Gemini Neon (high)` on `antigravity`. If the user's instructions name specific
+seats or efforts, use those. Give every delegate the `precision-review` contract
+for code reviews.
 
 In T3 Code, use `orchestrator_capabilities` to resolve the models, then
 `delegate_task` to start one delegate per model in parallel. Elsewhere, use
@@ -57,8 +56,9 @@ If the PR is open, edit the description. Do not post a comment for this.
 If there is no PR, put the same results in the final reply only.
 
 If you agree with their recommendations, make the changes and request a fresh
-review after. Continue this process until all delegates are satisfied with the
-outcome.
+review after. **Cap at 2 rounds by default.** If blockers or `should` findings
+remain after round 2, summarize the remaining open items and ask the user via
+`AskUserQuestion` before starting round 3+.
 
 Do not let repeated reviews result in scope creep. It is your job to fight to
 keep scope limited.

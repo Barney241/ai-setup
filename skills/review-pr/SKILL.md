@@ -24,9 +24,10 @@ a cross-PR check.
 
 Seats come from the model roster in the global rules. Resolve IDs with
 `orchestrator_capabilities`; never hardcode them. Default is the `council`
-skill: Claude Opus, GPT Sol, Gemini Neon, high effort. "Sol" alone means the
-Sol seat only. One `delegate_task` per seat, `role: "review"`, async, each
-covering all the PRs. A very large PR may get its own delegate per seat.
+skill: Claude Opus (`low` effort), GPT Sol (`high`), Gemini Neon (`high`). "Sol"
+alone means the Sol seat only. One `delegate_task` per seat, `role: "review"`,
+async, each covering all the PRs. A very large PR may get its own delegate per
+seat.
 
 A seat that is unavailable or out of quota is reported as missing. Never
 substitute a model.

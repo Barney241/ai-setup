@@ -7,8 +7,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import otlp
-
 MAX_READ_LINES = 80
 
 WHOLE_FILE_READERS = {"cat", "less", "more", "bat", "view", "nl", "tac", "strings", "xxd", "od"}
@@ -37,6 +35,7 @@ SESSION = {"id": ""}
 
 
 def block(what):
+    import otlp
     otlp.emit("hook_block", {"session.id": SESSION["id"], "hook": "block-papercuts-dump", "reason": what})
     print(f"BLOCKED: {what}", file=sys.stderr)
     print(HINT, file=sys.stderr)

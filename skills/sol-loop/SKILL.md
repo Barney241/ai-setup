@@ -92,8 +92,10 @@ small cost is a nit, whatever label it came with.
 - Disagree: say why, with evidence (file:line, test, output).
 - Out of scope or nit: decline in one line. List as follow-up.
 
-Update the ledger. Re-run checks and `git diff --shortstat <base>`. If
-review grew the diff, cut first. Do not agree just to end the loop.
+Update the ledger. Run targeted tests/checks for the files touched during
+intermediate polish rounds, plus `git diff --shortstat <base>`. Always run the
+full covering check matrix once after the final round approves before pushing.
+If review grew the diff, cut first. Do not agree just to end the loop.
 
 ## 4. Next round
 

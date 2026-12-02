@@ -1,47 +1,51 @@
 ---
 name: full-stop
-description: Trigger this if the user says 'full stop', even as a closing "Full stop." that reads like emphasis.
+description: Trigger when the user explicitly requests "full stop" mode (autonomous build, prove, review, open PR, babysit until green, never merge). Do not trigger on rhetorical closing emphasis like "That's wrong. Full stop."
 ---
 
 # Full Stop
 
-Do the same work as `full-send`, but stop with the PR ready for the user to merge.
-Never merge it.
+Autonomous end-to-end delivery that stops with the PR green and ready for the
+user to merge. Never merge it.
 
-Read [full-send](../full-send/SKILL.md) and follow its workflow, proof rules,
-review, and babysitting steps. An explicit "full stop" request authorizes that
-work without a separate "full send" request. That includes full-send's
-testing permission. A "full stop" request is the permission for the test
-methods Proof needs, even when a project file says to ask first, for
-example before computer use. Use those methods directly. Its merge
-permission does not apply. The overrides below take precedence.
+## Permissions & overrides
 
-## No merging
+An explicit "full stop" request authorizes testing methods needed for `prove`
+(dev servers, browser/Playwright, simulators, live checks) without asking first,
+plus commit, push, rebase/sync, and `--force-with-lease` on this task's branch
+(respect repo history rules in `.agents/ai-setup.md` / `watch-pr`).
 
-You may commit, push, rebase, fix conflicts, and use `--force-with-lease` on
-this task's branch. Never merge, enable auto-merge, enter a merge queue, push
-to the default branch, bypass branch protection, or delegate those actions.
+**No merging:** Never merge, enable auto-merge, enter a merge queue, push to
+the default branch, bypass branch protection, or delegate those actions.
+Disable existing auto-merge before starting and check again before each push.
 
-Disable existing auto-merge and remove the PR from any merge queue before
-work begins; check again before each push. Report these changes. If you
-cannot prevent automatic merging, report the blocker before proceeding.
+## Workflow
+
+Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
+`watch-pr`, `review-swarm`) win over generic ones.
+
+1. **Finish the change** with the smallest diff that solves the goal. Branch
+   first if on the default branch.
+2. **Prove it** with `prove` (direct observed evidence).
+3. **Review** with the repo's review skill or `sol-loop` (`council` if requested
+   or touching risk paths). Skip only for trivial format/rename/doc diffs (<30L,
+   no risk paths).
+4. **Open the PR** with `open-pr` (else `file-pr`), noting proof in the body.
+   Do not re-run `prove`/review if already green on this exact HEAD.
+5. **Babysit to green PR:** in T3, if this thread's context exceeds ~120k
+   tokens, hand off watching & CI/review fixes to a **fresh lightweight thread**
+   (`t3_thread_launch` on `existing_worktree`) with the PR URL, head SHA, proof
+   summary, and strict "no merge, stop when green" instructions, then settle
+   this thread (`t3_thread_organize: settle`). Otherwise watch directly with
+   `watch-pr` / `babysit-pr` (`watch_pull_request`).
 
 ## Stop at the gate
 
-Use full-send's merge gate as the readiness check. Replace its merge and
-final report steps with a handoff. Proof and review must cover the final diff;
-recheck behavior changes and meaningful conflict fixes before handoff.
+Readiness requires on the latest head: proof covers the final diff, required CI
+green, gating review bots settled, no human changes requested, branch mergeable
+and not behind conflicting base commits, PR open, non-draft, auto-merge off.
 
-Fetch the target branch and check the live PR's head, base, checks, reviews,
-and mergeability. Confirm it is open, not a draft, and not set to merge
-without the user. If someone else merged it, report that instead.
-
-- **Ready to merge:** the merge gate passes. Leave the PR open and unmerged.
-- **Waiting for required approval:** only human approval remains. Confirm
-  that this is the actual blocker.
-- **Blocked:** explain what prevents readiness, what you tried, and what is
-  needed. Follow full-send's rules for asking the user.
-
-In T3 Code, call `unwatch_pull_request` before the handoff or a question.
-Report the PR link, final head, verdict, proof, reviewer outcome, and remaining
-risks. State whether the PR is still open and unmerged.
+- **Ready / waiting for human approval / blocked:** in T3 call
+  `unwatch_pull_request` before handing back or asking via `AskUserQuestion`.
+- Report: PR link, final head, verdict, proof, reviewer outcome, remaining
+  risks, and confirm the PR is still open and unmerged.

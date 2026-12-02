@@ -96,10 +96,12 @@ At each checkpoint:
   rate, latency, queue depth, whatever the repo lists.
 - At checkpoints 2 and 4, repeat the real user action.
 
-Wait between checkpoints with one background command that sleeps until the
-next one is due and then exits (in Claude Code, `run_in_background`; it wakes
-you when it ends). Never poll in a loop and never end your turn while
-checkpoints remain, or nobody wakes you. Stay quiet at a clean checkpoint.
+In T3 Code, prefer one-shot `schedule_task` runs (`type: "once"`,
+`freshSession: true`) for the 15m, 30m, and 1h checkpoints (passing release tag,
+commit, and deploy table) so a large implementation session does not stay open
+for an hour. Outside T3, wait between checkpoints with one background sleep
+command (`run_in_background`). Never poll in a loop. Stay quiet at a clean
+checkpoint.
 
 When a checkpoint fails, stop waiting and report at once: what broke, since
 when, the evidence, and the rollback option (redeploy the previous release

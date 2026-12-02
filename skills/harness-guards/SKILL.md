@@ -1,6 +1,6 @@
 ---
 name: harness-guards
-description: Use when a shell command is rejected by the sandbox, a worktree guard, a permission rule, or dcg, when every Bash call fails with E2BIG, before running a long or background job, and when working across git worktrees.
+description: Use when a shell command is rejected by the sandbox, a worktree guard, a permission rule, or dcg, or when Bash fails with E2BIG.
 ---
 
 # Harness guards
