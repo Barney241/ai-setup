@@ -16,6 +16,8 @@ GLOBAL_RULES="$AI_SETUP_DIR/global/AGENTS.md"
 MANAGED_CLAUDE_SETTINGS="$AI_SETUP_DIR/global/claude-settings.json"
 MANAGED_SETTINGS_MERGE="$AI_SETUP_DIR/global/merge-settings.jq"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+CLAUDE_ACCOUNTS_DIR="$STATE_DIR/claude-accounts"
+SHARED_CLAUDE_ENTRIES=(CLAUDE.md skills agents plugins commands)
 CODEX_CONFIG="$HOME/.codex/config.toml"
 ANTIGRAVITY_HOOKS="$HOME/.gemini/config/hooks.json"
 CODEX_TELEMETRY_BEGIN="# ai-setup telemetry begin"
@@ -53,6 +55,10 @@ usage: ai-setup <command>
   query <sql>     run read-only SQL against the fleet telemetry store
   report [name] [days]  run a telemetry report, or list them
   hub [tool] [name=value ...]  ask the proxy hub: health, accounts, users, usage, recent-requests, request
+  claude-account add <name> [--email <email>] [--hub]
+                  add a second Claude account (or one routed through the proxy hub) in ~/.claude-<name>
+  claude-account list
+                  list the extra Claude accounts and who each is signed in as
   status          checkout state, last sync, linked skills
   doctor          check tools, auth and links on this host
   path            print the checkout path
@@ -470,6 +476,133 @@ cmd_hub_mcp() {
   hub_client --mcp
 }
 
+claude_account_dir() {
+  printf '%s/.claude-%s' "$HOME" "$1"
+}
+
+link_shared_claude_entries() {
+  local dir="$1" entry source target
+  for entry in "${SHARED_CLAUDE_ENTRIES[@]}"; do
+    source="$HOME/.claude/$entry"
+    target="$dir/$entry"
+    [ -e "$source" ] || continue
+    if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then
+      continue
+    fi
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      warn "skipping $target: exists and is not linked to $source"
+      continue
+    fi
+    ln -s "$source" "$target"
+  done
+}
+
+write_claude_account_settings() {
+  local dir="$1" overrides="$2" updated
+  [ -f "$CLAUDE_SETTINGS" ] || return 0
+  updated="$(mktemp "$dir/settings.json.XXXXXX")"
+  if ! jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS" "$overrides" > "$updated"; then
+    unlink "$updated"
+    warn "could not merge settings for $dir"
+    return 0
+  fi
+  if [ -f "$dir/settings.json" ] && cmp -s "$updated" "$dir/settings.json"; then
+    unlink "$updated"
+    return 0
+  fi
+  mv "$updated" "$dir/settings.json"
+  say "updated $dir/settings.json"
+}
+
+sync_claude_account() {
+  local name="$1" dir
+  dir="$(claude_account_dir "$name")"
+  mkdir -p "$dir"
+  link_shared_claude_entries "$dir"
+  write_claude_account_settings "$dir" "$CLAUDE_ACCOUNTS_DIR/$name.json"
+  CLAUDE_CONFIG_DIR="$dir" register_claude_hub_mcp
+}
+
+sync_claude_accounts() {
+  local overrides
+  for overrides in "$CLAUDE_ACCOUNTS_DIR"/*.json; do
+    [ -f "$overrides" ] || continue
+    sync_claude_account "$(basename "$overrides" .json)"
+  done
+}
+
+write_hub_overrides() {
+  local file="$1" key
+  [ -n "$AI_SETUP_HUB_URL" ] || die "the proxy hub is not configured on this host"
+  [ -t 0 ] || die "--hub asks for your hub access key; run it in a terminal"
+  read -rsp 'Your hub access key (hub dashboard > People > your keys): ' key
+  printf '\n'
+  [ -n "$key" ] || die "no hub access key given"
+  HUB_KEY="$key" jq -n --arg url "$AI_SETUP_HUB_URL" \
+    '{env: {ANTHROPIC_BASE_URL: $url, ANTHROPIC_AUTH_TOKEN: env.HUB_KEY}}' > "$file"
+}
+
+add_claude_account() {
+  local name="${1:-}" email="" hub=false dir overrides login
+  [ -n "$name" ] || die "usage: ai-setup claude-account add <name> [--email <email>] [--hub]"
+  shift
+  case "$name" in *[!a-z0-9-]* | -*) die "account name must be lowercase letters, digits and dashes" ;; esac
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --email) [ "$#" -ge 2 ] || die "--email needs an address"; email="$2"; shift 2 ;;
+      --hub) hub=true; shift ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  dir="$(claude_account_dir "$name")"
+  overrides="$CLAUDE_ACCOUNTS_DIR/$name.json"
+  mkdir -p "$CLAUDE_ACCOUNTS_DIR"
+  chmod 700 "$CLAUDE_ACCOUNTS_DIR"
+  (
+    umask 077
+    if $hub; then
+      write_hub_overrides "$overrides"
+    else
+      printf '{}\n' > "$overrides"
+    fi
+  )
+  sync_claude_account "$name"
+  if ! $hub; then
+    has claude || die "claude is not installed on this host"
+    login="claude auth login --claudeai"
+    [ -z "$email" ] || login="$login --email $(printf '%q' "$email")"
+    CLAUDE_CONFIG_DIR="$dir" sign_in "Claude account $name" "claude auth status" "$login"
+  fi
+  say "Claude account $name lives in $dir"
+  say "in T3 Code: Settings > Providers > add Claude, set its CLAUDE_CONFIG_DIR path to $dir"
+}
+
+list_claude_accounts() {
+  local overrides name dir who
+  for overrides in "$CLAUDE_ACCOUNTS_DIR"/*.json; do
+    [ -f "$overrides" ] || continue
+    name="$(basename "$overrides" .json)"
+    dir="$(claude_account_dir "$name")"
+    if jq -e '.env.ANTHROPIC_BASE_URL' "$overrides" >/dev/null; then
+      who="proxy hub"
+    else
+      who="$(CLAUDE_CONFIG_DIR="$dir" claude auth status 2>/dev/null | jq -r 'if .loggedIn then "\(.email) (\(.orgName))" else "not signed in" end' || true)"
+      who="${who:-not signed in}"
+    fi
+    printf '%-12s %-32s %s\n' "$name" "$dir" "$who"
+  done
+}
+
+cmd_claude_account() {
+  local action="${1:-list}"
+  shift || true
+  case "$action" in
+    add) add_claude_account "$@" ;;
+    list) list_claude_accounts ;;
+    *) die "usage: ai-setup claude-account add <name> [--email <email>] [--hub] | list" ;;
+  esac
+}
+
 record_sync() {
   mkdir -p "$STATE_DIR"
   printf '%s %s\n' "$(date -Iseconds)" "$(git_in rev-parse --short HEAD)" > "$STATE_DIR/last-sync"
@@ -487,6 +620,7 @@ cmd_sync() {
   configure_claude_telemetry
   configure_codex_telemetry
   configure_antigravity_telemetry
+  sync_claude_accounts
   record_sync
 }
 
@@ -668,6 +802,7 @@ main() {
     telemetry-mcp) cmd_telemetry_mcp ;;
     hub) cmd_hub "$@" ;;
     hub-mcp) cmd_hub_mcp ;;
+    claude-account) cmd_claude_account "$@" ;;
     status) cmd_status ;;
     doctor) cmd_doctor ;;
     path) printf '%s\n' "$AI_SETUP_DIR" ;;
