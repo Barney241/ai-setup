@@ -72,6 +72,7 @@ skills live alongside. A new skill reaches every host without a rebuild.
 | `ai-setup report [name] [days]` | run a telemetry report, or list them |
 | `ai-setup query <sql>` | read-only SQL against the telemetry store |
 | `ai-setup hub [tool] [name=value …]` | ask the proxy hub, or list its tools |
+| `ai-setup claude-account add <name> [--email …] [--hub]` / `list` | add another Claude account in `~/.claude-<name>`, or one that goes through the proxy hub |
 
 ## Claude settings
 
@@ -82,6 +83,26 @@ the file defines overwrites the host's value, lists are unioned, objects merge,
 and every other key stays untouched. Nothing is ever removed. `ai-setup doctor`
 reports a host that has drifted. A project's own `.claude/settings.json` still
 wins over these defaults.
+
+## More Claude accounts
+
+`ai-setup claude-account add work --email me@company.com` gives a second Claude
+subscription its own config folder, `~/.claude-work`, and signs it in. The
+folder links `CLAUDE.md`, skills, agents, plugins and commands to `~/.claude`,
+so every account runs the same setup. Only the sign-in is separate. Point a T3
+Code Claude provider's CLAUDE_CONFIG_DIR path at the folder, or run
+`CLAUDE_CONFIG_DIR=~/.claude-work claude` in a shell.
+
+`ai-setup claude-account add hub --hub` sends that account through the proxy hub
+instead of a subscription. It asks once for your hub access key and keeps it in
+`~/.local/state/ai-setup/claude-accounts/` and the account's `settings.json`,
+both readable only by you.
+
+Each account's `settings.json` is `~/.claude/settings.json` plus that account's
+overrides, rewritten on every `ai-setup sync`. Change settings in
+`~/.claude/settings.json`, never in the account folder. Telemetry tags every
+request with the account's email and organization, so all accounts show up in
+the same reports.
 
 ## Telemetry
 
