@@ -498,10 +498,12 @@ link_shared_claude_entries() {
 }
 
 write_claude_account_settings() {
-  local dir="$1" overrides="$2" updated
-  [ -f "$CLAUDE_SETTINGS" ] || return 0
+  local dir="$1" overrides="$2" base="$CLAUDE_SETTINGS" updated
+  [ -f "$base" ] || base=/dev/null
   updated="$(mktemp "$dir/settings.json.XXXXXX")"
-  if ! jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS" "$overrides" > "$updated"; then
+  if ! jq -n --slurpfile base "$base" --slurpfile overrides "$overrides" '
+    ($base[0] // {} | del(.["env"].ANTHROPIC_BASE_URL, .["env"].ANTHROPIC_AUTH_TOKEN, .["env"].ANTHROPIC_API_KEY))
+    * $overrides[0]' > "$updated"; then
     unlink "$updated"
     warn "could not merge settings for $dir"
     return 0
@@ -571,7 +573,7 @@ add_claude_account() {
     has claude || die "claude is not installed on this host"
     login="claude auth login --claudeai"
     [ -z "$email" ] || login="$login --email $(printf '%q' "$email")"
-    CLAUDE_CONFIG_DIR="$dir" sign_in "Claude account $name" "claude auth status" "$login"
+    CLAUDE_CONFIG_DIR="$dir" sign_in "Claude account $name" "claude auth status | jq -e '.authMethod == \"claude.ai\"'" "$login"
   fi
   say "Claude account $name lives in $dir"
   say "in T3 Code: Settings > Providers > add Claude, set its CLAUDE_CONFIG_DIR path to $dir"
