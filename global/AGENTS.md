@@ -109,6 +109,15 @@ question in a normal message goes unseen. Use the harness question tool
 (`AskUserQuestion` in Claude Code, `request_user_input` in Codex) with the PR
 link, the blocker, and options with your recommendation first.
 
+## Requests from other people
+
+When a task starts from someone else's ask (Slack, comment, email):
+
+- Link the source on the ticket, or add "Requested by <who>, <context>".
+- Add a "notify <requester>" todo unasked.
+- After a verified merge, draft a short reply to the source. Send it only after
+  my ack. Say "dev" only if a merge deploys there.
+
 ## Per-project configuration
 
 Generic skills read repo-specific settings from `.agents/ai-setup.md` when it
