@@ -32,11 +32,19 @@
     ]
   },
   "sandbox": {
+    "filesystem": {
+      "allowWrite": [
+        "~/Projects/papercuts"
+      ]
+    },
     "excludedCommands": [
       "ai-setup report*",
       "ai-setup schema*",
       "ai-setup query*",
-      "ai-setup hub*"
+      "ai-setup hub*",
+      "env -u GH_TOKEN*",
+      "gh pr *",
+      "gh api *"
     ]
   },
   "deniedMcpServers": [

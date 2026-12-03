@@ -19,7 +19,7 @@ Skip for pure Q&A, audits, or named shorthands.
 ## Files, hygiene & papercuts
 
 Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (exception: `~/Projects/papercuts`).
-- Worktrees: `~/.t3/worktrees/<repo>/<name>` only; prune merged/abandoned ones. Scratch: `$TMPDIR` or `/tmp/claude/<job>`.
+- Worktrees: `~/.t3/worktrees/<repo>/<name>` only; prune merged/abandoned ones. Never call Claude's `EnterWorktree` (blocks heredocs/`$(...)`); use T3's worktree, `t3_worktree_handoff`, or `delegate_task(isolation:"worktree")`. Scratch: `$TMPDIR` or `/tmp/claude/<job>`.
 - Keep `GOCACHE`/`GOMODCACHE`/`CARGO_TARGET_DIR` at defaults; never point under `/tmp` or wipe concurrently.
 - Test DBs/services: use repo tooling (stack/compose/testcontainers), never hand-run `docker run`.
 - Prefer native `Read`/`Grep`/`Glob`/`Edit`/`Write` over Bash `cat`/`sed`/`grep`/heredocs. Downscale UI screenshots (`≤1024px` JPEG) or inspect in a subagent.

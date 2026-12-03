@@ -9,7 +9,9 @@ session=$(jq -r '.session_id // empty' <<<"$input")
 cwd=$(jq -r '.cwd // empty' <<<"$input")
 [ -n "$session" ] && [ -n "$cwd" ] || exit 0
 
+hook_dir="$(dirname "$0")"
 common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+project=""
 case "$common" in
   */.git) project=$(basename "$(dirname "$common")") ;;
   *)
@@ -18,13 +20,22 @@ case "$common" in
     elif [[ "$cwd" =~ /([^/]+)/\.claude/worktrees/ ]]; then
       project="${BASH_REMATCH[1]}"
     else
-      project=$(basename "$cwd")
+      project=$(python3 "$hook_dir/t3-title.py" --project 2>/dev/null)
+      if [ -z "$project" ]; then
+        tmp_base="${TMPDIR:-/tmp}"
+        case "$cwd" in
+          /tmp|/tmp/*|/var/tmp|/var/tmp/*|"$tmp_base"|"$tmp_base"/*) project="" ;;
+          *) project=$(basename "$cwd") ;;
+        esac
+      fi
     fi
     ;;
 esac
+[ -n "$project" ] || exit 0
+
 branch=$(git -C "$cwd" branch --show-current 2>/dev/null)
 t3_thread="${T3CODE_THREAD_ID:-}"
-t3_title=$(python3 "$(dirname "$0")/t3-title.py" 2>/dev/null)
+t3_title=$(python3 "$hook_dir/t3-title.py" 2>/dev/null)
 
 state_file="/tmp/ai-setup-ctx-${session}.state"
 state_key="${project}|${branch}|${t3_thread}|${t3_title}"

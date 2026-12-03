@@ -163,8 +163,12 @@ WHERE SpanName IN ('claude_code.llm_request', 'claude_code.tool.blocked_on_user'
 CREATE OR REPLACE VIEW ai.session_context AS
 SELECT
     session_id,
-    argMax(project, ts) AS project,
-    argMax(branch, ts) AS branch,
+    coalesce(
+        nullIf(argMaxIf(project, ts, branch != ''), ''),
+        nullIf(argMaxIf(project, ts, project != '' AND NOT match(project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
+        argMax(project, ts)
+    ) AS project,
+    argMaxIf(branch, ts, branch != '') AS branch,
     argMaxIf(t3_thread_id, ts, t3_thread_id != '') AS t3_thread_id,
     argMaxIf(t3_title, ts, t3_title != '') AS t3_title
 FROM

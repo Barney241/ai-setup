@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from datetime import datetime, timezone
+import glob
 import json
 import os
 import re
@@ -18,6 +19,7 @@ CURSOR_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / 
 DEADLINE_SECONDS = 3
 MAX_TEXT_CHARS = 1500
 MAX_INPUT_CHARS = 1000
+BATCH_SIZE = 200
 
 
 def endpoint():
@@ -55,24 +57,36 @@ def log_record(body, attributes, time_ns=None):
     }
 
 
-def send_batch(target, service_records):
-    resource_logs = []
+def send_batch(target, service_records, timeout=2):
     host = socket.gethostname()
     for service, records in service_records.items():
         if not records:
             continue
-        resource_logs.append({
-            "resource": {"attributes": [attribute("service.name", service), attribute("host.name", host)]},
-            "scopeLogs": [{"logRecords": records}],
-        })
-    if not resource_logs:
-        return
-    request = urllib.request.Request(
-        f"{target}/v1/logs",
-        data=json.dumps({"resourceLogs": resource_logs}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    urllib.request.urlopen(request, timeout=2).read()
+        for start in range(0, len(records), BATCH_SIZE):
+            chunk = records[start:start + BATCH_SIZE]
+            payload = {
+                "resourceLogs": [{
+                    "resource": {"attributes": [attribute("service.name", service), attribute("host.name", host)]},
+                    "scopeLogs": [{"logRecords": chunk}],
+                }]
+            }
+            request = urllib.request.Request(
+                f"{target}/v1/logs",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(request, timeout=timeout).read()
+
+
+def is_scratch_path(cwd):
+    if not cwd:
+        return True
+    norm = os.path.normpath(cwd)
+    tmp_env = os.path.normpath(os.environ.get("TMPDIR") or "/tmp")
+    for prefix in ("/tmp", "/var/tmp", tmp_env):
+        if norm == prefix or norm.startswith(prefix + "/"):
+            return True
+    return False
 
 
 def git_info(cwd):
@@ -85,9 +99,18 @@ def git_info(cwd):
             text=True,
             timeout=1,
         ).strip()
-        project = Path(common).parent.name if common.endswith("/.git") else Path(cwd).name
+        if common.endswith("/.git"):
+            project = Path(common).parent.name
+        else:
+            project = ""
     except (OSError, subprocess.SubprocessError):
-        project = Path(cwd).name
+        project = ""
+    if not project:
+        wt_match = re.search(r"/\.t3/worktrees/([^/]+)(?:/|$)", cwd)
+        if wt_match:
+            project = wt_match.group(1)
+        elif not is_scratch_path(cwd):
+            project = Path(cwd).name
     try:
         branch = subprocess.check_output(
             ["git", "-C", cwd, "branch", "--show-current"],
@@ -100,17 +123,94 @@ def git_info(cwd):
     return project, branch
 
 
-def t3_title(thread_id):
-    if not thread_id or not T3_STATE.exists():
-        return ""
+def build_t3_conversation_index():
+    index = {}
+    if not T3_STATE.exists():
+        return index
+    try:
+        connection = sqlite3.connect(f"file:{T3_STATE}?mode=ro", uri=True, timeout=2)
+        rows = connection.execute(
+            "SELECT pt.thread_id, pt.payload_json, t.title, p.title, p.workspace_root, "
+            "lt.branch, lt.worktree_path "
+            "FROM orchestration_v2_projection_provider_threads pt "
+            "LEFT JOIN orchestration_v2_projection_threads t ON pt.thread_id = t.thread_id "
+            "LEFT JOIN projection_projects p ON t.project_id = p.project_id "
+            "LEFT JOIN projection_threads lt ON pt.thread_id = lt.thread_id "
+            "WHERE pt.provider = 'antigravity'"
+        ).fetchall()
+    except sqlite3.Error:
+        return index
+    for thread_id, payload_json, title, proj_title, workspace_root, branch, worktree_path in rows:
+        if not payload_json:
+            continue
+        try:
+            payload = json.loads(payload_json)
+        except ValueError:
+            continue
+        native_ref = payload.get("nativeThreadRef") or {}
+        conv_id = str(native_ref.get("nativeId") or "")
+        if not conv_id:
+            continue
+        project = str(proj_title or "").strip()
+        if not project and workspace_root:
+            project = Path(workspace_root).name
+        cwd = str(worktree_path or workspace_root or "")
+        index[conv_id] = {
+            "thread_id": str(thread_id or ""),
+            "title": str(title or "").replace("\n", " ")[:120],
+            "project": project,
+            "branch": str(branch or ""),
+            "cwd": cwd,
+        }
+    return index
+
+
+def t3_meta_for_conversation(conversation_id, thread_id="", t3_index=None):
+    if t3_index is not None and conversation_id in t3_index:
+        return t3_index[conversation_id]
+    if not T3_STATE.exists():
+        return {}
     try:
         connection = sqlite3.connect(f"file:{T3_STATE}?mode=ro", uri=True, timeout=1)
+        if thread_id:
+            row = connection.execute(
+                "SELECT t.thread_id, t.title, p.title, p.workspace_root, lt.branch, lt.worktree_path "
+                "FROM orchestration_v2_projection_threads t "
+                "LEFT JOIN projection_projects p ON t.project_id = p.project_id "
+                "LEFT JOIN projection_threads lt ON t.thread_id = lt.thread_id "
+                "WHERE t.thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+            if row:
+                project = str(row[2] or (Path(row[3]).name if row[3] else ""))
+                return {
+                    "thread_id": str(row[0] or ""),
+                    "title": str(row[1] or "").replace("\n", " ")[:120],
+                    "project": project,
+                    "branch": str(row[4] or ""),
+                    "cwd": str(row[5] or row[3] or ""),
+                }
         row = connection.execute(
-            "select title from orchestration_v2_projection_threads where thread_id = ?", (thread_id,)
+            "SELECT pt.thread_id, t.title, p.title, p.workspace_root, lt.branch, lt.worktree_path "
+            "FROM orchestration_v2_projection_provider_threads pt "
+            "LEFT JOIN orchestration_v2_projection_threads t ON pt.thread_id = t.thread_id "
+            "LEFT JOIN projection_projects p ON t.project_id = p.project_id "
+            "LEFT JOIN projection_threads lt ON pt.thread_id = lt.thread_id "
+            "WHERE pt.provider = 'antigravity' AND pt.payload_json LIKE ? LIMIT 1",
+            (f'%"{conversation_id}"%',),
         ).fetchone()
-        return row[0].replace("\n", " ")[:120] if row and row[0] else ""
+        if row:
+            project = str(row[2] or (Path(row[3]).name if row[3] else ""))
+            return {
+                "thread_id": str(row[0] or ""),
+                "title": str(row[1] or "").replace("\n", " ")[:120],
+                "project": project,
+                "branch": str(row[4] or ""),
+                "cwd": str(row[5] or row[3] or ""),
+            }
     except sqlite3.Error:
-        return ""
+        return {}
+    return {}
 
 
 def clean_prompt(text):
@@ -141,23 +241,35 @@ def save_cursor(conversation_id, state):
         pass
 
 
-def context_record(conversation_id, cwd):
-    project, branch = git_info(cwd)
+def context_record(conversation_id, cwd, t3_index=None, time_ns=None):
     thread_id = os.environ.get("T3CODE_THREAD_ID", "")
+    meta = t3_meta_for_conversation(conversation_id, thread_id, t3_index)
+    effective_cwd = cwd or meta.get("cwd", "")
+    project, branch = git_info(effective_cwd)
+    if not project:
+        project = meta.get("project", "")
+    if not branch:
+        branch = meta.get("branch", "")
+    if not thread_id:
+        thread_id = meta.get("thread_id", "")
+    title = meta.get("title", "")
+    if not project and not thread_id:
+        return None
     return log_record("session_context", {
         "session.id": conversation_id,
         "project": project,
         "branch": branch,
         "t3_thread_id": thread_id,
-        "t3_title": t3_title(thread_id),
-    })
+        "t3_title": title,
+    }, time_ns)
 
 
-def transcript_records(conversation_id, transcript_path, fallback_model, last_step):
+def transcript_records(conversation_id, transcript_path, fallback_model, last_step, emit_tools=False):
     records = []
     max_step = last_step
+    first_ts_ns = None
     if not transcript_path or not os.path.isfile(transcript_path):
-        return records, max_step
+        return records, max_step, first_ts_ns
     try:
         with open(transcript_path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
@@ -175,6 +287,8 @@ def transcript_records(conversation_id, transcript_path, fallback_model, last_st
                     max_step = idx
                 step_type = step.get("type", "")
                 ts_ns = parse_timestamp_ns(step.get("created_at", ""))
+                if first_ts_ns is None:
+                    first_ts_ns = ts_ns
                 if step_type == "USER_INPUT":
                     prompt = clean_prompt(str(step.get("content", "")))
                     records.append(log_record("antigravity.user_prompt", {
@@ -202,29 +316,44 @@ def transcript_records(conversation_id, transcript_path, fallback_model, last_st
                             "model": model,
                             "response": content[:MAX_TEXT_CHARS],
                         }, ts_ns))
+                    if emit_tools:
+                        for call_index, call in enumerate(step.get("tool_calls") or []):
+                            if not isinstance(call, dict):
+                                continue
+                            tool_name = str(call.get("name") or "")
+                            if not tool_name:
+                                continue
+                            tool_args = call.get("args") or {}
+                            records.append(log_record("antigravity.tool_result", {
+                                "session.id": conversation_id,
+                                "tool_name": tool_name,
+                                "tool_use_id": f"{conversation_id}:{idx}:{call_index}",
+                                "success": "true",
+                                "duration_ms": "0",
+                                "tool_input": json.dumps(tool_args, separators=(",", ":"))[:MAX_INPUT_CHARS],
+                                "error": "",
+                            }, ts_ns))
     except OSError:
         pass
-    return records, max_step
+    return records, max_step, first_ts_ns
 
 
-def handle_hook(payload):
+def handle_hook(payload, t3_index=None, emit_tools=False, timeout=2):
     target = endpoint()
     if not target:
-        return
+        return 0
     conversation_id = str(payload.get("conversationId") or "")
     if not conversation_id:
-        return
+        return 0
     event = str(payload.get("hookEventName") or "")
     workspace_paths = payload.get("workspacePaths") or []
     cwd = str(payload.get("cwd") or (workspace_paths[0] if workspace_paths else ""))
     cursor = load_cursor(conversation_id)
     records = {"ai-setup": [], "antigravity": []}
-
-    if event == "SessionStart" or not cursor.get("context_sent"):
-        records["ai-setup"].append(context_record(conversation_id, cwd))
-        cursor["context_sent"] = True
+    first_ts_ns = None
 
     if event == "PostToolUse":
+        cursor["hook_tools"] = True
         tool_call = payload.get("toolCall") or {}
         tool_name = str(tool_call.get("name") or "")
         tool_id = str(tool_call.get("id") or "")
@@ -241,14 +370,21 @@ def handle_hook(payload):
         }))
 
     if event in ("PostInvocation", "Stop"):
-        new_records, max_step = transcript_records(
+        new_records, max_step, first_ts_ns = transcript_records(
             conversation_id,
             str(payload.get("transcriptPath") or ""),
             str(payload.get("modelName") or ""),
             int(cursor.get("step", -1)),
+            emit_tools=emit_tools and not cursor.get("hook_tools"),
         )
         records["antigravity"].extend(new_records)
         cursor["step"] = max_step
+
+    if event == "SessionStart" or not cursor.get("context_sent"):
+        ctx = context_record(conversation_id, cwd, t3_index, first_ts_ns)
+        if ctx is not None:
+            records["ai-setup"].append(ctx)
+            cursor["context_sent"] = True
 
     if event == "Stop" and (payload.get("terminationReason") == "ERROR" or payload.get("error")):
         records["antigravity"].append(log_record("antigravity.api_error", {
@@ -257,8 +393,72 @@ def handle_hook(payload):
             "error": str(payload.get("error") or payload.get("terminationReason") or "")[:MAX_TEXT_CHARS],
         }))
 
-    send_batch(target, records)
+    total = len(records["ai-setup"]) + len(records["antigravity"])
+    if total > 0:
+        send_batch(target, records, timeout=timeout)
+    if payload.get("stat"):
+        cursor["mtime_ns"] = payload["stat"][0]
+        cursor["size"] = payload["stat"][1]
     save_cursor(conversation_id, cursor)
+    return total
+
+
+def discover_transcripts():
+    patterns = [
+        str(Path.home() / ".t3" / "userdata" / "providers" / "antigravity" / "*" / "antigravity-acp" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl"),
+        str(Path.home() / ".gemini" / "*" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl"),
+    ]
+    found = {}
+    for pattern in patterns:
+        for path_str in glob.glob(pattern):
+            path = Path(path_str)
+            try:
+                conv_id = path.parents[2].name
+            except IndexError:
+                continue
+            found[conv_id] = path
+    return found
+
+
+def sync_all(force_stat=False):
+    target = endpoint()
+    if not target:
+        return 0, 0
+    transcripts = discover_transcripts()
+    if not transcripts:
+        return 0, 0
+    t3_index = build_t3_conversation_index()
+    synced_sessions = 0
+    synced_records = 0
+    for conv_id, path in sorted(transcripts.items()):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        cursor = load_cursor(conv_id)
+        if (
+            not force_stat
+            and cursor.get("context_sent")
+            and cursor.get("mtime_ns") == st.st_mtime_ns
+            and cursor.get("size") == st.st_size
+        ):
+            continue
+        count = handle_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": conv_id,
+                "transcriptPath": str(path),
+                "cwd": "",
+                "stat": (st.st_mtime_ns, st.st_size),
+            },
+            t3_index=t3_index,
+            emit_tools=True,
+            timeout=5,
+        )
+        if count > 0:
+            synced_sessions += 1
+            synced_records += count
+    return synced_sessions, synced_records
 
 
 def give_up(signum, frame):
@@ -266,15 +466,24 @@ def give_up(signum, frame):
 
 
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] in ("--sync", "--backfill-all"):
+        sessions, records = sync_all(force_stat=(sys.argv[1] == "--backfill-all"))
+        if sessions > 0:
+            print(f"synced {sessions} Antigravity sessions ({records} records)")
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--backfill":
         transcript_path = Path(sys.argv[2])
         conversation_id = transcript_path.parents[2].name
-        handle_hook({
-            "hookEventName": "Stop",
-            "conversationId": conversation_id,
-            "transcriptPath": str(transcript_path),
-            "cwd": os.getcwd(),
-        })
+        handle_hook(
+            {
+                "hookEventName": "Stop",
+                "conversationId": conversation_id,
+                "transcriptPath": str(transcript_path),
+                "cwd": os.getcwd(),
+            },
+            emit_tools=True,
+            timeout=5,
+        )
         return
     try:
         payload = json.load(sys.stdin)
