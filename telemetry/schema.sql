@@ -164,22 +164,22 @@ CREATE OR REPLACE VIEW ai.session_context AS
 SELECT
     session_id,
     coalesce(
-        nullIf(argMaxIf(project, ts, branch != ''), ''),
-        nullIf(argMaxIf(project, ts, project != '' AND NOT match(project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
-        argMax(project, ts)
+        nullIf(argMaxIf(raw_project, ts, raw_branch != ''), ''),
+        nullIf(argMaxIf(raw_project, ts, raw_project != '' AND NOT match(raw_project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
+        argMax(raw_project, ts)
     ) AS project,
-    argMaxIf(branch, ts, branch != '') AS branch,
-    argMaxIf(t3_thread_id, ts, t3_thread_id != '') AS t3_thread_id,
-    argMaxIf(t3_title, ts, t3_title != '') AS t3_title
+    argMaxIf(raw_branch, ts, raw_branch != '') AS branch,
+    argMaxIf(raw_t3_thread_id, ts, raw_t3_thread_id != '') AS t3_thread_id,
+    argMaxIf(raw_t3_title, ts, raw_t3_title != '') AS t3_title
 FROM
 (
     SELECT
         Timestamp AS ts,
         LogAttributes['session.id'] AS session_id,
-        LogAttributes['project'] AS project,
-        LogAttributes['branch'] AS branch,
-        LogAttributes['t3_thread_id'] AS t3_thread_id,
-        LogAttributes['t3_title'] AS t3_title
+        LogAttributes['project'] AS raw_project,
+        LogAttributes['branch'] AS raw_branch,
+        LogAttributes['t3_thread_id'] AS raw_t3_thread_id,
+        LogAttributes['t3_title'] AS raw_t3_title
     FROM otel.otel_logs
     WHERE ServiceName = 'ai-setup' AND Body = 'session_context'
     UNION ALL
@@ -190,10 +190,10 @@ FROM
             extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '',
             extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
             splitByChar('/', trimRight(workdir, '/'))[-1]
-        ) AS project,
-        '' AS branch,
-        '' AS t3_thread_id,
-        '' AS t3_title
+        ) AS raw_project,
+        '' AS raw_branch,
+        '' AS raw_t3_thread_id,
+        '' AS raw_t3_title
     FROM
     (
         SELECT ts, session_id, JSONExtractString(input, 'workdir') AS workdir
