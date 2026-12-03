@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Use for "review pr", "review these prs", or PR links to review with the council or Sol. Findings are shown first and posted as inline comments only on the user's go.
+description: Review PR links with the council or Sol ("review pr"); show findings before posting comments.
 ---
 
 # review-pr

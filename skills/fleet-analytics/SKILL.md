@@ -1,6 +1,6 @@
 ---
 name: fleet-analytics
-description: Use for agent usage across the fleet (tokens, cost, cache, tool or skill use, sessions, prompts, failures, "how much did I use") and for "fleet analytics" or "telemetry".
+description: Fleet agent telemetry (tokens, cost, cache, tools, skills, sessions, failures) via `ai-setup` CLI.
 ---
 
 # Fleet analytics
@@ -10,16 +10,16 @@ Code's traces and metrics to its raw `otel.*` tables. Answer from that data. Do 
 
 ## How to query
 
-Use the `ai-setup-telemetry` MCP tools. In a shell, or if they are missing:
+Run the `ai-setup` CLI directly (pre-allowed and sandbox-excluded in all projects; 1:1 with the telemetry MCP):
 
 ```bash
-ai-setup report                  # lists the reports
-ai-setup report overview 7       # report name, days back
-ai-setup query "SELECT ..."      # read-only SQL, returns TSV with a header
+ai-setup report                  # list available reports
+ai-setup report overview 7       # run a canned report (name, days back)
+ai-setup schema                  # list ai.* views and columns
+ai-setup query "SELECT ..."      # read-only ClickHouse SQL, returns TSV with header (max 5000 rows)
 ```
 
-Start with a report, then drill down with SQL. If the sandbox blocks the
-connection, use the MCP tools or the sandbox bypass.
+Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill down with `ai-setup query`. If a host lacks `ai-setup` sandbox exclusion, retry with sandbox bypass.
 
 ## What to read
 

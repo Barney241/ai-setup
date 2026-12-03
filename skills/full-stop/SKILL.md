@@ -1,6 +1,6 @@
 ---
 name: full-stop
-description: Trigger when the user explicitly requests "full stop" mode (autonomous build, prove, review, open PR, babysit until green, never merge). Do not trigger on rhetorical closing emphasis like "That's wrong. Full stop."
+description: Trigger when the user requests "full stop" mode (autonomous build→prove→review→green PR, never merge; ignore rhetorical "Full stop.").
 ---
 
 # Full Stop

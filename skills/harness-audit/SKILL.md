@@ -1,6 +1,6 @@
 ---
 name: harness-audit
-description: Deep audit of AI usage, token/context bloat, gate timelines, local transcripts, and repo/global AI configs ("audit my ai usage", "harness audit", "token bloat", "why am I hitting limits").
+description: Deep audit of AI usage, token/context bloat, gate timelines, local transcripts, and configs ("harness audit", "token bloat").
 ---
 
 # Harness audit

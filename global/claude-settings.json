@@ -22,6 +22,36 @@
     "**/site-packages/**",
     "**/node_modules/**"
   ],
+  "permissions": {
+    "allow": [
+      "Bash(ai-setup report*)",
+      "Bash(ai-setup schema*)",
+      "Bash(ai-setup query*)",
+      "Bash(ai-setup status)",
+      "Bash(ai-setup hub*)"
+    ]
+  },
+  "sandbox": {
+    "excludedCommands": [
+      "ai-setup report*",
+      "ai-setup schema*",
+      "ai-setup query*",
+      "ai-setup hub*"
+    ]
+  },
+  "deniedMcpServers": [
+    { "serverName": "claude.ai Claude Docs" },
+    { "serverName": "claude.ai Fireflies" },
+    { "serverName": "claude.ai Gmail" },
+    { "serverName": "claude.ai Google Calendar" },
+    { "serverName": "claude.ai Google Drive" },
+    { "serverName": "claude.ai Linear" },
+    { "serverName": "claude.ai N8N nextap" },
+    { "serverName": "claude.ai Notion" },
+    { "serverName": "claude.ai Steller" },
+    { "serverName": "claude.ai Steller dev" },
+    { "serverName": "claude.ai ember" }
+  ],
   "skillOverrides": {
     "shannon-pentest": "off",
     "team-lead-orchestrator": "off",
@@ -34,7 +64,28 @@
     "anthropic-skills:pdf": "off",
     "anthropic-skills:morning": "off",
     "anthropic-skills:import-memory": "off",
-    "anthropic-skills:skill-creator": "off"
+    "anthropic-skills:skill-creator": "off",
+    "anthropic-skills:deep-research": "off",
+    "artifact-emulator": "off",
+    "built-in-browser": "off",
+    "chrome-browser": "off",
+    "computer-use": "off",
+    "google-workspace": "off",
+    "update-config": "off",
+    "claude-approvals": "off",
+    "loop": "off",
+    "schedule": "off",
+    "workflow-authoring": "off",
+    "run": "off",
+    "plugin-authoring": "off",
+    "init": "off",
+    "keybindings-help": "off",
+    "code-review": "off",
+    "simplify": "off",
+    "fewer-permission-prompts": "off",
+    "security-review": "off",
+    "claude-api": "name-only",
+    "dataviz": "name-only"
   },
   "worktree": {
     "bgIsolation": "none"
@@ -64,6 +115,7 @@
     "claude-code-setup@claude-plugins-official": false,
     "posthog@claude-plugins-official": false,
     "feature-dev@claude-plugins-official": false,
+    "session-report@claude-plugins-official": false,
     "code-modernization@claude-plugins-official": false,
     "stripe@claude-plugins-official": false
   }

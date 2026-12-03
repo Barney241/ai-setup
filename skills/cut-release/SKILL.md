@@ -1,6 +1,6 @@
 ---
 name: cut-release
-description: Cut a release and deploy it. Use when the user asks to cut a release, ship a version, tag a release, or deploy to prod, and the repo has no release skill of its own.
+description: Cut, tag, and deploy a release when the repo has no release skill of its own.
 ---
 
 # Cut release

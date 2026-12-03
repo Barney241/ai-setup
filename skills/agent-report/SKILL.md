@@ -1,6 +1,6 @@
 ---
 name: agent-report
-description: Answer format for read-only investigation subagents (logs, metrics, databases, search). Use when you delegate an investigation, include it in the brief; use it when you are the investigating agent.
+description: Answer format for read-only investigation subagents (logs, metrics, DBs, search); include in delegation briefs.
 ---
 
 # Agent report

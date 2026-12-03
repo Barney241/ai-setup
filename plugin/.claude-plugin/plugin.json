@@ -1,7 +1,7 @@
 {
   "name": "ai-setup",
   "version": "1.0.0",
-  "description": "Fleet-wide hooks and MCP servers: secret-file guard, per-project direnv loading, headless Playwright MCP.",
+  "description": "Fleet-wide hooks: secret-file guard and per-project direnv loading.",
   "author": { "name": "Barney241" },
   "repository": "https://github.com/Barney241/ai-setup",
   "license": "MIT"

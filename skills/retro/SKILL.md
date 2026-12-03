@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Use when the user says "retro", "retrospective", "lessons", "what did you learn", "how should I have asked", or "why did you do that", or after a task that finished only with notable friction.
+description: Session retrospective ("retro", "lessons", "what did you learn", or after a high-friction task).
 ---
 
 # Retro

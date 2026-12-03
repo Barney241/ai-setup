@@ -1,6 +1,6 @@
 ---
 name: prove
-description: Prove a change works with evidence observed in this session. Use when the user says "prove it", "verify", or "show me it works", before reporting a change done, and as the Proof step of full-send and full-stop.
+description: Prove a change works with observed evidence ("prove it", "verify", before finishing, or Proof step of full-send/full-stop).
 ---
 
 # Prove
