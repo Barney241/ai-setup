@@ -218,6 +218,20 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
         <div id="cost-spread"></div>
       </section>
     </div>
+    <div class="columns" data-page="overview" hidden>
+      <section class="card">
+        <h2>Initial context per day</h2>
+        <p class="note">Turn-1 main-thread context tokens (p50 and p90) to catch AGENTS.md, skill and MCP bloat regressions.</p>
+        <div class="chart" id="init-context-chart"></div>
+        <div class="legend" id="init-context-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Spend by phase per day</h2>
+        <p class="note">Claude API-equivalent spend classified by workflow phase per session (explore, build, review, post-PR/CI, compaction, Q&amp;A).</p>
+        <div class="chart" id="cost-phases-chart"></div>
+        <div class="legend" id="cost-phases-legend"></div>
+      </section>
+    </div>
     <section data-page="overview" class="card" hidden>
       <h2>Where the time went</h2>
       <p class="note">Measured time inside model calls, tools and permission prompts. Claude reports all three; Codex reports tools only.</p>
@@ -370,6 +384,15 @@ const COST_SOURCES = [
   ["subagents", "Subagents", "var(--series-3)"],
   ["compaction", "Compaction", "var(--series-5)"],
 ];
+const COST_PHASES = [
+  ["explore", "Explore", "var(--series-2)"],
+  ["build", "Build", "var(--series-1)"],
+  ["review", "Review", "var(--series-4)"],
+  ["post_pr", "Post-PR / CI", "var(--claude)"],
+  ["compaction", "Compaction", "var(--series-5)"],
+  ["qa_only", "Q&A / Audit", "var(--previous)"],
+];
+const PHASE_META = Object.fromEntries(COST_PHASES.map(([id, label, color]) => [id, { label, color }]));
 const SPEND_BUCKETS = [
   { label: "< $1", max: 1 },
   { label: "$1–5", max: 5 },
@@ -845,7 +868,7 @@ function stat(label, value) {
   return element("div", { className: "stat" }, element("span", { textContent: label }), element("strong", { textContent: value }));
 }
 
-function renderTiles(rows, daily) {
+function renderTiles(rows, daily, initContext) {
   const now = rows.find((row) => row.period === "current") ?? {};
   const before = rows.find((row) => row.period === "previous") ?? {};
   const known = (row, value) => row.requests ? value : null;
@@ -854,9 +877,20 @@ function renderTiles(rows, daily) {
   const perTask = (row) => row.api_usd == null ? null : ratio(row.api_usd, row.tasks);
   const oneShot = (row) => ratio(row.one_prompt_tasks, row.prompted_tasks);
   const days = dayList(state.days, 0);
+  const prevDays = dayList(state.days, state.days);
   const total = (field) => days.map((day) => { const rowsOfDay = daily.filter((row) => row.day === day); return rowsOfDay.length ? sum(rowsOfDay, field) : null; });
   const failureSpark = days.map((day) => { const rowsOfDay = daily.filter((row) => row.day === day); return ratio(sum(rowsOfDay, "tool_failures"), sum(rowsOfDay, "tool_calls")); });
   const errorSpark = days.map((day) => { const rowsOfDay = daily.filter((row) => row.day === day); return rowsOfDay.length ? sum(rowsOfDay, "api_errors") : null; });
+  const weightedCtx = (dayRange, field) => {
+    const matched = (initContext ?? []).filter((row) => dayRange.includes(row.day) && row[field] > 0 && row.sessions > 0);
+    const sessions = sum(matched, "sessions");
+    return sessions ? matched.reduce((acc, row) => acc + row[field] * row.sessions, 0) / sessions : null;
+  };
+  const ctxNow = weightedCtx(days, "p50_tokens");
+  const ctxPrev = weightedCtx(prevDays, "p50_tokens");
+  const ctxP90 = weightedCtx(days, "p90_tokens");
+  const ctxSessions = sum((initContext ?? []).filter((row) => days.includes(row.day)), "sessions");
+  const ctxSpark = days.map((day) => (initContext ?? []).find((row) => row.day === day)?.p50_tokens ?? null);
   const ttft = now.ttft_p95_ms == null ? "–" : formatSeconds(now.ttft_p95_ms / 1000);
   const rateLimits = now.rate_limits ?? 0;
   const errorHint = rateLimits > 0
@@ -867,11 +901,66 @@ function renderTiles(rows, daily) {
     : bandStatus(known(now, errors(now)), now.requests ?? 0, 0.01, 0.03);
   document.getElementById("tiles").replaceChildren(
     tile({ label: "API-equivalent spend", value: formatUsd(now.api_usd), current: now.api_usd, previous: before.api_usd, better: "down", hint: `${formatUsd(perTask(now))} / task · Claude est.`, spark: sparkline(total("api_usd")) }),
+    tile({ label: "Initial context p50", value: formatCount(ctxNow), current: ctxNow, previous: ctxPrev, better: "down", status: bandStatus(ctxNow, ctxSessions, 35000, 55000), hint: `p90 ${formatCount(ctxP90)} · ${formatCount(ctxSessions)} sessions`, spark: sparkline(ctxSpark) }),
     tile({ label: "Tasks", value: formatCount(known(now, now.tasks)), current: known(now, now.tasks), previous: known(before, before.tasks), hint: `${formatPercent(oneShot(now))} one-prompt · ${formatCount(now.commits ?? 0)} commits`, spark: sparkline(total("tasks")) }),
     tile({ label: "Tokens", value: formatCount(known(now, now.tokens)), current: known(now, now.tokens), previous: known(before, before.tokens), hint: `${formatPercent(known(now, now.cache_hit))} cache hit · ${ttft} TTFT`, spark: sparkline(total("tokens")) }),
     tile({ label: "Tool failure rate", value: formatPercent(failure(now)), current: failure(now), previous: failure(before), better: "down", points: true, status: bandStatus(failure(now), now.tool_calls ?? 0, 0.05, 0.1), hint: `${formatCount(now.tool_failures ?? 0)} of ${formatCount(now.tool_calls ?? 0)} calls`, spark: sparkline(failureSpark) }),
     tile({ label: "API errors", value: formatCount(now.api_errors ?? 0), current: now.api_errors ?? 0, previous: before.api_errors ?? 0, better: "down", status: errorStatus, hint: errorHint, spark: sparkline(errorSpark) }),
   );
+}
+
+function renderInitialContext(rows) {
+  const chart = document.getElementById("init-context-chart");
+  const legendHost = document.getElementById("init-context-legend");
+  const days = dayList(state.days, 0);
+  const inWindow = rows.filter((row) => days.includes(row.day));
+  if (!inWindow.length) {
+    chart.replaceChildren(element("div", { className: "empty", textContent: "No initial context data in this window." }));
+    legendHost.replaceChildren();
+    return;
+  }
+  const lookup = (field) => days.map((day) => inWindow.find((row) => row.day === day)?.[field] ?? null);
+  drawChart(chart, {
+    label: "Initial context per day",
+    labels: days,
+    format: formatCount,
+    series: [
+      { name: "p50 Turn-1", color: "var(--series-1)", area: true, values: lookup("p50_tokens") },
+      { name: "p90 Turn-1", color: "var(--watch)", dashed: true, values: lookup("p90_tokens") },
+    ],
+  });
+  legend(legendHost, [
+    { name: "p50 Turn-1", color: "var(--series-1)" },
+    { name: "p90 Turn-1", color: "var(--watch)", dashed: true },
+  ]);
+}
+
+function renderCostPhases(rows) {
+  const chart = document.getElementById("cost-phases-chart");
+  const legendHost = document.getElementById("cost-phases-legend");
+  const hasUsd = rows.some((row) => row.api_usd != null && row.api_usd > 0);
+  if (!rows.length) {
+    chart.replaceChildren(element("div", { className: "empty", textContent: "No phase data in this window." }));
+    legendHost.replaceChildren();
+    return;
+  }
+  const field = hasUsd ? "api_usd" : "tokens";
+  const format = hasUsd ? formatUsd : formatCount;
+  const days = dayList(state.days, 0);
+  const byPhase = (phase) => days.map((day) => rows.find((row) => row.day === day && row.phase === phase)?.[field] ?? 0);
+  const grandTotal = sum(rows, field);
+  drawChart(chart, {
+    kind: "bars",
+    label: "Spend by phase per day",
+    labels: days,
+    format,
+    series: COST_PHASES.map(([phase, name, color]) => ({ name, color, values: byPhase(phase) })),
+  });
+  legend(legendHost, COST_PHASES.map(([phase, name, color]) => {
+    const phaseTotal = sum(rows.filter((row) => row.phase === phase), field);
+    const share = grandTotal ? `${Math.round((phaseTotal / grandTotal) * 100)}%` : "0%";
+    return { name: `${name} ${format(phaseTotal)} (${share})`, color, block: true };
+  }));
 }
 
 function renderCostSources(rows) {
@@ -987,6 +1076,7 @@ function renderProjects(rows) {
   const peak = Math.max(1, ...rows.map((row) => row.tokens));
   renderTable(document.getElementById("projects"), "projects", [
     { title: "Project", render: (row) => element("div", {}, element("div", { textContent: row.project || "unattributed" }), element("div", { className: "bar", style: `width:${(row.tokens / peak) * 100}%` })), sort: (row) => row.project },
+    { title: "Init ctx", number: true, render: (row) => formatCount(row.init_ctx_p50 || null), sort: (row) => row.init_ctx_p50 ?? 0 },
     { title: "Tokens", number: true, render: (row) => formatCount(row.tokens), sort: (row) => row.tokens },
     { title: "Spend", number: true, render: (row) => formatUsd(row.api_usd), sort: (row) => row.api_usd ?? 0 },
     { title: "Tasks", number: true, render: (row) => formatCount(row.tasks), sort: (row) => row.tasks },
@@ -1148,11 +1238,12 @@ function renderCoverage(rows) {
 
 function renderTasks() {
   const needle = state.taskSearch.toLowerCase();
-  const rows = latestTasks.filter((row) => !needle || [row.task, row.project, row.branch, row.host].join(" ").toLowerCase().includes(needle));
+  const rows = latestTasks.filter((row) => !needle || [row.task, row.project, row.branch, row.host, row.top_phase].join(" ").toLowerCase().includes(needle));
   renderTable(document.getElementById("tasks"), "tasks", [
-    { title: "Task", wide: true, render: (row) => element("div", {}, element("span", {}, sessionLink(row, row.task || "(no title)"), row.t3_title ? element("span", { className: "chip", textContent: "T3" }) : document.createTextNode("")), noteText(`${row.project || "unattributed"} · ${row.branch || "no branch"}`)), sort: (row) => row.task },
+    { title: "Task", wide: true, render: (row) => element("div", {}, element("span", {}, sessionLink(row, row.task || "(no title)"), row.t3_title ? element("span", { className: "chip", textContent: "T3" }) : document.createTextNode(""), row.top_phase && PHASE_META[row.top_phase] ? element("span", { className: "chip", textContent: PHASE_META[row.top_phase].label }) : document.createTextNode("")), noteText(`${row.project || "unattributed"} · ${row.branch || "no branch"}`)), sort: (row) => row.task },
     { title: "Agent", render: (row) => element("span", { className: "nowrap", textContent: `${row.agent} · ${row.host}` }), sort: (row) => row.agent },
     { title: "Started", render: (row) => element("span", { className: "small nowrap", textContent: row.started_at }), sort: (row) => row.started_at },
+    { title: "Init ctx", number: true, render: (row) => formatCount(row.init_tokens || null), sort: (row) => row.init_tokens ?? 0 },
     { title: "Duration", number: true, render: (row) => formatMinutes(row.minutes), sort: (row) => row.minutes },
     { title: "Tokens", number: true, render: (row) => formatCount(row.tokens), sort: (row) => row.tokens },
     { title: "Spend", number: true, render: (row) => formatUsd(row.api_usd), sort: (row) => row.api_usd ?? 0 },
@@ -1211,7 +1302,11 @@ async function openSession(sessionId, back) {
   syncUrl();
   openDrawer("Session", sessionId, loadingRows(), back);
   try {
-    const [[summary], steps] = await Promise.all([panel("session_summary", { session: sessionId }), panel("session", { session: sessionId })]);
+    const [[summary], steps, phases] = await Promise.all([
+      panel("session_summary", { session: sessionId }),
+      panel("session", { session: sessionId }),
+      panel("session_phases", { session: sessionId }),
+    ]);
     const timeline = steps.map((step) => {
       const amount = step.tokens ? `${formatCount(step.tokens)} tok${step.api_usd != null ? ` · ${formatUsd(step.api_usd)}` : ""}` : step.seconds ? formatSeconds(step.seconds) : "";
       const time = step.at.slice(11, 19);
@@ -1222,9 +1317,28 @@ async function openSession(sessionId, back) {
         element("div", { className: "amount", textContent: amount }));
     });
     const facts = summary ? element("div", { className: "facts" },
+      fact("init context", formatCount(summary.init_tokens || null)),
       fact("duration", formatMinutes(summary.minutes)), fact("prompts", formatCount(summary.prompts)), fact("tool calls", formatCount(summary.tool_calls)),
       fact("failed tools", formatCount(summary.tool_failures)), fact("tokens", formatCount(summary.tokens)), fact("spend", formatUsd(summary.api_usd))) : document.createTextNode("");
-    openDrawer(summary?.task || "Session", summary ? `${summary.project || "unattributed"} · ${summary.branch || "no branch"} · ${summary.agent} on ${summary.host} · ${summary.started_at}` : sessionId, [facts, ...(timeline.length ? timeline : [element("div", { className: "empty", textContent: "No recorded steps." })])], back);
+    const phaseNodes = [];
+    const hasUsd = phases.some((row) => row.api_usd != null && row.api_usd > 0);
+    const phaseField = hasUsd ? "api_usd" : "tokens";
+    const phaseFormat = hasUsd ? formatUsd : formatCount;
+    const phaseTotal = sum(phases, phaseField);
+    if (phaseTotal > 0) {
+      const ordered = COST_PHASES
+        .map(([id, label, color]) => ({ id, label, color, value: phases.find((row) => row.phase === id)?.[phaseField] ?? 0 }))
+        .filter((item) => item.value > 0);
+      const bar = element("div", { className: "segments" }, ...ordered.map((item) => element("div", {
+        style: `background:${item.color};flex:${item.value}`,
+        title: `${item.label}: ${phaseFormat(item.value)} (${formatPercent(item.value / phaseTotal)})`,
+        textContent: item.value / phaseTotal > 0.12 ? `${item.label} ${Math.round((item.value / phaseTotal) * 100)}%` : "",
+      })));
+      const phaseLegend = element("div", { className: "legend" });
+      legend(phaseLegend, ordered.map((item) => ({ name: `${item.label} ${phaseFormat(item.value)} (${Math.round((item.value / phaseTotal) * 100)}%)`, color: item.color, block: true })));
+      phaseNodes.push(drawerSection("Spend by phase", "How this session's cost split across workflow phases.", element("div", {}, bar, phaseLegend)));
+    }
+    openDrawer(summary?.task || "Session", summary ? `${summary.project || "unattributed"} · ${summary.branch || "no branch"} · ${summary.agent} on ${summary.host} · ${summary.started_at}` : sessionId, [facts, ...phaseNodes, ...(timeline.length ? timeline : [element("div", { className: "empty", textContent: "No recorded steps." })])], back);
   } catch (error) { drawerError(error); }
 }
 
@@ -1316,10 +1430,12 @@ async function loadFilters() {
 
 const loaders = {
   async overview() {
-    const [summary, daily, costSources, costSpread, projects, models, tasks, blockers, failures, tools] = await Promise.all([
+    const [summary, daily, initContext, costSources, costPhases, costSpread, projects, models, tasks, blockers, failures, tools] = await Promise.all([
       panel("summary"),
       panel("daily"),
+      panel("initial_context"),
       panel("cost_sources"),
+      panel("cost_phases"),
       panel("cost_spread"),
       panel("projects"),
       panel("models"),
@@ -1328,10 +1444,12 @@ const loaders = {
       panel("failures"),
       panel("tools"),
     ]);
-    renderTiles(summary, daily);
+    renderTiles(summary, daily, initContext);
     renderHeroes(daily);
     renderCostSources(costSources);
     renderCostSpread(costSpread);
+    renderInitialContext(initContext);
+    renderCostPhases(costPhases);
     renderTimeBar(summary.find((row) => row.period === "current") ?? {});
     renderProjects(projects);
     renderModels(models);

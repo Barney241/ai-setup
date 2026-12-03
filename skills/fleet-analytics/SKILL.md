@@ -38,6 +38,8 @@ Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill
 | Biggest tasks | report `tasks` |
 | Biggest blockers | report `blockers` |
 | Where the time goes | report `timings` |
+| Initial Turn-1 context by project | report `initial-context` |
+| Spend and tokens by workflow phase | report `phases` |
 | Slow tests, builds, commands | report `slow-commands` |
 
 Custom SQL goes against these views. All carry `ts`, `host`, `agent`,

@@ -7,7 +7,7 @@ description: Deep audit of AI usage, token/context bloat, gate timelines, local 
 
 Deep, evidence-backed audit of how efficiently sessions spend context, weekly limits, and wall-clock time across fleet telemetry, local JSONL transcripts, papercuts, and global/repo AI setups. Never estimate from memory — prove every finding with SQL, transcript lines, or exact file/line counts.
 
-Use `fleet-analytics` (`ai-setup query` / `ai-setup-telemetry` MCP) for telemetry views. Read local transcripts directly (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/`) because telemetry truncates outputs and omits per-iteration usage (`advisor_message`, `compact_boundary`, tool payload sizes).
+Use `fleet-analytics` (`ai-setup report` / `ai-setup schema` / `ai-setup query`) for telemetry views. Read local transcripts directly (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/`) because telemetry truncates outputs and omits per-iteration usage (`advisor_message`, `compact_boundary`, tool payload sizes).
 
 ## Stage 1 — Fleet telemetry sweep
 
@@ -15,7 +15,7 @@ Run against the requested window (default 7d for weekly runs, 30d for full audit
 
 1. **Totals, weekly/daily trend & quota walls:** `ai.requests` grouped by week, day, `agent`, `model` (note `$0` Claude days where limits were hit) and Pareto session cost buckets (`>=100`, `50-100`, `10-50`, `2-10`, `<2`).
 2. **Project attribution check:** list top projects by `sum(cost_usd)` — flag worktree-basename misattributions (e.g. `t3-*`, branch names) where `session_context.project` failed to map to the git repo.
-3. **Turn-1 baseline floor & context buckets:** per project, compute `p50`/`p90` of Request #1 `input + cached + cache_write` (`source = 'sdk'`), and cost split across buckets:
+3. **Turn-1 initial context regression check & context buckets:** run `ai-setup report initial-context 7` (compare `p50`/`p90` vs prior 7d per project against the **≤30k CLI / ≤35k T3** budget; also run a live probe `claude -p "reply with ok" --max-turns 1 --output-format json` in a fresh worktree and `claude -p "/context"` to catch `AGENTS.md`, skill, or MCP connector leaks). Split cost across buckets:
    - `source = 'compact'`
    - `source LIKE 'agent:custom%'` vs `agent:builtin%`
    - **Uncached `advisor` spikes:** `input_tokens >= 4 AND cached_tokens > 250000 AND cost_usd > 0.5`
@@ -25,11 +25,7 @@ Run against the requested window (default 7d for weekly runs, 30d for full audit
 
 ## Stage 2 — Lifecycle timelines, gates & blockers
 
-1. **PR lifecycle split:** for sessions that opened or watched a PR, split `cost_usd` and wall-clock span across four milestones (`t_start` → `t_first_edit` → `t_first_review` → `t_first_pr` → `t_end`):
-   - Discovery (`< t_first_edit`)
-   - Implementation + local tests (`t_first_edit` → `t_first_review` / `t_first_pr`)
-   - Pre-PR review gates (`t_first_review` → `t_first_pr`)
-   - Post-PR green / CI / babysitting (`>= t_first_pr`)
+1. **Phase cost bloat & PR lifecycle split:** run `ai-setup report phases 7` to inspect total spend and `%` share across `explore`, `build`, `review`, `post_pr`, `compaction`, and `qa_only`; drill into the highest-cost phase(s) and top sessions driving bloat (`t_start` → `t_first_edit` → `t_first_review` → `t_first_pr` → `t_end`).
 2. **Gate workflow multiplier:** group sessions by skill combination (e.g. `review-swarm` vs `sol-loop` vs `watch-pr`) and compare median/avg USD, subagent spend, compactions, and hours open.
 3. **Tool, hook & failure hotspots:**
    - Classify `Bash` calls (read/search vs test vs build/lint vs git/gh vs polling `until`/`for`/`sleep` vs heredoc writes) vs native `Read`/`Grep`/`Glob`/`Edit`.
