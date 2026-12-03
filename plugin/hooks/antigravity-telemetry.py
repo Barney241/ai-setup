@@ -298,17 +298,21 @@ def transcript_records(conversation_id, transcript_path, fallback_model, last_st
                     }, ts_ns))
                 elif step_type == "PLANNER_RESPONSE":
                     model = str(step.get("model") or fallback_model or "")
-                    records.append(log_record("antigravity.api_request", {
-                        "session.id": conversation_id,
-                        "model": model,
-                        "query_source": "antigravity",
-                        "input_tokens": str(step.get("input_tokens") or 0),
-                        "cache_read_tokens": str(step.get("cache_read_tokens") or 0),
-                        "cache_creation_tokens": "0",
-                        "output_tokens": str(step.get("output_tokens") or 0),
-                        "ttft_ms": "0",
-                        "duration_ms": "0",
-                    }, ts_ns))
+                    in_tok = int(step.get("input_tokens") or 0)
+                    cache_tok = int(step.get("cache_read_tokens") or 0)
+                    out_tok = int(step.get("output_tokens") or 0)
+                    if model or in_tok or cache_tok or out_tok:
+                        records.append(log_record("antigravity.api_request", {
+                            "session.id": conversation_id,
+                            "model": model,
+                            "query_source": "antigravity",
+                            "input_tokens": str(in_tok),
+                            "cache_read_tokens": str(cache_tok),
+                            "cache_creation_tokens": "0",
+                            "output_tokens": str(out_tok),
+                            "ttft_ms": "0",
+                            "duration_ms": "0",
+                        }, ts_ns))
                     content = str(step.get("content", "")).strip()
                     if content:
                         records.append(log_record("antigravity.assistant_response", {

@@ -12,48 +12,104 @@ SELECT
 FROM otel.otel_logs
 WHERE ServiceName = 'claude-code' OR ServiceName LIKE 'codex%' OR ServiceName = 'antigravity';
 
+CREATE TABLE IF NOT EXISTS ai.model_pricing
+(
+    model String,
+    input_per_m Float64,
+    cached_per_m Float64,
+    cache_write_per_m Float64,
+    output_per_m Float64,
+    source String,
+    updated_at DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY model;
+
+CREATE OR REPLACE VIEW ai.model_pricing_latest AS
+SELECT
+    model,
+    argMax(input_per_m, updated_at) AS input_per_m,
+    argMax(cached_per_m, updated_at) AS cached_per_m,
+    argMax(cache_write_per_m, updated_at) AS cache_write_per_m,
+    argMax(output_per_m, updated_at) AS output_per_m
+FROM ai.model_pricing
+GROUP BY model;
+
 CREATE OR REPLACE VIEW ai.requests AS
 SELECT
-    ts, host, agent, session_id, account,
-    attrs['model'] AS model,
-    attrs['query_source'] AS source,
-    toUInt64OrZero(attrs['input_tokens']) AS input_tokens,
-    toUInt64OrZero(attrs['cache_read_tokens']) AS cached_tokens,
-    toUInt64OrZero(attrs['cache_creation_tokens']) AS cache_write_tokens,
-    toUInt64OrZero(attrs['output_tokens']) AS output_tokens,
-    toFloat64OrNull(attrs['cost_usd']) AS cost_usd,
-    toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
-    toUInt64OrZero(attrs['duration_ms']) AS duration_ms
-FROM ai.events
-WHERE event = 'claude_code.api_request'
-UNION ALL
-SELECT
-    ts, host, agent, session_id, account,
-    attrs['model'] AS model,
-    attrs['originator'] AS source,
-    toUInt64(greatest(toInt64OrZero(attrs['input_token_count']) - toInt64OrZero(attrs['cached_token_count']), 0)) AS input_tokens,
-    toUInt64OrZero(attrs['cached_token_count']) AS cached_tokens,
-    toUInt64OrZero(attrs['cache_write_token_count']) AS cache_write_tokens,
-    toUInt64OrZero(attrs['output_token_count']) AS output_tokens,
-    CAST(NULL, 'Nullable(Float64)') AS cost_usd,
-    toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
-    toUInt64(0) AS duration_ms
-FROM ai.events
-WHERE event = 'codex.sse_event' AND attrs['event.kind'] = 'response.completed'
-UNION ALL
-SELECT
-    ts, host, agent, session_id, account,
-    attrs['model'] AS model,
-    attrs['query_source'] AS source,
-    toUInt64OrZero(attrs['input_tokens']) AS input_tokens,
-    toUInt64OrZero(attrs['cache_read_tokens']) AS cached_tokens,
-    toUInt64OrZero(attrs['cache_creation_tokens']) AS cache_write_tokens,
-    toUInt64OrZero(attrs['output_tokens']) AS output_tokens,
-    CAST(NULL, 'Nullable(Float64)') AS cost_usd,
-    toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
-    toUInt64OrZero(attrs['duration_ms']) AS duration_ms
-FROM ai.events
-WHERE event = 'antigravity.api_request';
+    req.ts AS ts,
+    req.host AS host,
+    req.agent AS agent,
+    req.session_id AS session_id,
+    req.account AS account,
+    req.model AS model,
+    req.source AS source,
+    req.input_tokens AS input_tokens,
+    req.cached_tokens AS cached_tokens,
+    req.cache_write_tokens AS cache_write_tokens,
+    req.output_tokens AS output_tokens,
+    coalesce(
+        req.raw_cost_usd,
+        if(
+            mp.input_per_m > 0 OR mp.output_per_m > 0,
+            (
+                req.input_tokens * mp.input_per_m
+                + req.cached_tokens * mp.cached_per_m
+                + req.cache_write_tokens * mp.cache_write_per_m
+                + req.output_tokens * mp.output_per_m
+            ) / 1000000.0,
+            CAST(NULL, 'Nullable(Float64)')
+        )
+    ) AS cost_usd,
+    req.ttft_ms AS ttft_ms,
+    req.duration_ms AS duration_ms
+FROM
+(
+    SELECT
+        ts, host, agent, session_id, account,
+        attrs['model'] AS model,
+        attrs['query_source'] AS source,
+        toUInt64OrZero(attrs['input_tokens']) AS input_tokens,
+        toUInt64OrZero(attrs['cache_read_tokens']) AS cached_tokens,
+        toUInt64OrZero(attrs['cache_creation_tokens']) AS cache_write_tokens,
+        toUInt64OrZero(attrs['output_tokens']) AS output_tokens,
+        toFloat64OrNull(attrs['cost_usd']) AS raw_cost_usd,
+        toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
+        toUInt64OrZero(attrs['duration_ms']) AS duration_ms
+    FROM ai.events
+    WHERE event = 'claude_code.api_request'
+    UNION ALL
+    SELECT
+        ts, host, agent, session_id, account,
+        attrs['model'] AS model,
+        attrs['originator'] AS source,
+        toUInt64(greatest(toInt64OrZero(attrs['input_token_count']) - toInt64OrZero(attrs['cached_token_count']), 0)) AS input_tokens,
+        toUInt64OrZero(attrs['cached_token_count']) AS cached_tokens,
+        toUInt64OrZero(attrs['cache_write_token_count']) AS cache_write_tokens,
+        toUInt64OrZero(attrs['output_token_count']) AS output_tokens,
+        CAST(NULL, 'Nullable(Float64)') AS raw_cost_usd,
+        toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
+        toUInt64(0) AS duration_ms
+    FROM ai.events
+    WHERE event = 'codex.sse_event' AND attrs['event.kind'] = 'response.completed'
+    UNION ALL
+    SELECT
+        ts, host, agent, session_id, account,
+        attrs['model'] AS model,
+        attrs['query_source'] AS source,
+        toUInt64OrZero(attrs['input_tokens']) AS input_tokens,
+        toUInt64OrZero(attrs['cache_read_tokens']) AS cached_tokens,
+        toUInt64OrZero(attrs['cache_creation_tokens']) AS cache_write_tokens,
+        toUInt64OrZero(attrs['output_tokens']) AS output_tokens,
+        CAST(NULL, 'Nullable(Float64)') AS raw_cost_usd,
+        toUInt64OrZero(attrs['ttft_ms']) AS ttft_ms,
+        toUInt64OrZero(attrs['duration_ms']) AS duration_ms
+    FROM ai.events
+    WHERE event = 'antigravity.api_request'
+      AND (attrs['model'] != '' OR toUInt64OrZero(attrs['input_tokens']) + toUInt64OrZero(attrs['output_tokens']) + toUInt64OrZero(attrs['cache_read_tokens']) > 0)
+) AS req
+LEFT JOIN ai.model_pricing_latest AS mp
+    ON replaceRegexpOne(lower(req.model), '-(high|medium|low|minimal|xhigh)$', '') = mp.model;
 
 CREATE OR REPLACE VIEW ai.prompts AS
 SELECT

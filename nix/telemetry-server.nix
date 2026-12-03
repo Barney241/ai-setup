@@ -233,5 +233,32 @@ in
         TimeoutStartSec = 300;
       };
     };
+
+    systemd.services.ai-setup-telemetry-pricing = {
+      description = "Sync live OpenRouter model pricing into ClickHouse";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "ai-setup-telemetry-schema.service" "network-online.target" ];
+      wants = [ "network-online.target" ];
+      requires = [ "ai-setup-telemetry-schema.service" ];
+      environment = {
+        CLICKHOUSE_URL = "http://127.0.0.1:${toString cfg.httpPort}";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.python3}/bin/python3 ${../telemetry}/sync_pricing.py";
+        DynamicUser = true;
+        TimeoutStartSec = 60;
+      };
+    };
+
+    systemd.timers.ai-setup-telemetry-pricing = {
+      description = "Refresh OpenRouter model pricing daily";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        RandomizedDelaySec = "30m";
+        Persistent = true;
+      };
+    };
   };
 }
