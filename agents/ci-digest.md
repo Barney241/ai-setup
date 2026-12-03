@@ -1,6 +1,6 @@
 ---
 name: ci-digest
-description: Reads one verbose log (a failed GitHub Actions job, or a local gate log file) and returns only the failures with verbatim excerpts. Use when a CI job or local gate went red and the raw output is not needed in the main session. It reports what failed; it does not diagnose, fix, or judge flakiness.
+description: Use when a CI job or local gate log went red and you need only the failures with verbatim excerpts.
 model: haiku
 effort: low
 maxTurns: 15

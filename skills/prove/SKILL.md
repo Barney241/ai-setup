@@ -1,6 +1,6 @@
 ---
 name: prove
-description: Prove a change works with observed evidence ("prove it", "verify", before finishing, or Proof step of full-send/full-stop).
+description: Use when asked to "prove it" or "verify", before reporting work done, or in the Proof step of full-send/full-stop.
 ---
 
 # Prove

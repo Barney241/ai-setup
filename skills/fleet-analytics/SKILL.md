@@ -1,6 +1,6 @@
 ---
 name: fleet-analytics
-description: Fleet agent telemetry (tokens, cost, cache, tools, skills, sessions, failures) via `ai-setup` CLI.
+description: Use when querying fleet agent telemetry (tokens, cost, cache, tools, skills, sessions, failures) via `ai-setup` CLI.
 ---
 
 # Fleet analytics

@@ -1,6 +1,6 @@
 ---
 name: babysit-pr
-description: Monitor a pull request through review and CI. Use when the user asks to monitor, watch, or babysit a PR.
+description: Use when asked to monitor, watch, or babysit a PR through review and CI.
 ---
 
 # Babysit PR

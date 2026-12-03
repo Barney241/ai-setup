@@ -1,6 +1,6 @@
 ---
 name: proxy-hub
-description: Proxy hub / cliproxy queries: quota left, account resets, usage, 401/429/503s, managing users/accounts.
+description: Use when checking proxy hub / cliproxy quota, resets, usage, 401/429/503s, or managing accounts.
 ---
 
 # Proxy hub

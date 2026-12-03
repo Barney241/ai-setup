@@ -1,6 +1,6 @@
 ---
 name: noop
-description: Trigger this if the user says 'noop', or asks for a PR with no gates, no reviews and no ticket.
+description: Use when the user says "noop" or asks for a PR with no gates, reviews, or ticket.
 ---
 
 # Noop

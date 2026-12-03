@@ -1,6 +1,6 @@
 ---
 name: full-stop
-description: Trigger when the user requests "full stop" mode (autonomous build→prove→review→green PR, never merge; ignore rhetorical "Full stop.").
+description: Use when the user requests "full stop" mode (autonomous build→prove→review→green PR, never merge; ignore rhetorical "Full stop.").
 ---
 
 # Full Stop

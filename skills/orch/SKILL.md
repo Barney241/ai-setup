@@ -1,6 +1,6 @@
 ---
 name: orch
-description: Trigger on "orch" or when leading/orchestrating sub-sessions across an epic or task list.
+description: Use when the user says "orch" or asks to orchestrate sub-sessions across an epic or task list.
 ---
 
 # Orch

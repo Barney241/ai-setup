@@ -1,6 +1,6 @@
 ---
 name: leaving-pr-comments
-description: Use whenever leaving comments on GitHub.
+description: Use when leaving comments on GitHub PRs or issues.
 ---
 
 # Leaving PR Comments
