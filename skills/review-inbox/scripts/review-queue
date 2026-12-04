@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+MARKER = re.compile(r"<!--\s*review-inbox\s+verdict=(clean|changes)\b")
+CHANGES_WORDING = re.compile(r"needs changes|after fixes|request(?:s|ed)? changes|still open", re.I)
+BOT_PING = re.compile(r"^\s*@\w+(?:\[bot\])?\s+(?:review|resolve|full review|pause|resume)\b", re.I)
+
+PR_QUERY = """
+query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      url title isDraft state headRefOid
+      author{login}
+      reviews(last:50){nodes{author{login} state submittedAt body commit{oid}}}
+      reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{author{login} createdAt body}}}}
+      comments(last:50){nodes{author{login} createdAt body}}
+    }
+  }
+}
+"""
+
+
+def gh(*args):
+    result = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def search(query):
+    out = gh("api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=100",
+             "--jq", "[.items[] | .html_url]")
+    return json.loads(out)
+
+
+def candidate_urls(me):
+    base = f"is:pr is:open archived:false -author:{me}"
+    urls = search(f"{base} user-review-requested:{me}") + search(f"{base} reviewed-by:{me}")
+    return list(dict.fromkeys(urls))
+
+
+def parse_url(url):
+    match = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", url)
+    return match.group(1), match.group(2), int(match.group(3))
+
+
+def fetch(url):
+    owner, name, number = parse_url(url)
+    out = gh("api", "graphql", "-f", f"query={PR_QUERY}", "-F", f"owner={owner}",
+             "-F", f"name={name}", "-F", f"number={number}")
+    return owner, name, number, json.loads(out)["data"]["repository"]["pullRequest"]
+
+
+def login(node):
+    return (node.get("author") or {}).get("login") or ""
+
+
+def verdict_of(review_body, open_threads):
+    marker = MARKER.search(review_body or "")
+    if marker:
+        return marker.group(1)
+    if open_threads or CHANGES_WORDING.search(review_body or ""):
+        return "changes"
+    return "clean"
+
+
+def author_activity_since(pr, author, since, my_threads):
+    def counts(node):
+        return login(node) == author and node["createdAt"] > since and not BOT_PING.match(node.get("body") or "")
+
+    if any(counts(c) for c in pr["comments"]["nodes"]):
+        return "author commented on the PR"
+    for thread in my_threads:
+        if any(counts(c) for c in thread["comments"]["nodes"][1:]):
+            return "author replied on a review thread"
+    return None
+
+
+def classify(me, owner, name, number, pr):
+    author = login(pr)
+    item = {
+        "repo": f"{owner}/{name}",
+        "number": number,
+        "url": pr["url"],
+        "title": pr["title"],
+        "author": author,
+        "head": pr["headRefOid"],
+        "draft": pr["isDraft"],
+    }
+    mine = sorted((r for r in pr["reviews"]["nodes"] if login(r) == me), key=lambda r: r["submittedAt"])
+    my_threads = [t for t in pr["reviewThreads"]["nodes"]
+                  if t["comments"]["nodes"] and login(t["comments"]["nodes"][0]) == me]
+    open_threads = sum(1 for t in my_threads if not t["isResolved"])
+    item["open_threads"] = open_threads
+
+    if pr["isDraft"]:
+        return {**item, "status": "draft", "reasons": ["draft"]}
+    if any(r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == pr["headRefOid"] for r in mine):
+        return {**item, "status": "approved", "reasons": ["you approved the current head"]}
+    if not mine:
+        return {**item, "status": "new", "reasons": ["no review from you yet"]}
+
+    last = mine[-1]
+    reviewed = (last.get("commit") or {}).get("oid") or ""
+    item["reviewed_sha"] = reviewed
+    item["reviewed_at"] = last["submittedAt"]
+    reasons = []
+    if reviewed != pr["headRefOid"]:
+        reasons.append(f"head moved {reviewed[:9]} -> {pr['headRefOid'][:9]}")
+    activity = author_activity_since(pr, author, last["submittedAt"], my_threads)
+    if activity:
+        reasons.append(activity)
+    if reasons:
+        return {**item, "status": "rereview", "reasons": reasons}
+
+    verdict = verdict_of(last.get("body"), open_threads)
+    if verdict == "clean" and open_threads == 0:
+        return {**item, "status": "ready", "reasons": ["your last review is clean and nothing changed since"]}
+    return {**item, "status": "waiting",
+            "reasons": [f"{open_threads} open thread(s) of yours" if open_threads else "your last verdict asked for changes"]}
+
+
+ORDER = {"new": 0, "rereview": 1, "ready": 2, "waiting": 3, "approved": 4, "draft": 5}
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="review-queue",
+        description="Classify every open PR where you are a requested reviewer or already reviewed: "
+                    "new and rereview need a review run; ready is clean and waits for your approval; "
+                    "waiting is on the author. Exit 0 always on success; 3 when new or rereview PRs exist.")
+    parser.add_argument("--json", action="store_true", help="print a JSON array instead of a table")
+    parser.add_argument("--me", help="GitHub login (default: gh user)")
+    args = parser.parse_args()
+
+    me = args.me or gh("api", "user", "--jq", ".login").strip()
+    urls = candidate_urls(me)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        fetched = list(pool.map(fetch, urls))
+    items = sorted((classify(me, *f) for f in fetched if f[3]["state"] == "OPEN"),
+                   key=lambda i: (ORDER[i["status"]], i["repo"], i["number"]))
+
+    if args.json:
+        print(json.dumps(items, indent=2))
+    else:
+        for i in items:
+            print(f"{i['status']:<9} {i['url']}  {i['author']}  {i['title'][:70]}  [{'; '.join(i['reasons'])}]")
+    return 3 if any(i["status"] in ("new", "rereview") for i in items) else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as err:
+        print(f"review-queue: {err}", file=sys.stderr)
+        sys.exit(2)

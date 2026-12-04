@@ -24,6 +24,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `sol-loop` | "sol loop" / "soul loop" | GPT Sol reviews the change in a loop until both agree. 3 rounds, 5 for security or data loss. |
 | `council` | "council" | Claude Opus, GPT Sol and Gemini Neon review; loops until they agree; scores go in the PR. |
 | `review-pr` | "review pr", PR links | Council reviews PRs; findings shown first, then posted as one inline comment per finding on the affected lines. |
+| `review-inbox` | "review inbox", scheduled | Reviews every PR waiting on you that is new or changed, posts actionable findings, DMs xtad authors on Slack, and lists the clean PRs ready for you to approve. |
 | `prove` | "prove it", "verify" | Evidence the change works: reproduce, fail-on-base, the running app, screenshots. |
 | `precision-review` | "precision review" | The review contract every reviewer works to: evidence, severity and effort, scope. |
 | `file-pr` | "file a PR" | Short PR that leads with the problem. Repo preflight from `.agents/ai-setup.md`. |
