@@ -13,7 +13,10 @@ the user a short list of PRs that are clean and ready to approve.
 
 Run `scripts/review-queue --json` from this skill's directory (absolute path).
 It finds every open PR where the user is a requested reviewer or has already
-reviewed, skips their own, and classifies each:
+reviewed, skips their own, and classifies each. Scope comes from
+`~/.config/ai-setup/review-inbox.json`: only repos owned by the user or an
+org in `include_owners` count (third-party repos are skipped), minus
+`exclude_repos` (`owner/name`).
 
 | Status | Meaning | Action |
 |---|---|---|
@@ -101,3 +104,13 @@ Set up with T3 `schedule_task` running the prompt `review inbox` in the
 user's main repo checkout, on weekdays during working hours. A scheduled run is
 unattended: never ask mid-run; skip what needs the user and list it in the
 report.
+
+Run `review-queue` once per run: it remembers the last run's statuses in
+`~/.cache/ai-setup/review-queue.json` and marks each item `changed` against it,
+so a second call in the same run reports nothing as changed.
+
+**Settle quiet runs.** When the run posted nothing and no `ready` item is
+`changed`, end with one status line and call T3 `t3_thread_organize`
+`action: settle` on the current thread, so it doesn't sit in the inbox. Leave
+the thread active only when something was posted, a PR newly became `ready`,
+or something was skipped that needs the user.

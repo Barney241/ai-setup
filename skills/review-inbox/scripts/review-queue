@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 MARKER = re.compile(r"<!--\s*review-inbox\s+verdict=(clean|changes)\b")
 CHANGES_WORDING = re.compile(r"needs changes|after fixes|request(?:s|ed)? changes|still open", re.I)
@@ -125,6 +126,29 @@ def classify(me, owner, name, number, pr):
             "reasons": [f"{open_threads} open thread(s) of yours" if open_threads else "your last verdict asked for changes"]}
 
 
+STATE_FILE = Path.home() / ".cache" / "ai-setup" / "review-queue.json"
+CONFIG_FILE = Path.home() / ".config" / "ai-setup" / "review-inbox.json"
+
+
+def load_config():
+    try:
+        return json.loads(CONFIG_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def load_state():
+    try:
+        return json.loads(STATE_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state):
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(state, indent=2))
+
+
 ORDER = {"new": 0, "rereview": 1, "ready": 2, "waiting": 3, "approved": 4, "draft": 5}
 
 
@@ -139,17 +163,26 @@ def main():
     args = parser.parse_args()
 
     me = args.me or gh("api", "user", "--jq", ".login").strip()
-    urls = candidate_urls(me)
+    config = load_config()
+    owners = set(config.get("include_owners", [])) | {me}
+    excluded = set(config.get("exclude_repos", []))
+    urls = [u for u in candidate_urls(me)
+            if (not owners or parse_url(u)[0] in owners) and "/".join(parse_url(u)[:2]) not in excluded]
     with ThreadPoolExecutor(max_workers=6) as pool:
         fetched = list(pool.map(fetch, urls))
     items = sorted((classify(me, *f) for f in fetched if f[3]["state"] == "OPEN"),
                    key=lambda i: (ORDER[i["status"]], i["repo"], i["number"]))
 
+    previous = load_state()
+    for i in items:
+        i["changed"] = previous.get(i["url"]) != [i["status"], i["head"]]
+    save_state({i["url"]: [i["status"], i["head"]] for i in items})
+
     if args.json:
         print(json.dumps(items, indent=2))
     else:
         for i in items:
-            print(f"{i['status']:<9} {i['url']}  {i['author']}  {i['title'][:70]}  [{'; '.join(i['reasons'])}]")
+            print(f"{'*' if i['changed'] else ' '}{i['status']:<9} {i['url']}  {i['author']}  {i['title'][:70]}  [{'; '.join(i['reasons'])}]")
     return 3 if any(i["status"] in ("new", "rereview") for i in items) else 0
 
 
