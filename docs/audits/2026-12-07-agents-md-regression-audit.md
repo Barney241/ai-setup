@@ -21,6 +21,16 @@ Spend by phase: review 27.4% · post_pr 25.5% · build 23% · explore 10.6% · q
 
 Spend by model: Opus $2,283 · Sonnet $1,216 · Neon $177 · Fable $141 · Sol $55. Claude spend was $0 on 12-05, which suggests a quota wall.
 
+## Turn-1 floor (hub CLI, empty dir, Slack off)
+
+Total 29.1k:
+- built-in tool schemas 24.6k
+- global AGENTS.md 1.9k
+- system prompt 1.7k
+- skill listing 0.9k
+
+The Slack plugin added about 2.5k. It is now off globally and enabled only in print-api-v2's `.claude/settings.json`, where review-inbox runs. print-api-v2's AGENTS.md adds about 4.35k, which makes it the only large lever we control.
+
 ## Forensics (print-api-v2, 167 sessions with ≥5 turns)
 
 - **Most expensive sessions are multi-day, pre-12-02 orch threads.** `ee3149f7` ran 6 days with 7,141 turns, 45 compactions and 2,941 turns over 200k context. `0c930ae9` ran 3 days with 26 compactions. Most of their oversized outputs are unbounded `Read` calls: 87 outputs totalling 2.5 MB, and 60 totalling 1.2 MB.
