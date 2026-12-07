@@ -25,8 +25,7 @@ and literal absolute paths for reads are fine.
   scratch dir.
 - Never use a script to get a rejected command past a guard. That is the
   one case where the rejection was telling you something true.
-- Write and Edit are confined to the session's worktree. Switch worktrees
-  with `EnterWorktree` instead of writing across.
+- Write and Edit are confined to the session's worktree.
 
 ## dcg (destructive-command guard)
 
@@ -53,8 +52,9 @@ string.
   Write tools can. To delete one, hand the user the exact `rm` line.
 - A sandboxed command has its own PID namespace and cannot see processes
   started with the bypass. Watch the job's log file, not `pgrep`.
-- Long jobs that need the bypass: see the machine quirks in the global rules
-  (`setsid nohup … & disown` from a foreground call, then one `run_in_background: true` Bash loop until its `.done` file exists).
+- Long jobs that need the bypass: a `systemd-run --user` unit (recipe in
+  `t3code`), then one `run_in_background: true` Bash loop until its `.done`
+  file exists.
 - A `cd` outside the working directories moves later calls there, and "no such
   file" then looks like a missing file. Run a command elsewhere in a subshell:
   `(cd <dir> && …)`.

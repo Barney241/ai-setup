@@ -27,7 +27,7 @@ Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (except
 
 ## Machine quirks & fleet CLI
 
-- `run_in_background: true` Bash stays sandboxed even with bypass. For long bypass jobs: detach (`setsid nohup bash -c '…; touch /tmp/claude/<job>.done' >/tmp/claude/<job>.log 2>&1 </dev/null & disown`, wrapped in `direnv exec <wt>` if `.envrc` exists) and wait in one loop on `.done`.
+- `run_in_background: true` Bash stays sandboxed even with bypass. For long bypass jobs, start a `systemd-run --user` unit that touches `/tmp/claude/<job>.done` (a T3 restart kills `setsid`/`nohup` jobs) and wait in one loop on `.done`. Under T3, load `t3code` before `t3_background_wait`, `pull_request_create`, or such jobs.
 - Fine-grained `GH_TOKEN` fails Checks reads (FORBIDDEN): use `env -u GH_TOKEN -u GITHUB_TOKEN` for `gh pr checks`/`pr-wait`, or Actions API.
 - Clone over HTTPS in sandbox; run Nix with sandbox bypass. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` points at Nix Chromium (run `playwright-mcp --headless` / Playwright CLI on demand, or T3 `preview_*`).
 - **Fleet telemetry (all projects):** `ai-setup report [name] [days]`, `ai-setup schema`, `ai-setup query "<sql>"` (pre-allowed, sandbox-excluded; `fleet-analytics` skill). Proxy hub: `ai-setup hub ...`.
