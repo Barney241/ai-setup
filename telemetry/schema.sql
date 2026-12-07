@@ -130,7 +130,9 @@ WHERE event IN ('claude_code.assistant_response', 'antigravity.assistant_respons
 CREATE OR REPLACE VIEW ai.tools AS
 SELECT
     ts, host, agent, session_id, account,
-    attrs['tool_name'] AS tool,
+    if(attrs['tool_name'] = 'mcp_tool',
+       concat('mcp__', JSONExtractString(attrs['tool_parameters'], 'mcp_server_name'), '__', JSONExtractString(attrs['tool_parameters'], 'mcp_tool_name')),
+       attrs['tool_name']) AS tool,
     attrs['success'] = 'true' AS success,
     toUInt64OrZero(attrs['duration_ms']) AS duration_ms,
     if(event = 'codex.tool_result', attrs['arguments'], attrs['tool_input']) AS input,
