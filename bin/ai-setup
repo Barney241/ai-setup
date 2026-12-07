@@ -566,9 +566,10 @@ write_claude_account_settings() {
   local dir="$1" overrides="$2" base="$CLAUDE_SETTINGS" updated
   [ -f "$base" ] || base=/dev/null
   updated="$(mktemp "$dir/settings.json.XXXXXX")"
-  if ! jq -n --slurpfile base "$base" --slurpfile overrides "$overrides" '
+  if ! jq -n --slurpfile base "$base" --slurpfile overrides "$overrides" --arg primary_memory "$HOME/.claude/CLAUDE.md" '
     ($base[0] // {} | del(.["env"].ANTHROPIC_BASE_URL, .["env"].ANTHROPIC_AUTH_TOKEN, .["env"].ANTHROPIC_API_KEY))
-    * $overrides[0]' > "$updated"; then
+    * $overrides[0]
+    | .claudeMdExcludes = ((.claudeMdExcludes // []) - [$primary_memory] + [$primary_memory])' > "$updated"; then
     unlink "$updated"
     warn "could not merge settings for $dir"
     return 0
