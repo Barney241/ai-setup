@@ -18,6 +18,7 @@ Load, all additive, per file:
 3. `.agents/review-rules/` if the repo has them (general, per language,
    shared conventions, and a map of exclusions).
 4. Every `REVIEW.md` from the file's directory up to the root. Nearest wins.
+5. `review-checklist` for where defects hide, in the areas the diff touches.
 
 Exclude generated and vendored files by path, never by an in-file "do not
 edit" marker. Say what you dropped and why.

@@ -34,7 +34,8 @@ substitute a model.
 
 Brief every delegate with: read-only (no edits, no PR comments, no
 checkout of a PR branch), the pinned SHAs, how to read, the
-`precision-review` contract with the repo's rules (AGENTS.md,
+`precision-review` contract and the `review-checklist` areas the diff touches,
+with the repo's rules (AGENTS.md,
 `.agents/ai-setup.md` review blockers, REVIEW.md files, the repo's no-comment
 rule and the other conventions it enforces), the risk paths to push on, and
 this output per PR: verdict, findings as
