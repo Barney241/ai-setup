@@ -1,12 +1,13 @@
 SELECT dimension, value
 FROM
 (
-    SELECT 'project' AS dimension, project AS value, total_tokens FROM ai.tasks
-    UNION ALL
-    SELECT 'host' AS dimension, host AS value, total_tokens FROM ai.tasks
-    UNION ALL
-    SELECT 'agent' AS dimension, agent AS value, total_tokens FROM ai.tasks
+    SELECT
+        arrayJoin([('project', toString(project)), ('host', toString(host)), ('agent', toString(agent))]) AS pair,
+        pair.1 AS dimension,
+        pair.2 AS value
+    FROM ai.session_rollup FINAL
+    WHERE total_tokens > 0
 )
-WHERE total_tokens > 0 AND value != ''
+WHERE value != ''
 GROUP BY dimension, value
 ORDER BY dimension, value

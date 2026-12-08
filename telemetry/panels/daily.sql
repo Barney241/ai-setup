@@ -7,48 +7,32 @@ SELECT
     r.cache_hit AS cache_hit,
     t.tool_calls AS tool_calls,
     t.tool_failures AS tool_failures,
-    e.api_errors AS api_errors,
-    e.rate_limits AS rate_limits
+    t.api_errors AS api_errors,
+    t.rate_limits AS rate_limits
 FROM
 (
     SELECT
-        toString(toDate(ts)) AS day,
+        toString(day) AS day,
         agent,
         sum(input_tokens + output_tokens + cached_tokens + cache_write_tokens) AS tokens,
-        sum(cost_usd) AS api_usd,
+        sum(api_usd) AS api_usd,
         uniqExact(session_id) AS tasks,
         sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0) AS cache_hit
-    FROM ai.requests
-    WHERE toDate(ts) > today() - {days:UInt32} * 2 AND (unfiltered AND session_id != '' OR session_id IN scoped)
-    GROUP BY day, agent
+    FROM ai.request_daily AS d FINAL
+    WHERE d.day > today() - {days:UInt32} * 2 AND in_filter
+    GROUP BY d.day, agent
 ) AS r
 LEFT JOIN
 (
     SELECT
-        toString(toDate(ts)) AS day,
+        toString(day) AS day,
         agent,
-        count() AS tool_calls,
-        countIf(NOT success) AS tool_failures
-    FROM ai.tools
-    WHERE toDate(ts) > today() - {days:UInt32} * 2
-        AND NOT (agent = 'codex' AND tool = 'exec')
-        AND (unfiltered AND session_id != '' OR session_id IN scoped)
-    GROUP BY day, agent
+        sum(tool_calls) AS tool_calls,
+        sum(tool_failures) AS tool_failures,
+        sum(api_errors) AS api_errors,
+        sum(rate_limits) AS rate_limits
+    FROM ai.session_daily AS d FINAL
+    WHERE d.day > today() - {days:UInt32} * 2 AND in_filter
+    GROUP BY d.day, agent
 ) AS t ON r.day = t.day AND r.agent = t.agent
-LEFT JOIN
-(
-    SELECT
-        toString(toDate(ts)) AS day,
-        agent,
-        count() AS api_errors,
-        countIf(
-            positionCaseInsensitive(detail, 'rate limit') > 0
-            OR positionCaseInsensitive(detail, 'rate_limit') > 0
-            OR positionCaseInsensitive(detail, '429') > 0
-        ) AS rate_limits
-    FROM ai.api_errors
-    WHERE toDate(ts) > today() - {days:UInt32} * 2
-        AND (unfiltered AND session_id != '' OR session_id IN scoped)
-    GROUP BY day, agent
-) AS e ON r.day = e.day AND r.agent = e.agent
 ORDER BY day, agent

@@ -46,7 +46,8 @@ button { cursor: pointer; }
 .nav svg, .icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .side-foot { margin-top: auto; padding: 0 10px; color: var(--text-muted); font-size: 12px; }
 main { padding: 24px 28px 48px; min-width: 0; max-width: 1480px; width: 100%; display: grid; gap: 20px; align-content: start; transition: opacity 120ms; }
-main.loading { opacity: 0.6; }
+.pending { opacity: 0.45; transition: opacity 0.2s; }
+.card-error { color: var(--critical); padding: 14px 0; font-size: 13px; }
 .top { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
 h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0; display: inline; }
 .sub { color: var(--text-muted); margin-left: 12px; font-size: 13px; }
@@ -124,6 +125,9 @@ input[type="search"].field { max-width: 260px; }
 .legend i { display: inline-block; width: 14px; margin-right: 7px; vertical-align: middle; border-top: 2px solid; }
 .legend i.dashed { border-top-style: dashed; }
 .legend i.block { width: 10px; height: 10px; border: 0; border-radius: 3px; }
+.heat { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 3px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+.heat div { aspect-ratio: 1; border-radius: 3px; min-height: 8px; }
+.heat span { align-self: center; white-space: nowrap; overflow: hidden; }
 .segments { display: flex; gap: 2px; height: 34px; margin: 10px 0; }
 .segments div { border-radius: 6px; color: #fff; font-size: 12px; padding: 0 10px; display: flex; align-items: center; white-space: nowrap; min-width: 0; overflow: hidden; }
 .scroll { overflow-x: auto; }
@@ -276,6 +280,97 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
       </section>
     </div>
 
+    <section data-page="trends" hidden><div class="tiles" id="trend-tiles"></div></section>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Sessions per week</h2>
+        <p class="note">Every session with model usage, stacked by agent.</p>
+        <div class="chart" id="trend-sessions-chart"></div>
+        <div class="legend" id="trend-sessions-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Spend per week</h2>
+        <p class="note">API-equivalent dollars, stacked by agent. Not your subscription cost.</p>
+        <div class="chart" id="trend-spend-chart"></div>
+        <div class="legend" id="trend-spend-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Quality per week</h2>
+        <p class="note">One-prompt sessions need no follow-up from you. Lower tool failures and higher cache hit are better.</p>
+        <div class="chart" id="trend-quality-chart"></div>
+        <div class="legend" id="trend-quality-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Initial context per week</h2>
+        <p class="note">Median Turn-1 context per agent, to catch AGENTS.md, skill and MCP bloat creeping back.</p>
+        <div class="chart" id="trend-context-chart"></div>
+        <div class="legend" id="trend-context-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Spend per session</h2>
+        <p class="note">Average API-equivalent dollars per session each week.</p>
+        <div class="chart" id="trend-per-session-chart"></div>
+        <div class="legend" id="trend-per-session-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Shipped per week</h2>
+        <p class="note">Commits and pull requests Claude Code reported creating.</p>
+        <div class="chart" id="trend-shipped-chart"></div>
+        <div class="legend" id="trend-shipped-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Cost per shipped change</h2>
+        <p class="note">Claude spend each week divided by the pull requests and commits it reported. Weeks with nothing shipped are blank.</p>
+        <div class="chart" id="trend-per-pr-chart"></div>
+        <div class="legend" id="trend-per-pr-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Prompts per session</h2>
+        <p class="note">How often you had to step in. Lower means agents finish with less steering.</p>
+        <div class="chart" id="trend-prompts-chart"></div>
+        <div class="legend" id="trend-prompts-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Model mix</h2>
+        <p class="note">API-equivalent spend per week by model, so a costly model creeping in shows up.</p>
+        <div class="chart" id="trend-models-chart"></div>
+        <div class="legend" id="trend-models-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Subagent and compaction share</h2>
+        <p class="note">Share of Claude's weekly spend that went to subagents and to compacting context. Other agents report neither.</p>
+        <div class="chart" id="trend-sources-chart"></div>
+        <div class="legend" id="trend-sources-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Waiting on permission</h2>
+        <p class="note">Minutes Claude sat on a permission prompt you had to answer, each wait capped at 10 minutes. Detail is kept for 90 days.</p>
+        <div class="chart" id="trend-waits-chart"></div>
+        <div class="legend" id="trend-waits-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Most failing tools</h2>
+        <p class="note">Weekly failure rate of the six tools that failed most, among tools called at least 50 times. Detail is kept for 90 days.</p>
+        <div class="chart" id="trend-tool-failures-chart"></div>
+        <div class="legend" id="trend-tool-failures-legend"></div>
+      </section>
+    </div>
+    <section class="card" data-page="trends" hidden>
+      <h2>When agents work</h2>
+      <p class="note">Model requests by weekday and hour over the last 90 days, in server time.</p>
+      <div id="trend-hours"></div>
+    </section>
+
     <section data-page="reliability" hidden><div class="tiles" id="reliability-tiles"></div></section>
     <div class="columns" data-page="reliability" hidden>
       <section class="card">
@@ -356,10 +451,15 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   <div class="drawer-body" id="drawer-body"></div>
 </dialog>
 <script>
-const RANGES = [7, 14, 30];
+const RANGES = [7, 14, 30, 90, 365];
+const ALL_TIME_DAYS = 3650;
+const TREND_WINDOW_WEEKS = 4;
 const MIN_SAMPLE = 20;
+const MODEL_MIX_SIZE = 5;
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PAGES = [
   { id: "overview", label: "Overview", icon: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"], sub: "Spend, tokens and health across the fleet" },
+  { id: "trends", label: "Trends", icon: ["M3 17l6-6 4 4 8-8", "M15 7h6v6"], sub: "All time, week by week", allTime: true },
   { id: "reliability", label: "Reliability", icon: ["M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", "M9 12l2 2 4-4"], sub: "Failures, guard blocks and permission decisions" },
   { id: "tasks", label: "Tasks", icon: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"], sub: "One row per session" },
   { id: "fleet", label: "Fleet", icon: ["M4 5h16v6H4z", "M4 13h16v6H4z", "M8 8h.01", "M8 16h.01"], sub: "Hosts, agents and T3 runs" },
@@ -393,14 +493,7 @@ const COST_PHASES = [
   ["qa_only", "Q&A / Audit", "var(--previous)"],
 ];
 const PHASE_META = Object.fromEntries(COST_PHASES.map(([id, label, color]) => [id, { label, color }]));
-const SPEND_BUCKETS = [
-  { label: "< $1", max: 1 },
-  { label: "$1–5", max: 5 },
-  { label: "$5–20", max: 20 },
-  { label: "$20–50", max: 50 },
-  { label: "$50–100", max: 100 },
-  { label: "$100+", max: Infinity },
-];
+const SPEND_BUCKETS = ["< $1", "$1–5", "$5–20", "$20–50", "$50–100", "$100+"];
 
 const initial = new URLSearchParams(location.search);
 const state = {
@@ -467,11 +560,13 @@ function scopeParams(extra = {}) {
 }
 
 const freshness = { bypassCache: false, oldestSeconds: 0 };
+let loadController = new AbortController();
+let loadGeneration = 0;
 
-async function panel(name, extra) {
+async function panel(name, extra, { abortable = false } = {}) {
   const params = scopeParams(extra);
   if (freshness.bypassCache) params.set("fresh", "1");
-  const response = await fetch(`/api/${name}?${params}`);
+  const response = await fetch(`/api/${name}?${params}`, abortable ? { signal: loadController.signal } : {});
   if (!response.ok) throw new Error(`${name}: ${await response.text()}`);
   freshness.oldestSeconds = Math.max(freshness.oldestSeconds, Number(response.headers.get("X-Data-Age")) || 0);
   return response.json();
@@ -494,10 +589,14 @@ function bandStatus(value, sample, good, poor) {
 }
 
 function periodLabel() {
-  return state.days === 7 ? "7d" : `${state.days}d`;
+  return `prior ${state.days}d`;
 }
 
-function deltaNode(current, previous, better, usePoints) {
+function rangeLabel(days) {
+  return days === 365 ? "1 year" : `${days} days`;
+}
+
+function deltaNode(current, previous, better, usePoints, against = periodLabel()) {
   if (current == null || previous == null) return element("span", { className: "delta", textContent: "no earlier data" });
   const difference = current - previous;
   if (difference === 0) return element("span", { className: "delta", textContent: "no change" });
@@ -506,7 +605,7 @@ function deltaNode(current, previous, better, usePoints) {
     : previous === 0 ? "from 0" : `${Math.abs((difference / previous) * 100).toFixed(0)}%`;
   const improved = better === "up" ? difference > 0 : difference < 0;
   const tone = better ? (improved ? "better" : "worse") : "";
-  return element("span", { className: `delta ${tone}`, textContent: `${arrow} ${size} vs ${periodLabel()}` });
+  return element("span", { className: `delta ${tone}`, textContent: `${arrow} ${size} vs ${against}` });
 }
 
 function sparkline(values) {
@@ -521,13 +620,13 @@ function sparkline(values) {
   return svg;
 }
 
-function tile({ label, value, current, previous, better, points, status, hint, spark }) {
+function tile({ label, value, current, previous, better, points, status, hint, spark, against }) {
   const top = element("div", { className: "label" }, element("span", { textContent: label }));
   if (status) top.append(element("span", { className: `status ${status.tone}`, textContent: status.text }));
   return element("div", { className: "tile" },
     top,
     element("div", { className: "value", textContent: value }),
-    element("div", { className: "row" }, current === undefined ? element("span") : deltaNode(current, previous, better, points), spark ?? document.createTextNode("")),
+    element("div", { className: "row" }, current === undefined ? element("span") : deltaNode(current, previous, better, points, against), spark ?? document.createTextNode("")),
     element("div", { className: "hint", textContent: hint ?? "" }));
 }
 
@@ -991,26 +1090,18 @@ function renderCostSources(rows) {
 function renderCostSpread(rows) {
   const host = document.getElementById("cost-spread");
   const note = document.getElementById("cost-spread-note");
-  const values = rows.map((row) => Number(row.api_usd)).filter((value) => value > 0).sort((a, b) => a - b);
-  if (!values.length) {
+  if (!rows.length) {
     note.textContent = "How sessions vs total dollars distribute across spend brackets.";
     host.replaceChildren(element("div", { className: "empty", textContent: "No Claude spend in this window." }));
     return;
   }
-  const totalSessions = values.length;
-  const totalSpend = values.reduce((acc, value) => acc + value, 0);
-  const at = (fraction) => values[Math.min(values.length - 1, Math.floor(fraction * (values.length - 1)))];
-  const median = at(0.5);
-  const p90 = at(0.9);
-  const top10Spend = values.filter((value) => value >= p90).reduce((acc, value) => acc + value, 0);
-  const top10Share = totalSpend ? Math.round((top10Spend / totalSpend) * 100) : 0;
-  note.textContent = `Top 10% of sessions drove ${top10Share}% of total spend.`;
+  const { total_sessions: totalSessions, median_usd: median, p90_usd: p90, max_usd: max, top10_share: top10Share } = rows[0];
+  const totalSpend = sum(rows, "api_usd");
+  note.textContent = `Top 10% of sessions drove ${Math.round(top10Share * 100)}% of total spend.`;
 
-  const buckets = SPEND_BUCKETS.map((bucket) => ({ label: bucket.label, max: bucket.max, sessions: 0, spend: 0 }));
-  values.forEach((value) => {
-    const bucket = buckets.find((candidate) => value < candidate.max);
-    bucket.sessions += 1;
-    bucket.spend += value;
+  const buckets = SPEND_BUCKETS.map((label, index) => {
+    const row = rows.find((candidate) => candidate.bucket === index);
+    return { label, sessions: row?.sessions ?? 0, spend: row?.api_usd ?? 0 };
   });
   const maxSessionShare = Math.max(0.01, ...buckets.map((bucket) => bucket.sessions / totalSessions));
   const maxSpendShare = Math.max(0.01, ...buckets.map((bucket) => bucket.spend / totalSpend));
@@ -1044,10 +1135,239 @@ function renderCostSpread(rows) {
   const summary = element("div", { className: "spread-summary" },
     element("span", {}, "Median ", element("strong", { textContent: formatUsd(median) })),
     element("span", {}, "p90 ", element("strong", { textContent: formatUsd(p90) })),
-    element("span", {}, "Max ", element("strong", { textContent: formatUsd(values.at(-1)) })),
+    element("span", {}, "Max ", element("strong", { textContent: formatUsd(max) })),
     element("span", {}, "Sessions ", element("strong", { textContent: formatCount(totalSessions) })));
 
   host.replaceChildren(grid, summary);
+}
+
+function agentName(agent) {
+  return agent[0].toUpperCase() + agent.slice(1);
+}
+
+function weekTotals(rows) {
+  const weeks = [...new Set(rows.map((row) => row.week))].sort();
+  return weeks.map((week) => {
+    const mine = rows.filter((row) => row.week === week);
+    const cacheWeight = sum(mine, "tokens");
+    return {
+      week,
+      sessions: sum(mine, "sessions"),
+      prompted: sum(mine, "prompted_sessions"),
+      onePrompt: sum(mine, "one_prompt_sessions"),
+      toolCalls: sum(mine, "tool_calls"),
+      toolFailures: sum(mine, "tool_failures"),
+      tokens: cacheWeight,
+      spend: mine.some((row) => row.api_usd != null) ? sum(mine, "api_usd") : null,
+      cacheHit: cacheWeight ? mine.reduce((total, row) => total + (row.cache_hit ?? 0) * row.tokens, 0) / cacheWeight : null,
+      initContext: sum(mine, "sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "sessions") : null,
+      commits: sum(mine, "commits"),
+      pullRequests: sum(mine, "pull_requests"),
+      prompts: sum(mine, "prompts"),
+      claudeSpend: mine.find((row) => row.agent === "claude")?.api_usd ?? null,
+    };
+  });
+}
+
+function windowTotals(weeks) {
+  const pick = (field) => sum(weeks, field);
+  const sessions = pick("sessions");
+  return {
+    weeks: weeks.length,
+    sessions,
+    onePrompt: ratio(pick("onePrompt"), pick("prompted")),
+    failureRate: ratio(pick("toolFailures"), pick("toolCalls")),
+    cacheHit: ratio(weeks.reduce((total, week) => total + (week.cacheHit ?? 0) * week.tokens, 0), pick("tokens")),
+    perSession: ratio(pick("spend"), sessions),
+    initContext: ratio(weeks.reduce((total, week) => total + (week.initContext ?? 0) * week.sessions, 0), sum(weeks.filter((week) => week.initContext), "sessions")),
+    shipped: pick("commits") + pick("pullRequests"),
+    perPullRequest: ratio(pick("claudeSpend"), pick("pullRequests")),
+    promptsPerSession: ratio(pick("prompts"), pick("prompted")),
+  };
+}
+
+function renderTrends(rows) {
+  const tiles = document.getElementById("trend-tiles");
+  if (!rows.length) {
+    tiles.replaceChildren(element("div", { className: "empty", textContent: "No sessions recorded yet." }));
+    return;
+  }
+  const weeks = weekTotals(rows);
+  const thisWeek = dayList(((new Date().getDay() + 6) % 7) + 1, 0)[0];
+  const finished = weeks.filter((week) => week.week < thisWeek);
+  const recent = windowTotals(finished.slice(-TREND_WINDOW_WEEKS));
+  const earlier = finished.length > TREND_WINDOW_WEEKS ? windowTotals(finished.slice(-2 * TREND_WINDOW_WEEKS, -TREND_WINDOW_WEEKS)) : null;
+  const allTime = windowTotals(weeks);
+  const against = `prior ${TREND_WINDOW_WEEKS}w`;
+  const spark = (field) => sparkline(finished.map((week) => week[field]));
+  const shareSpark = (part, whole) => sparkline(finished.map((week) => ratio(week[part], week[whole])));
+  tiles.replaceChildren(
+    tile({ label: "Sessions, all time", value: formatCount(allTime.sessions), hint: `${formatCount(weeks.length)} weeks since ${shortDay(weeks[0].week)}`, spark: spark("sessions") }),
+    tile({ label: "Spend, all time", value: formatUsd(sum(weeks, "spend")), hint: `${formatUsd(ratio(sum(weeks, "spend"), weeks.length))} a week`, spark: spark("spend") }),
+    tile({ label: "One-prompt sessions", value: formatPercent(recent.onePrompt), current: recent.onePrompt, previous: earlier?.onePrompt ?? null, better: "up", points: true, against, hint: `All time ${formatPercent(allTime.onePrompt)}`, spark: shareSpark("onePrompt", "prompted") }),
+    tile({ label: "Tool failure rate", value: formatPercent(recent.failureRate), current: recent.failureRate, previous: earlier?.failureRate ?? null, better: "down", points: true, against, hint: `All time ${formatPercent(allTime.failureRate)}`, spark: shareSpark("toolFailures", "toolCalls") }),
+    tile({ label: "Spend per session", value: formatUsd(recent.perSession), current: recent.perSession, previous: earlier?.perSession ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perSession)}`, spark: sparkline(finished.map((week) => ratio(week.spend, week.sessions))) }),
+    tile({ label: "Initial context p50", value: formatCount(recent.initContext), current: recent.initContext, previous: earlier?.initContext ?? null, better: "down", against, hint: `All time ${formatCount(allTime.initContext)}`, spark: spark("initContext") }),
+    tile({ label: "Claude spend per PR", value: formatUsd(recent.perPullRequest), current: recent.perPullRequest, previous: earlier?.perPullRequest ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perPullRequest)}`, spark: shareSpark("claudeSpend", "pullRequests") }),
+    tile({ label: "Prompts per session", value: recent.promptsPerSession?.toFixed(1) ?? "–", current: recent.promptsPerSession, previous: earlier?.promptsPerSession ?? null, better: "down", against, hint: `All time ${allTime.promptsPerSession?.toFixed(1) ?? "–"}`, spark: shareSpark("prompts", "prompted") }),
+  );
+
+  const labels = weeks.map((week) => week.week);
+  const agents = [...new Set(rows.map((row) => row.agent))].sort();
+  const byAgent = (field) => agents.map((agent) => ({
+    name: agentName(agent),
+    color: AGENT_COLORS[agent] ?? "var(--previous)",
+    values: labels.map((week) => rows.find((row) => row.week === week && row.agent === agent)?.[field] ?? null),
+  }));
+  const stacked = (id, field, format, label) => {
+    const series = byAgent(field).map((line) => ({ ...line, values: line.values.map((value) => value ?? 0) }));
+    drawChart(document.getElementById(`${id}-chart`), { kind: "bars", label, labels, format, series });
+    legend(document.getElementById(`${id}-legend`), series.map(({ name, color }) => ({ name, color, block: true })));
+  };
+  stacked("trend-sessions", "sessions", formatCount, "Sessions per week");
+  stacked("trend-spend", "api_usd", formatUsd, "Spend per week");
+
+  const quality = [
+    { name: "One-prompt sessions", color: "var(--series-1)", values: weeks.map((week) => ratio(week.onePrompt, week.prompted)) },
+    { name: "Tool failure rate", color: "var(--critical)", values: weeks.map((week) => ratio(week.toolFailures, week.toolCalls)) },
+    { name: "Cache hit", color: "var(--series-3)", values: weeks.map((week) => week.cacheHit) },
+  ];
+  drawChart(document.getElementById("trend-quality-chart"), { label: "Quality per week", labels, format: formatPercent, series: quality });
+  legend(document.getElementById("trend-quality-legend"), quality.map(({ name, color }) => ({ name, color })));
+
+  const context = byAgent("init_ctx_p50").map((line) => ({ ...line, values: line.values.map((value) => value || null) }));
+  drawChart(document.getElementById("trend-context-chart"), { label: "Initial context per week", labels, format: formatCount, series: context });
+  legend(document.getElementById("trend-context-legend"), context.map(({ name, color }) => ({ name, color })));
+
+  const perSession = agents.map((agent) => ({
+    name: agentName(agent),
+    color: AGENT_COLORS[agent] ?? "var(--previous)",
+    values: labels.map((week) => {
+      const row = rows.find((candidate) => candidate.week === week && candidate.agent === agent);
+      return row && row.api_usd != null ? ratio(row.api_usd, row.sessions) : null;
+    }),
+  }));
+  drawChart(document.getElementById("trend-per-session-chart"), { label: "Spend per session", labels, format: formatUsd, series: perSession });
+  legend(document.getElementById("trend-per-session-legend"), perSession.map(({ name, color }) => ({ name, color })));
+
+  const shipped = [
+    { name: "Commits", color: "var(--series-1)", values: weeks.map((week) => week.commits) },
+    { name: "Pull requests", color: "var(--series-4)", values: weeks.map((week) => week.pullRequests) },
+  ];
+  drawChart(document.getElementById("trend-shipped-chart"), { kind: "bars", label: "Shipped per week", labels, format: formatCount, series: shipped });
+  legend(document.getElementById("trend-shipped-legend"), shipped.map(({ name, color }) => ({ name, color, block: true })));
+
+  const perChange = [
+    { name: "Per pull request", color: "var(--series-4)", values: weeks.map((week) => ratio(week.claudeSpend, week.pullRequests)) },
+    { name: "Per commit", color: "var(--series-1)", values: weeks.map((week) => ratio(week.claudeSpend, week.commits)) },
+  ];
+  drawChart(document.getElementById("trend-per-pr-chart"), { label: "Cost per shipped change", labels, format: formatUsd, series: perChange });
+  legend(document.getElementById("trend-per-pr-legend"), perChange.map(({ name, color }) => ({ name, color })));
+
+  const promptsPerSession = agents.map((agent) => ({
+    name: agentName(agent),
+    color: AGENT_COLORS[agent] ?? "var(--previous)",
+    values: labels.map((week) => {
+      const row = rows.find((candidate) => candidate.week === week && candidate.agent === agent);
+      return row ? ratio(row.prompts, row.prompted_sessions) : null;
+    }),
+  }));
+  drawChart(document.getElementById("trend-prompts-chart"), { label: "Prompts per session", labels, format: (value) => value.toFixed(1), series: promptsPerSession });
+  legend(document.getElementById("trend-prompts-legend"), promptsPerSession.map(({ name, color }) => ({ name, color })));
+}
+
+function emptyChart(id, text) {
+  document.getElementById(`${id}-chart`).replaceChildren(element("div", { className: "empty", textContent: text }));
+  document.getElementById(`${id}-legend`).replaceChildren();
+}
+
+function currentWeek() {
+  return dayList(((new Date().getDay() + 6) % 7) + 1, 0)[0];
+}
+
+function weekRange(first, last) {
+  const weeks = [];
+  for (let date = new Date(`${first}T00:00:00Z`); date.toISOString().slice(0, 10) <= last; date.setUTCDate(date.getUTCDate() + 7)) {
+    weeks.push(date.toISOString().slice(0, 10));
+  }
+  return weeks;
+}
+
+function renderTrendSpend(rows) {
+  if (!rows.length) { emptyChart("trend-models", "No spend recorded yet."); emptyChart("trend-sources", "No spend recorded yet."); return; }
+  const labels = weekRange(rows[0].week, currentWeek());
+  const totalsBy = (field) => rows.reduce((totals, row) => totals.set(row[field], (totals.get(row[field]) ?? 0) + row.api_usd), new Map());
+  const topModels = [...totalsBy("model")].sort((left, right) => right[1] - left[1]).slice(0, MODEL_MIX_SIZE).map(([model]) => model);
+  const weekSum = (week, keep) => rows.filter((row) => row.week === week && keep(row)).reduce((total, row) => total + row.api_usd, 0);
+  const models = [
+    ...topModels.map((model, index) => ({ name: model, color: `var(--series-${index + 1})`, values: labels.map((week) => weekSum(week, (row) => row.model === model)) })),
+    { name: "Other", color: "var(--previous)", values: labels.map((week) => weekSum(week, (row) => !topModels.includes(row.model))) },
+  ].filter((line) => line.values.some(Boolean));
+  drawChart(document.getElementById("trend-models-chart"), { kind: "bars", label: "Model mix", labels, format: formatUsd, series: models });
+  legend(document.getElementById("trend-models-legend"), models.map(({ name, color }) => ({ name, color, block: true })));
+
+  const shares = COST_SOURCES.filter(([group]) => group !== "main").map(([group, name, color]) => ({
+    name,
+    color,
+    values: labels.map((week) => ratio(weekSum(week, (row) => row.agent === "claude" && row.source_group === group), weekSum(week, (row) => row.agent === "claude"))),
+  }));
+  drawChart(document.getElementById("trend-sources-chart"), { label: "Subagent and compaction share", labels, format: formatPercent, series: shares });
+  legend(document.getElementById("trend-sources-legend"), shares.map(({ name, color }) => ({ name, color })));
+}
+
+function renderTrendWaits(waits, trends) {
+  if (!waits.length) { emptyChart("trend-waits", "No permission waits in the last 90 days."); return; }
+  const labels = weekRange(waits[0].week, currentWeek());
+  const minutesIn = (week) => waits.find((row) => row.week === week)?.minutes ?? 0;
+  drawChart(document.getElementById("trend-waits-chart"), { kind: "bars", label: "Waiting on permission", labels, format: formatMinutes, series: [{ name: "Waiting", color: "var(--time-wait)", values: labels.map(minutesIn) }] });
+  const wholeWeeks = labels.slice(1);
+  const waitedMinutes = wholeWeeks.reduce((total, week) => total + minutesIn(week), 0);
+  const perPullRequest = ratio(waitedMinutes, sum(weekTotals(trends).filter((week) => wholeWeeks.includes(week.week)), "pullRequests"));
+  legend(document.getElementById("trend-waits-legend"), [
+    { name: `${formatMinutes(sum(waits, "minutes"))} over ${formatCount(sum(waits, "waits"))} prompts`, color: "var(--time-wait)", block: true },
+    { name: `${formatMinutes(perPullRequest)} per pull request since ${shortDay(wholeWeeks[0] ?? labels[0])}`, color: "var(--previous)", block: true },
+  ]);
+}
+
+function renderTrendToolFailures(rows) {
+  if (!rows.length) { emptyChart("trend-tool-failures", "No tool calls in the last 90 days."); return; }
+  const labels = weekRange([...rows.map((row) => row.week)].sort()[0], currentWeek());
+  const failuresBy = rows.reduce((totals, row) => totals.set(row.tool, (totals.get(row.tool) ?? 0) + row.failures), new Map());
+  const tools = [...failuresBy].sort((left, right) => right[1] - left[1]).map(([tool]) => tool);
+  const series = tools.map((tool, index) => ({
+    name: tool.replace(/^mcp__.+?__/, ""),
+    color: index < 5 ? `var(--series-${index + 1})` : "var(--previous)",
+    values: labels.map((week) => {
+      const row = rows.find((candidate) => candidate.week === week && candidate.tool === tool);
+      return row && row.calls >= MIN_SAMPLE ? row.failures / row.calls : null;
+    }),
+  }));
+  if (series.every((line) => line.values.every((value) => value == null))) { emptyChart("trend-tool-failures", `No tool reached ${MIN_SAMPLE} calls in a week.`); return; }
+  drawChart(document.getElementById("trend-tool-failures-chart"), { label: "Tool failure rate by tool", labels, format: formatPercent, series });
+  legend(document.getElementById("trend-tool-failures-legend"), series.map(({ name, color }) => ({ name, color })));
+}
+
+function renderTrendHours(rows) {
+  const host = document.getElementById("trend-hours");
+  if (!rows.length) { host.replaceChildren(element("div", { className: "empty", textContent: "No requests in the last 90 days." })); return; }
+  const counts = new Map(rows.map((row) => [`${row.weekday}:${row.hour}`, row.requests]));
+  const peak = Math.max(...rows.map((row) => row.requests));
+  const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  host.replaceChildren(element("div", { className: "heat" },
+    element("span"),
+    ...hours.map((hour) => element("span", { textContent: hour % 3 === 0 ? String(hour) : "" })),
+    ...WEEKDAYS.flatMap((day, index) => [
+      element("span", { textContent: day }),
+      ...hours.map((hour) => {
+        const requests = counts.get(`${index + 1}:${hour}`) ?? 0;
+        const strength = requests ? Math.round(12 + (88 * requests) / peak) : 0;
+        return element("div", {
+          title: `${day} ${String(hour).padStart(2, "0")}:00 · ${formatCount(requests)} requests`,
+          style: `background:${requests ? `color-mix(in srgb, var(--series-1) ${strength}%, transparent)` : "var(--line)"}`,
+        });
+      }),
+    ]),
+  ));
 }
 
 function renderTimeBar(row) {
@@ -1405,10 +1725,11 @@ function showError(error) {
 function renderChrome() {
   const page = PAGES.find((candidate) => candidate.id === state.page);
   document.getElementById("page-title").textContent = page.label;
-  document.getElementById("page-sub").textContent = `${page.sub} · last ${state.days} days`;
+  document.getElementById("page-sub").textContent = page.allTime ? page.sub : `${page.sub} · last ${rangeLabel(state.days)}`;
   document.querySelectorAll("[data-page]").forEach((node) => { node.hidden = node.dataset.page !== state.page; });
   document.querySelectorAll("#nav button").forEach((button) => { if (button.dataset.nav === state.page) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
   document.getElementById("metrics").hidden = state.page !== "overview";
+  document.getElementById("ranges").hidden = Boolean(page.allTime);
   document.querySelectorAll("#agents button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.agent === state.agent)));
   document.querySelectorAll("#ranges button").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.days) === state.days)));
   document.querySelectorAll("#metrics button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.metric === state.metric)));
@@ -1419,82 +1740,102 @@ function renderChrome() {
 }
 
 async function loadFilters() {
-  const rows = await panel("filters");
-  [["project", "All projects"], ["host", "All hosts"]].forEach(([dimension, allLabel]) => {
-    const select = document.getElementById(`filter-${dimension}`);
-    const values = rows.filter((row) => row.dimension === dimension).map((row) => row.value);
-    select.replaceChildren(element("option", { value: "", textContent: allLabel }), ...values.map((value) => element("option", { value, textContent: value })));
-    select.value = state.project && dimension === "project" ? state.project : state[dimension];
-  });
+  try {
+    const rows = await panel("filters");
+    [["project", "All projects"], ["host", "All hosts"]].forEach(([dimension, allLabel]) => {
+      const select = document.getElementById(`filter-${dimension}`);
+      const values = rows.filter((row) => row.dimension === dimension).map((row) => row.value);
+      if (state[dimension] && !values.includes(state[dimension])) values.unshift(state[dimension]);
+      select.replaceChildren(element("option", { value: "", textContent: allLabel }), ...values.map((value) => element("option", { value, textContent: value })));
+      select.value = state[dimension];
+    });
+  } catch (error) {
+    showError(error);
+  }
 }
 
+function cardLoader(generation) {
+  const requests = new Map();
+  const fetchOnce = (request) => {
+    const [name, extra] = Array.isArray(request) ? request : [request, undefined];
+    const key = `${name}?${new URLSearchParams(extra ?? {})}`;
+    if (!requests.has(key)) requests.set(key, panel(name, extra, { abortable: true }));
+    return requests.get(key);
+  };
+  return (targetIds, panelRequests, render) => {
+    const targets = targetIds.map((id) => document.getElementById(id));
+    targets.forEach((target) => {
+      target.classList.add("pending");
+      if (!target.childElementCount) target.replaceChildren(...loadingRows());
+    });
+    return Promise.all(panelRequests.map(fetchOnce))
+      .then((results) => { if (generation === loadGeneration) render(...results); })
+      .catch((error) => {
+        if (generation !== loadGeneration || error.name === "AbortError") return;
+        targets[0].replaceChildren(element("div", { className: "card-error", role: "alert", textContent: `Could not load this card. ${error.message}` }));
+      })
+      .finally(() => { if (generation === loadGeneration) targets.forEach((target) => target.classList.remove("pending")); });
+  };
+}
+
+const currentSummary = (rows) => rows.find((row) => row.period === "current") ?? {};
+
 const loaders = {
-  async overview() {
-    const [summary, daily, initContext, costSources, costPhases, costSpread, projects, models, tasks, blockers, failures, tools] = await Promise.all([
-      panel("summary"),
-      panel("daily"),
-      panel("initial_context"),
-      panel("cost_sources"),
-      panel("cost_phases"),
-      panel("cost_spread"),
-      panel("projects"),
-      panel("models"),
-      panel("tasks"),
-      panel("blockers"),
-      panel("failures"),
-      panel("tools"),
-    ]);
-    renderTiles(summary, daily, initContext);
-    renderHeroes(daily);
-    renderCostSources(costSources);
-    renderCostSpread(costSpread);
-    renderInitialContext(initContext);
-    renderCostPhases(costPhases);
-    renderTimeBar(summary.find((row) => row.period === "current") ?? {});
-    renderProjects(projects);
-    renderModels(models);
-    renderTopTasks(tasks);
-    renderTopBlockers(blockers);
-    renderTopFailures(failures);
-    renderTopTools(tools);
-  },
-  async reliability() {
-    const [summary, failureDaily, decisions, hookBlocks, failures, recent, blockers, coverage] = await Promise.all([panel("summary"), panel("failure_daily"), panel("decisions"), panel("hook_blocks"), panel("failures"), panel("failures_recent"), panel("blockers"), panel("coverage")]);
-    renderFailureTiles(summary, failureDaily, decisions, hookBlocks);
-    renderFailureCharts(failureDaily, decisions);
-    renderFailures(failures);
-    renderHookBlocks(hookBlocks);
-    renderBlockers(blockers);
-    renderRecentFailures(recent);
-    renderCoverage(coverage);
-  },
-  async tasks() {
-    latestTasks = await panel("tasks");
-    renderTasks();
-  },
-  async fleet() {
-    const [fleet, t3] = await Promise.all([panel("fleet"), panel("t3")]);
-    renderFleet(fleet);
-    renderT3(t3);
-  },
+  overview: (card) => [
+    card(["tiles"], ["summary", "daily", "initial_context"], renderTiles),
+    card(["heroes"], ["daily"], renderHeroes),
+    card(["cost-sources-chart"], ["cost_sources"], renderCostSources),
+    card(["cost-spread"], ["cost_spread"], renderCostSpread),
+    card(["init-context-chart"], ["initial_context"], renderInitialContext),
+    card(["cost-phases-chart"], ["cost_phases"], renderCostPhases),
+    card(["time-bar"], ["summary"], (summary) => renderTimeBar(currentSummary(summary))),
+    card(["projects"], ["projects"], renderProjects),
+    card(["models"], ["models"], renderModels),
+    card(["top-tasks"], ["tasks"], renderTopTasks),
+    card(["top-blockers"], ["blockers"], renderTopBlockers),
+    card(["top-failures"], ["failures"], renderTopFailures),
+    card(["top-tools"], ["tools"], renderTopTools),
+  ],
+  trends: (card) => [
+    card(["trend-tiles", "trend-sessions-chart", "trend-spend-chart", "trend-quality-chart", "trend-context-chart", "trend-per-session-chart", "trend-shipped-chart", "trend-per-pr-chart", "trend-prompts-chart"], [["trends", { days: ALL_TIME_DAYS }]], renderTrends),
+    card(["trend-models-chart", "trend-sources-chart"], [["trend_spend", { days: ALL_TIME_DAYS }]], renderTrendSpend),
+    card(["trend-waits-chart"], [["trend_waits", { days: ALL_TIME_DAYS }], ["trends", { days: ALL_TIME_DAYS }]], renderTrendWaits),
+    card(["trend-tool-failures-chart"], [["trend_tool_failures", { days: ALL_TIME_DAYS }]], renderTrendToolFailures),
+    card(["trend-hours"], [["trend_hours", { days: ALL_TIME_DAYS }]], renderTrendHours),
+  ],
+  reliability: (card) => [
+    card(["reliability-tiles"], ["summary", "failure_daily", "decisions", "hook_blocks"], renderFailureTiles),
+    card(["failure-chart", "decision-chart"], ["failure_daily", "decisions"], renderFailureCharts),
+    card(["failures"], ["failures"], renderFailures),
+    card(["hook-blocks"], ["hook_blocks"], renderHookBlocks),
+    card(["blockers"], ["blockers"], renderBlockers),
+    card(["recent-failures"], ["failures_recent"], renderRecentFailures),
+    card(["coverage"], ["coverage"], renderCoverage),
+  ],
+  tasks: (card) => [
+    card(["tasks"], ["tasks"], (rows) => { latestTasks = rows; renderTasks(); }),
+  ],
+  fleet: (card) => [
+    card(["fleet"], ["fleet"], renderFleet),
+    card(["t3"], ["t3"], renderT3),
+  ],
 };
 
 async function load(bypassCache = false) {
+  loadController.abort();
+  loadController = new AbortController();
+  const generation = loadGeneration += 1;
   freshness.bypassCache = bypassCache;
   freshness.oldestSeconds = 0;
-  const main = document.getElementById("main");
-  main.classList.add("loading");
   document.getElementById("loader").hidden = false;
   document.getElementById("refresh").classList.add("busy");
   document.getElementById("error").hidden = true;
   renderChrome();
-  try {
-    await loaders[state.page]();
-    const fetchedAt = new Date(Date.now() - freshness.oldestSeconds * 1000);
-    document.getElementById("freshness").textContent = `Data from ${fetchedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  } catch (error) { showError(error); }
+  await Promise.allSettled(loaders[state.page](cardLoader(generation)));
+  if (generation !== loadGeneration) return;
+  const fetchedAt = new Date(Date.now() - freshness.oldestSeconds * 1000);
+  document.getElementById("freshness").textContent = `Data from ${fetchedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   freshness.bypassCache = false;
-  main.classList.remove("loading");
   document.getElementById("loader").hidden = true;
   document.getElementById("refresh").classList.remove("busy");
 }
@@ -1514,7 +1855,7 @@ function setup() {
     return button;
   }));
   document.getElementById("ranges").replaceChildren(...RANGES.map((days) => {
-    const button = element("button", { textContent: `${days} days`, onclick: () => setFilter("days", days) });
+    const button = element("button", { textContent: rangeLabel(days), onclick: () => setFilter("days", days) });
     button.dataset.days = days;
     return button;
   }));
@@ -1532,7 +1873,9 @@ function setup() {
 }
 
 setup();
-loadFilters().then(load).then(() => { if (state.session) openSession(state.session); });
+loadFilters();
+load();
+if (state.session) openSession(state.session);
 </script>
 </body>
 </html>

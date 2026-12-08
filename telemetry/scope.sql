@@ -3,18 +3,18 @@ WITH
 scoped AS
 (
     SELECT session_id
-    FROM ai.events
-    WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
-        AND session_id != ''
+    FROM ai.session_rollup FINAL
+    WHERE NOT unfiltered
+        AND ended >= now() - toIntervalDay({days:UInt32} * 2)
         AND ({host:String} = '' OR host = {host:String})
         AND ({agent:String} = '' OR agent = {agent:String})
-        AND (
-            {project:String} = ''
-            OR ({project:String} = 'unattributed' AND session_id NOT IN (SELECT session_id FROM ai.session_context WHERE project != ''))
-            OR session_id IN (SELECT session_id FROM ai.session_context WHERE project = {project:String})
-        )
-    GROUP BY session_id
+        AND ({project:String} = '' OR project = {project:String})
 ),
+(
+    ({host:String} = '' OR host = {host:String})
+    AND ({agent:String} = '' OR agent = {agent:String})
+    AND ({project:String} = '' OR project = {project:String})
+) AS in_filter,
 blocker_events AS
 (
     SELECT

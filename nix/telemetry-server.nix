@@ -66,8 +66,14 @@ in
 
     retentionDays = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 365;
-      description = "Days of raw telemetry to keep. Applied when the tables are first created.";
+      default = 90;
+      description = "Days of raw OTLP telemetry (otel.*) to keep. Applied to existing tables on every schema run.";
+    };
+
+    detailRetentionDays = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 90;
+      description = "Days of typed per-event detail (ai.event_log and siblings) to keep. The daily and per-session rollups the dashboard reads are kept forever.";
     };
   };
 
@@ -105,6 +111,8 @@ in
           max_execution_time = 60;
           max_result_rows = 5000;
           result_overflow_mode = "break";
+          max_memory_usage = 4000000000;
+          max_threads = 8;
         };
         users = {
           default.networks = {
@@ -148,6 +156,9 @@ in
             limit_mib = 1024;
           };
           batch.timeout = "5s";
+          "filter/t3_git" = {
+            metrics.metric = [ "IsMatch(name, \"^t3_git_\")" ];
+          };
           filter = {
             traces.span = [
               "IsMatch(name, \"^(fs[.]|append_items|persist_rollout_items|receiving|handle_responses)\")"
@@ -184,7 +195,7 @@ in
           telemetry.metrics.level = "none";
           pipelines = {
             logs = pipeline [ "transform" ];
-            metrics = pipeline [ ];
+            metrics = pipeline [ "filter/t3_git" ];
             traces = pipeline [ "filter" "transform" ];
           };
         };
@@ -215,22 +226,30 @@ in
     };
 
     systemd.services.ai-setup-telemetry-schema = {
-      description = "Create the ai.* analysis views over the raw telemetry";
+      description = "Create the ai.* analysis tables and views over the raw telemetry";
       wantedBy = [ "multi-user.target" ];
       after = [ "opentelemetry-collector.service" ];
       requires = [ "clickhouse.service" ];
+      path = [ pkgs.coreutils pkgs.gnugrep ];
+      environment = {
+        CLICKHOUSE_CLIENT = "${config.services.clickhouse.package}/bin/clickhouse-client";
+        CLICKHOUSE_PORT = toString cfg.nativePort;
+        RETENTION_DAYS = toString cfg.retentionDays;
+        DETAIL_RETENTION_DAYS = toString cfg.detailRetentionDays;
+      };
       script = ''
         client="${config.services.clickhouse.package}/bin/clickhouse-client --host=127.0.0.1 --port=${toString cfg.nativePort}"
         until [ "$($client --query 'EXISTS TABLE otel.otel_logs' 2>/dev/null)" = 1 ]; do
           sleep 1
         done
         $client --multiquery --queries-file=${../telemetry/schema.sql}
+        ${pkgs.bash}/bin/bash ${../telemetry/migrate.sh}
       '';
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         DynamicUser = true;
-        TimeoutStartSec = 300;
+        TimeoutStartSec = 1800;
       };
     };
 

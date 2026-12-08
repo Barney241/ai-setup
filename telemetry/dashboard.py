@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import threading
@@ -11,6 +12,7 @@ HERE = Path(__file__).parent
 SCOPE = (HERE / "scope.sql").read_text()
 PANELS = {path.stem: SCOPE + path.read_text() for path in (HERE / "panels").glob("*.sql")}
 PAGE = (HERE / "dashboard.html").read_bytes()
+PAGE_GZIPPED = gzip.compress(PAGE)
 ASSET_TYPES = {
     "tokens.css": "text/css; charset=utf-8",
     "fonts/inter.woff2": "font/woff2",
@@ -20,14 +22,15 @@ ASSETS = {
     f"/lab-ui/{name}": (content_type, (HERE / "lab-ui" / name).read_bytes())
     for name, content_type in ASSET_TYPES.items()
 }
-ALLOWED_DAYS = {"7", "14", "30"}
+ALLOWED_DAYS = {"7", "14", "30", "90", "365", "3650"}
 TEXT_FILTERS = ("project", "host", "agent", "session", "kind", "name")
 MAX_FILTER_LENGTH = 300
 MAX_CACHE_ENTRIES = 1000
 FRESH_SECONDS = 60
 STALE_SECONDS = 1800
 MAX_QUERY_THREADS = 4
-MAX_CONCURRENT_QUERIES = 2
+MAX_CONCURRENT_QUERIES = 6
+MIN_GZIP_BYTES = 1024
 QUERY_TIMEOUT_SECONDS = 90
 
 listen_addresses = os.environ["DASHBOARD_ADDRESSES"].split()
@@ -109,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/":
-            self.respond(200, "text/html; charset=utf-8", PAGE)
+            self.respond(200, "text/html; charset=utf-8", PAGE, compressed=PAGE_GZIPPED)
             return
         if url.path in ASSETS:
             self.respond(200, *ASSETS[url.path])
@@ -126,9 +129,16 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as error:
             self.respond(502, "text/plain", str(error).encode())
 
-    def respond(self, status, content_type, body, extra_headers=()):
+    def accepts_gzip(self):
+        return "gzip" in self.headers.get("Accept-Encoding", "")
+
+    def respond(self, status, content_type, body, extra_headers=(), compressed=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if self.accepts_gzip() and (compressed or len(body) >= MIN_GZIP_BYTES):
+            body = compressed or gzip.compress(body, compresslevel=5)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         for header, value in extra_headers:
             self.send_header(header, value)

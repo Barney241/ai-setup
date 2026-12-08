@@ -55,6 +55,7 @@ usage: ai-setup <command>
   query <sql>     run read-only SQL against the fleet telemetry store
   schema          list the ai.* telemetry views and columns
   report [name] [days]  run a telemetry report, or list them
+  backfill [--dry-run]  replay Claude transcripts the collector missed
   hub [tool] [name=value ...]  ask the proxy hub: health, accounts, users, usage, recent-requests, request
   claude-account add <name> [--email <email>] [--hub]
                   add a second Claude account (or one routed through the proxy hub) in ~/.claude-<name>
@@ -507,6 +508,13 @@ cmd_schema() {
   telemetry_request "SELECT table, name AS column, type FROM system.columns WHERE database = 'ai' ORDER BY table, position"
 }
 
+cmd_backfill() {
+  [ -n "$AI_SETUP_TELEMETRY_QUERY_URL" ] || die "telemetry is not configured on this host"
+  AI_SETUP_TELEMETRY_ENDPOINT="$AI_SETUP_TELEMETRY_ENDPOINT" \
+    AI_SETUP_TELEMETRY_QUERY_URL="$AI_SETUP_TELEMETRY_QUERY_URL" \
+    python3 "$AI_SETUP_DIR/telemetry/backfill.py" "$@"
+}
+
 list_reports() {
   local report
   for report in "$AI_SETUP_DIR"/telemetry/reports/*.sql; do
@@ -871,6 +879,7 @@ main() {
     query) cmd_query "$@" ;;
     schema) cmd_schema "$@" ;;
     report) cmd_report "$@" ;;
+    backfill) cmd_backfill "$@" ;;
     telemetry-mcp) cmd_telemetry_mcp ;;
     hub) cmd_hub "$@" ;;
     hub-mcp) cmd_hub_mcp ;;
