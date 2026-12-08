@@ -284,7 +284,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <div class="columns" data-page="trends" hidden>
       <section class="card">
         <h2>Sessions per week</h2>
-        <p class="note">Every session with model usage, stacked by agent.</p>
+        <p class="note">Every session with model usage, stacked by agent. Claude weeks before telemetry began are recovered from prompt history, T3 threads and git: they count sessions, prompts, tools, commits and pull requests, but have no tokens or spend, so per-session and per-PR costs use recorded sessions only.</p>
         <div class="chart" id="trend-sessions-chart"></div>
         <div class="legend" id="trend-sessions-legend"></div>
       </section>
@@ -971,6 +971,7 @@ function renderTiles(rows, daily, initContext) {
   const now = rows.find((row) => row.period === "current") ?? {};
   const before = rows.find((row) => row.period === "previous") ?? {};
   const known = (row, value) => row.requests ? value : null;
+  const taskCount = (row) => row.requests || row.history_tasks ? (row.requests ? row.tasks : 0) + (row.history_tasks ?? 0) : null;
   const failure = (row) => ratio(row.tool_failures, row.tool_calls);
   const errors = (row) => ratio(row.api_errors, row.requests);
   const perTask = (row) => row.api_usd == null ? null : ratio(row.api_usd, row.tasks);
@@ -1001,7 +1002,7 @@ function renderTiles(rows, daily, initContext) {
   document.getElementById("tiles").replaceChildren(
     tile({ label: "API-equivalent spend", value: formatUsd(now.api_usd), current: now.api_usd, previous: before.api_usd, better: "down", hint: `${formatUsd(perTask(now))} / task · Claude est.`, spark: sparkline(total("api_usd")) }),
     tile({ label: "Initial context p50", value: formatCount(ctxNow), current: ctxNow, previous: ctxPrev, better: "down", status: bandStatus(ctxNow, ctxSessions, 35000, 55000), hint: `p90 ${formatCount(ctxP90)} · ${formatCount(ctxSessions)} sessions`, spark: sparkline(ctxSpark) }),
-    tile({ label: "Tasks", value: formatCount(known(now, now.tasks)), current: known(now, now.tasks), previous: known(before, before.tasks), hint: `${formatPercent(oneShot(now))} one-prompt · ${formatCount(now.commits ?? 0)} commits`, spark: sparkline(total("tasks")) }),
+    tile({ label: "Tasks", value: formatCount(taskCount(now)), current: taskCount(now), previous: taskCount(before), hint: `${formatPercent(oneShot(now))} one-prompt · ${formatCount(now.commits ?? 0)} commits`, spark: sparkline(total("tasks")) }),
     tile({ label: "Tokens", value: formatCount(known(now, now.tokens)), current: known(now, now.tokens), previous: known(before, before.tokens), hint: `${formatPercent(known(now, now.cache_hit))} cache hit · ${ttft} TTFT`, spark: sparkline(total("tokens")) }),
     tile({ label: "Tool failure rate", value: formatPercent(failure(now)), current: failure(now), previous: failure(before), better: "down", points: true, status: bandStatus(failure(now), now.tool_calls ?? 0, 0.05, 0.1), hint: `${formatCount(now.tool_failures ?? 0)} of ${formatCount(now.tool_calls ?? 0)} calls`, spark: sparkline(failureSpark) }),
     tile({ label: "API errors", value: formatCount(now.api_errors ?? 0), current: now.api_errors ?? 0, previous: before.api_errors ?? 0, better: "down", status: errorStatus, hint: errorHint, spark: sparkline(errorSpark) }),
@@ -1153,6 +1154,7 @@ function weekTotals(rows) {
     return {
       week,
       sessions: sum(mine, "sessions"),
+      liveSessions: sum(mine, "live_sessions"),
       prompted: sum(mine, "prompted_sessions"),
       onePrompt: sum(mine, "one_prompt_sessions"),
       toolCalls: sum(mine, "tool_calls"),
@@ -1160,9 +1162,11 @@ function weekTotals(rows) {
       tokens: cacheWeight,
       spend: mine.some((row) => row.api_usd != null) ? sum(mine, "api_usd") : null,
       cacheHit: cacheWeight ? mine.reduce((total, row) => total + (row.cache_hit ?? 0) * row.tokens, 0) / cacheWeight : null,
-      initContext: sum(mine, "sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "sessions") : null,
+      initContext: sum(mine, "live_sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.live_sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "live_sessions") : null,
       commits: sum(mine, "commits"),
       pullRequests: sum(mine, "pull_requests"),
+      liveCommits: sum(mine, "live_commits"),
+      livePullRequests: sum(mine, "live_pull_requests"),
       prompts: sum(mine, "prompts"),
       claudeSpend: mine.find((row) => row.agent === "claude")?.api_usd ?? null,
     };
@@ -1178,10 +1182,10 @@ function windowTotals(weeks) {
     onePrompt: ratio(pick("onePrompt"), pick("prompted")),
     failureRate: ratio(pick("toolFailures"), pick("toolCalls")),
     cacheHit: ratio(weeks.reduce((total, week) => total + (week.cacheHit ?? 0) * week.tokens, 0), pick("tokens")),
-    perSession: ratio(pick("spend"), sessions),
-    initContext: ratio(weeks.reduce((total, week) => total + (week.initContext ?? 0) * week.sessions, 0), sum(weeks.filter((week) => week.initContext), "sessions")),
+    perSession: ratio(pick("spend"), pick("liveSessions")),
+    initContext: ratio(weeks.reduce((total, week) => total + (week.initContext ?? 0) * week.liveSessions, 0), sum(weeks.filter((week) => week.initContext), "liveSessions")),
     shipped: pick("commits") + pick("pullRequests"),
-    perPullRequest: ratio(pick("claudeSpend"), pick("pullRequests")),
+    perPullRequest: ratio(pick("claudeSpend"), pick("livePullRequests")),
     promptsPerSession: ratio(pick("prompts"), pick("prompted")),
   };
 }
@@ -1203,12 +1207,12 @@ function renderTrends(rows) {
   const shareSpark = (part, whole) => sparkline(finished.map((week) => ratio(week[part], week[whole])));
   tiles.replaceChildren(
     tile({ label: "Sessions, all time", value: formatCount(allTime.sessions), hint: `${formatCount(weeks.length)} weeks since ${shortDay(weeks[0].week)}`, spark: spark("sessions") }),
-    tile({ label: "Spend, all time", value: formatUsd(sum(weeks, "spend")), hint: `${formatUsd(ratio(sum(weeks, "spend"), weeks.length))} a week`, spark: spark("spend") }),
+    tile({ label: "Spend, all time", value: formatUsd(sum(weeks, "spend")), hint: `${formatUsd(ratio(sum(weeks, "spend"), weeks.filter((week) => week.spend).length))} a week`, spark: spark("spend") }),
     tile({ label: "One-prompt sessions", value: formatPercent(recent.onePrompt), current: recent.onePrompt, previous: earlier?.onePrompt ?? null, better: "up", points: true, against, hint: `All time ${formatPercent(allTime.onePrompt)}`, spark: shareSpark("onePrompt", "prompted") }),
     tile({ label: "Tool failure rate", value: formatPercent(recent.failureRate), current: recent.failureRate, previous: earlier?.failureRate ?? null, better: "down", points: true, against, hint: `All time ${formatPercent(allTime.failureRate)}`, spark: shareSpark("toolFailures", "toolCalls") }),
-    tile({ label: "Spend per session", value: formatUsd(recent.perSession), current: recent.perSession, previous: earlier?.perSession ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perSession)}`, spark: sparkline(finished.map((week) => ratio(week.spend, week.sessions))) }),
+    tile({ label: "Spend per session", value: formatUsd(recent.perSession), current: recent.perSession, previous: earlier?.perSession ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perSession)}`, spark: sparkline(finished.map((week) => ratio(week.spend, week.liveSessions))) }),
     tile({ label: "Initial context p50", value: formatCount(recent.initContext), current: recent.initContext, previous: earlier?.initContext ?? null, better: "down", against, hint: `All time ${formatCount(allTime.initContext)}`, spark: spark("initContext") }),
-    tile({ label: "Claude spend per PR", value: formatUsd(recent.perPullRequest), current: recent.perPullRequest, previous: earlier?.perPullRequest ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perPullRequest)}`, spark: shareSpark("claudeSpend", "pullRequests") }),
+    tile({ label: "Claude spend per PR", value: formatUsd(recent.perPullRequest), current: recent.perPullRequest, previous: earlier?.perPullRequest ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perPullRequest)}`, spark: shareSpark("claudeSpend", "livePullRequests") }),
     tile({ label: "Prompts per session", value: recent.promptsPerSession?.toFixed(1) ?? "–", current: recent.promptsPerSession, previous: earlier?.promptsPerSession ?? null, better: "down", against, hint: `All time ${allTime.promptsPerSession?.toFixed(1) ?? "–"}`, spark: shareSpark("prompts", "prompted") }),
   );
 
@@ -1244,7 +1248,7 @@ function renderTrends(rows) {
     color: AGENT_COLORS[agent] ?? "var(--previous)",
     values: labels.map((week) => {
       const row = rows.find((candidate) => candidate.week === week && candidate.agent === agent);
-      return row && row.api_usd != null ? ratio(row.api_usd, row.sessions) : null;
+      return row && row.api_usd != null ? ratio(row.api_usd, row.live_sessions) : null;
     }),
   }));
   drawChart(document.getElementById("trend-per-session-chart"), { label: "Spend per session", labels, format: formatUsd, series: perSession });
@@ -1258,8 +1262,8 @@ function renderTrends(rows) {
   legend(document.getElementById("trend-shipped-legend"), shipped.map(({ name, color }) => ({ name, color, block: true })));
 
   const perChange = [
-    { name: "Per pull request", color: "var(--series-4)", values: weeks.map((week) => ratio(week.claudeSpend, week.pullRequests)) },
-    { name: "Per commit", color: "var(--series-1)", values: weeks.map((week) => ratio(week.claudeSpend, week.commits)) },
+    { name: "Per pull request", color: "var(--series-4)", values: weeks.map((week) => ratio(week.claudeSpend, week.livePullRequests)) },
+    { name: "Per commit", color: "var(--series-1)", values: weeks.map((week) => ratio(week.claudeSpend, week.liveCommits)) },
   ];
   drawChart(document.getElementById("trend-per-pr-chart"), { label: "Cost per shipped change", labels, format: formatUsd, series: perChange });
   legend(document.getElementById("trend-per-pr-legend"), perChange.map(({ name, color }) => ({ name, color })));

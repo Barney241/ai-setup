@@ -15,7 +15,7 @@ FULL JOIN
 (
     SELECT host, count() AS sessions, countIf(t3_title != '') AS titled
     FROM ai.session_rollup FINAL
-    WHERE ended >= now() - toIntervalDay({days:UInt32}) AND session_id != '' AND host != ''
+    WHERE ended >= now() - toIntervalDay({days:UInt32}) AND session_id != '' AND NOT startsWith(session_id, 'history:') AND host != ''
     GROUP BY host
 ) AS s ON f.host = s.host
 ORDER BY sessions DESC

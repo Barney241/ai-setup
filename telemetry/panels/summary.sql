@@ -7,6 +7,7 @@ SELECT
     r.cache_hit AS cache_hit,
     r.ttft_p95_ms AS ttft_p95_ms,
     r.model_minutes AS model_minutes,
+    q.history_tasks AS history_tasks,
     q.prompts AS prompts,
     q.prompted_tasks AS prompted_tasks,
     q.one_prompt_tasks AS one_prompt_tasks,
@@ -39,6 +40,7 @@ LEFT JOIN
 (
     SELECT
         period,
+        countIf(startsWith(session_id, 'history:')) AS history_tasks,
         sum(session_prompts) AS prompts,
         countIf(session_prompts > 0) AS prompted_tasks,
         countIf(session_prompts = 1) AS one_prompt_tasks,
