@@ -359,7 +359,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
         <div class="legend" id="trend-waits-legend"></div>
       </section>
       <section class="card">
-        <h2>Tool failure rate by tool</h2>
+        <h2>Most failing tools</h2>
         <p class="note">Weekly failure rate of the six tools that failed most, among tools called at least 50 times. Detail is kept for 90 days.</p>
         <div class="chart" id="trend-tool-failures-chart"></div>
         <div class="legend" id="trend-tool-failures-legend"></div>
@@ -1307,7 +1307,7 @@ function renderTrendWaits(waits, trends) {
   if (!waits.length) { emptyChart("trend-waits", "No permission waits in the last 90 days."); return; }
   const labels = waits.map((row) => row.week);
   drawChart(document.getElementById("trend-waits-chart"), { kind: "bars", label: "Waiting on permission", labels, format: formatMinutes, series: [{ name: "Waiting", color: "var(--time-wait)", values: waits.map((row) => row.minutes) }] });
-  const weeks = weekTotals(trends).filter((week) => labels.includes(week.week));
+  const weeks = weekTotals(trends).filter((week) => week.week >= labels[0]);
   const perPullRequest = ratio(sum(waits, "minutes"), sum(weeks, "pullRequests"));
   legend(document.getElementById("trend-waits-legend"), [
     { name: `${formatMinutes(sum(waits, "minutes"))} over ${formatCount(sum(waits, "waits"))} prompts`, color: "var(--time-wait)", block: true },
@@ -1328,6 +1328,7 @@ function renderTrendToolFailures(rows) {
       return row && row.calls >= MIN_SAMPLE ? row.failures / row.calls : null;
     }),
   }));
+  if (series.every((line) => line.values.every((value) => value == null))) { emptyChart("trend-tool-failures", `No tool reached ${MIN_SAMPLE} calls in a week.`); return; }
   drawChart(document.getElementById("trend-tool-failures-chart"), { label: "Tool failure rate by tool", labels, format: formatPercent, series });
   legend(document.getElementById("trend-tool-failures-legend"), series.map(({ name, color }) => ({ name, color })));
 }
