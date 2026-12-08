@@ -28,24 +28,24 @@ Workspace: `stellerstoriesapp.slack.com`. Links look like
 | Id | Name | Use |
 |---|---|---|
 | `GTCGKLVB6` | #devs (private) | Dev team: platform (web, iOS, Android) and backend reports |
-| `C04N06N7RMZ` | alerts channel | Grafana alert messages the user forwards for triage |
-| `C04TWMVA9JA` | unresolved | Bug and verification threads |
-| `C0BMQ7YRFMH` | unresolved | Often linked |
-| `C019PMW7E7R` | unresolved | |
-| `C0CGA4VST35` | unresolved | |
-| `G015YKB34KZ` | unresolved (private) | |
-| `C0CNM5VR2DB` | unresolved | |
-| `C077R5DBT4Z` | unresolved | |
-| `C0B22DL6LFN` | unresolved | |
-| `C09NYB6PUQJ` | unresolved | |
-| `C01H5K829J8` | unresolved | |
-| `CL195EH7F` | unresolved | |
-| `C03R09E0KMZ` | unresolved | |
-| `CL3L25F2L` | unresolved | |
-| `C04DS5FJ3QB` | unresolved | |
+| `C04N06N7RMZ` | #monitoring-alerts-be-critical (private) | Grafana "Steller BE Critical" alerts the user forwards for triage |
+| `C04TWMVA9JA` | #t-backend-internal (private) | Internal backend team: plans, bug and verification threads |
+| `G015YKB34KZ` | #t-backend (private) | Backend team with Steller US (partner questions, `@backend` group) |
+| `C0BMQ7YRFMH` | #birdie_team (private) | Birdie / partner assistant product requests (often linked) |
+| `C0B22DL6LFN` | #steller-connect-development (private) | Steller Connect development with partners |
+| `C0CNM5VR2DB` | #f-device-attestation | Device attestation feature (mobile contract questions) |
+| `C03R09E0KMZ` | #f-moments | Moments feature |
+| `C04DS5FJ3QB` | #f-analytics-service | Analytics events and service changes |
+| `CL195EH7F` | #android | Android app |
+| `CL3L25F2L` | #admin-tool | Admin tool |
+| `C01H5K829J8` | #uptime-robot | Uptime Robot: notified when the Steller API is down |
+| `C019PMW7E7R` | #appfeeedback | Positive feedback about the app |
+| `C0CGA4VST35` | group DM | Ad-hoc group DM |
+| `C077R5DBT4Z` | group DM | Ad-hoc group DM (partner chat costs) |
+| `C09NYB6PUQJ` | group DM | Ad-hoc group DM with Jordan (product data asks) |
 
-When Slack tools are loaded and a row says "unresolved", look the id up and
-replace it with the channel name and purpose, then `ai-setup push`.
+Look up new ids with `slack_read_channel` (limit 1 shows the name) and
+`slack_search_channels` (purpose), add them here, then `ai-setup push`.
 
 Grafana alert contact points (Steller BE Critical, Steller BE Warning,
 Infrastructure, monitoring-alerts-frontend) post through incoming webhooks, so
@@ -59,4 +59,4 @@ User ids live in `~/.config/ai-setup/slack-users.json`
 | Person | Role | Slack id |
 |---|---|---|
 | Adam Trn (`AdamTrn`) | Backend dev | `U07UFLU6R99` |
-| Jindřich Jakubíčka | Infra owner (cluster, Elasticsearch, add-ons) | look up, then add to the json |
+| Jindřich Jakubička (`JindrichJakubicka`) | Infra owner (cluster, Elasticsearch, add-ons) | `U053A1X929M` |
