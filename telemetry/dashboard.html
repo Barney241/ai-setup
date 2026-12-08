@@ -125,6 +125,9 @@ input[type="search"].field { max-width: 260px; }
 .legend i { display: inline-block; width: 14px; margin-right: 7px; vertical-align: middle; border-top: 2px solid; }
 .legend i.dashed { border-top-style: dashed; }
 .legend i.block { width: 10px; height: 10px; border: 0; border-radius: 3px; }
+.heat { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 3px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+.heat div { aspect-ratio: 1; border-radius: 3px; min-height: 8px; }
+.heat span { align-self: center; white-space: nowrap; overflow: hidden; }
 .segments { display: flex; gap: 2px; height: 34px; margin: 10px 0; }
 .segments div { border-radius: 6px; color: #fff; font-size: 12px; padding: 0 10px; display: flex; align-items: center; white-space: nowrap; min-width: 0; overflow: hidden; }
 .scroll { overflow-x: auto; }
@@ -320,6 +323,53 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
         <div class="legend" id="trend-shipped-legend"></div>
       </section>
     </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Cost per shipped change</h2>
+        <p class="note">Claude spend each week divided by the pull requests and commits it reported. Weeks with nothing shipped are blank.</p>
+        <div class="chart" id="trend-per-pr-chart"></div>
+        <div class="legend" id="trend-per-pr-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Prompts per session</h2>
+        <p class="note">How often you had to step in. Lower means agents finish with less steering.</p>
+        <div class="chart" id="trend-prompts-chart"></div>
+        <div class="legend" id="trend-prompts-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Model mix</h2>
+        <p class="note">API-equivalent spend per week by model, so a costly model creeping in shows up.</p>
+        <div class="chart" id="trend-models-chart"></div>
+        <div class="legend" id="trend-models-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Subagent and compaction share</h2>
+        <p class="note">Share of each week's spend that went to subagents and to compacting context.</p>
+        <div class="chart" id="trend-sources-chart"></div>
+        <div class="legend" id="trend-sources-legend"></div>
+      </section>
+    </div>
+    <div class="columns" data-page="trends" hidden>
+      <section class="card">
+        <h2>Waiting on permission</h2>
+        <p class="note">Minutes Claude sat on a permission prompt you had to answer, each wait capped at 10 minutes. Detail is kept for 90 days.</p>
+        <div class="chart" id="trend-waits-chart"></div>
+        <div class="legend" id="trend-waits-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Tool failure rate by tool</h2>
+        <p class="note">Weekly failure rate of the six tools that failed most, among tools called at least 50 times. Detail is kept for 90 days.</p>
+        <div class="chart" id="trend-tool-failures-chart"></div>
+        <div class="legend" id="trend-tool-failures-legend"></div>
+      </section>
+    </div>
+    <section class="card" data-page="trends" hidden>
+      <h2>When agents work</h2>
+      <p class="note">Model requests by weekday and hour over the last 90 days, in server time.</p>
+      <div class="heat" id="trend-hours"></div>
+    </section>
 
     <section data-page="reliability" hidden><div class="tiles" id="reliability-tiles"></div></section>
     <div class="columns" data-page="reliability" hidden>
@@ -405,6 +455,8 @@ const RANGES = [7, 14, 30, 90, 365];
 const ALL_TIME_DAYS = 3650;
 const TREND_WINDOW_WEEKS = 4;
 const MIN_SAMPLE = 20;
+const MODEL_MIX_SIZE = 5;
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PAGES = [
   { id: "overview", label: "Overview", icon: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"], sub: "Spend, tokens and health across the fleet" },
   { id: "trends", label: "Trends", icon: ["M3 17l6-6 4 4 8-8", "M15 7h6v6"], sub: "All time, week by week", allTime: true },
@@ -1111,6 +1163,8 @@ function weekTotals(rows) {
       initContext: sum(mine, "sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "sessions") : null,
       commits: sum(mine, "commits"),
       pullRequests: sum(mine, "pull_requests"),
+      prompts: sum(mine, "prompts"),
+      claudeSpend: mine.find((row) => row.agent === "claude")?.api_usd ?? null,
     };
   });
 }
@@ -1127,6 +1181,8 @@ function windowTotals(weeks) {
     perSession: ratio(pick("spend"), sessions),
     initContext: ratio(weeks.reduce((total, week) => total + (week.initContext ?? 0) * week.sessions, 0), sum(weeks.filter((week) => week.initContext), "sessions")),
     shipped: pick("commits") + pick("pullRequests"),
+    perPullRequest: ratio(pick("claudeSpend"), pick("pullRequests")),
+    promptsPerSession: ratio(pick("prompts"), pick("prompted")),
   };
 }
 
@@ -1152,6 +1208,8 @@ function renderTrends(rows) {
     tile({ label: "Tool failure rate", value: formatPercent(recent.failureRate), current: recent.failureRate, previous: earlier?.failureRate ?? null, better: "down", points: true, against, hint: `All time ${formatPercent(allTime.failureRate)}`, spark: shareSpark("toolFailures", "toolCalls") }),
     tile({ label: "Spend per session", value: formatUsd(recent.perSession), current: recent.perSession, previous: earlier?.perSession ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perSession)}`, spark: sparkline(finished.map((week) => ratio(week.spend, week.sessions))) }),
     tile({ label: "Initial context p50", value: formatCount(recent.initContext), current: recent.initContext, previous: earlier?.initContext ?? null, better: "down", against, hint: `All time ${formatCount(allTime.initContext)}`, spark: spark("initContext") }),
+    tile({ label: "Claude spend per PR", value: formatUsd(recent.perPullRequest), current: recent.perPullRequest, previous: earlier?.perPullRequest ?? null, better: "down", against, hint: `All time ${formatUsd(allTime.perPullRequest)}`, spark: shareSpark("claudeSpend", "pullRequests") }),
+    tile({ label: "Prompts per session", value: recent.promptsPerSession?.toFixed(1) ?? "–", current: recent.promptsPerSession, previous: earlier?.promptsPerSession ?? null, better: "down", against, hint: `All time ${allTime.promptsPerSession?.toFixed(1) ?? "–"}`, spark: shareSpark("prompts", "prompted") }),
   );
 
   const labels = weeks.map((week) => week.week);
@@ -1198,6 +1256,103 @@ function renderTrends(rows) {
   ];
   drawChart(document.getElementById("trend-shipped-chart"), { kind: "bars", label: "Shipped per week", labels, format: formatCount, series: shipped });
   legend(document.getElementById("trend-shipped-legend"), shipped.map(({ name, color }) => ({ name, color, block: true })));
+
+  const perChange = [
+    { name: "Per pull request", color: "var(--series-4)", values: weeks.map((week) => ratio(week.claudeSpend, week.pullRequests)) },
+    { name: "Per commit", color: "var(--series-1)", values: weeks.map((week) => ratio(week.claudeSpend, week.commits)) },
+  ];
+  drawChart(document.getElementById("trend-per-pr-chart"), { label: "Cost per shipped change", labels, format: formatUsd, series: perChange });
+  legend(document.getElementById("trend-per-pr-legend"), perChange.map(({ name, color }) => ({ name, color })));
+
+  const promptsPerSession = agents.map((agent) => ({
+    name: agentName(agent),
+    color: AGENT_COLORS[agent] ?? "var(--previous)",
+    values: labels.map((week) => {
+      const row = rows.find((candidate) => candidate.week === week && candidate.agent === agent);
+      return row ? ratio(row.prompts, row.prompted_sessions) : null;
+    }),
+  }));
+  drawChart(document.getElementById("trend-prompts-chart"), { label: "Prompts per session", labels, format: (value) => value.toFixed(1), series: promptsPerSession });
+  legend(document.getElementById("trend-prompts-legend"), promptsPerSession.map(({ name, color }) => ({ name, color })));
+}
+
+function emptyChart(id, text) {
+  document.getElementById(`${id}-chart`).replaceChildren(element("div", { className: "empty", textContent: text }));
+  document.getElementById(`${id}-legend`).replaceChildren();
+}
+
+function renderTrendSpend(rows) {
+  if (!rows.length) { emptyChart("trend-models", "No spend recorded yet."); emptyChart("trend-sources", "No spend recorded yet."); return; }
+  const labels = [...new Set(rows.map((row) => row.week))].sort();
+  const totalsBy = (field) => rows.reduce((totals, row) => totals.set(row[field], (totals.get(row[field]) ?? 0) + row.api_usd), new Map());
+  const topModels = [...totalsBy("model")].sort((left, right) => right[1] - left[1]).slice(0, MODEL_MIX_SIZE).map(([model]) => model);
+  const weekSum = (week, keep) => rows.filter((row) => row.week === week && keep(row)).reduce((total, row) => total + row.api_usd, 0);
+  const models = [
+    ...topModels.map((model, index) => ({ name: model, color: `var(--series-${index + 1})`, values: labels.map((week) => weekSum(week, (row) => row.model === model)) })),
+    { name: "Other", color: "var(--previous)", values: labels.map((week) => weekSum(week, (row) => !topModels.includes(row.model))) },
+  ].filter((line) => line.values.some(Boolean));
+  drawChart(document.getElementById("trend-models-chart"), { kind: "bars", label: "Model mix", labels, format: formatUsd, series: models });
+  legend(document.getElementById("trend-models-legend"), models.map(({ name, color }) => ({ name, color, block: true })));
+
+  const shares = COST_SOURCES.filter(([group]) => group !== "main").map(([group, name, color]) => ({
+    name,
+    color,
+    values: labels.map((week) => ratio(weekSum(week, (row) => row.source_group === group), weekSum(week, () => true))),
+  }));
+  drawChart(document.getElementById("trend-sources-chart"), { label: "Subagent and compaction share", labels, format: formatPercent, series: shares });
+  legend(document.getElementById("trend-sources-legend"), shares.map(({ name, color }) => ({ name, color })));
+}
+
+function renderTrendWaits(waits, trends) {
+  if (!waits.length) { emptyChart("trend-waits", "No permission waits in the last 90 days."); return; }
+  const labels = waits.map((row) => row.week);
+  drawChart(document.getElementById("trend-waits-chart"), { kind: "bars", label: "Waiting on permission", labels, format: formatMinutes, series: [{ name: "Waiting", color: "var(--time-wait)", values: waits.map((row) => row.minutes) }] });
+  const weeks = weekTotals(trends).filter((week) => labels.includes(week.week));
+  const perPullRequest = ratio(sum(waits, "minutes"), sum(weeks, "pullRequests"));
+  legend(document.getElementById("trend-waits-legend"), [
+    { name: `${formatMinutes(sum(waits, "minutes"))} over ${formatCount(sum(waits, "waits"))} prompts`, color: "var(--time-wait)", block: true },
+    { name: `${formatMinutes(perPullRequest)} per pull request`, color: "var(--previous)", block: true },
+  ]);
+}
+
+function renderTrendToolFailures(rows) {
+  if (!rows.length) { emptyChart("trend-tool-failures", "No tool calls in the last 90 days."); return; }
+  const labels = [...new Set(rows.map((row) => row.week))].sort();
+  const failuresBy = rows.reduce((totals, row) => totals.set(row.tool, (totals.get(row.tool) ?? 0) + row.failures), new Map());
+  const tools = [...failuresBy].sort((left, right) => right[1] - left[1]).map(([tool]) => tool);
+  const series = tools.map((tool, index) => ({
+    name: tool.replace(/^mcp__[^_]+(?:-[^_]+)*__/, ""),
+    color: index < 5 ? `var(--series-${index + 1})` : "var(--previous)",
+    values: labels.map((week) => {
+      const row = rows.find((candidate) => candidate.week === week && candidate.tool === tool);
+      return row && row.calls >= MIN_SAMPLE ? row.failures / row.calls : null;
+    }),
+  }));
+  drawChart(document.getElementById("trend-tool-failures-chart"), { label: "Tool failure rate by tool", labels, format: formatPercent, series });
+  legend(document.getElementById("trend-tool-failures-legend"), series.map(({ name, color }) => ({ name, color })));
+}
+
+function renderTrendHours(rows) {
+  const host = document.getElementById("trend-hours");
+  if (!rows.length) { host.replaceChildren(element("div", { className: "empty", textContent: "No requests in the last 90 days." })); return; }
+  const counts = new Map(rows.map((row) => [`${row.weekday}:${row.hour}`, row.requests]));
+  const peak = Math.max(...rows.map((row) => row.requests));
+  const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  host.replaceChildren(
+    element("span"),
+    ...hours.map((hour) => element("span", { textContent: hour % 3 === 0 ? String(hour) : "" })),
+    ...WEEKDAYS.flatMap((day, index) => [
+      element("span", { textContent: day }),
+      ...hours.map((hour) => {
+        const requests = counts.get(`${index + 1}:${hour}`) ?? 0;
+        const strength = requests ? Math.round(12 + (88 * requests) / peak) : 0;
+        return element("div", {
+          title: `${day} ${String(hour).padStart(2, "0")}:00 · ${formatCount(requests)} requests`,
+          style: `background:${requests ? `color-mix(in srgb, var(--series-1) ${strength}%, transparent)` : "var(--line)"}`,
+        });
+      }),
+    ]),
+  );
 }
 
 function renderTimeBar(row) {
@@ -1627,7 +1782,11 @@ const loaders = {
     card(["top-tools"], ["tools"], renderTopTools),
   ],
   trends: (card) => [
-    card(["trend-tiles", "trend-sessions-chart", "trend-spend-chart", "trend-quality-chart", "trend-context-chart", "trend-per-session-chart", "trend-shipped-chart"], [["trends", { days: ALL_TIME_DAYS }]], renderTrends),
+    card(["trend-tiles", "trend-sessions-chart", "trend-spend-chart", "trend-quality-chart", "trend-context-chart", "trend-per-session-chart", "trend-shipped-chart", "trend-per-pr-chart", "trend-prompts-chart"], [["trends", { days: ALL_TIME_DAYS }]], renderTrends),
+    card(["trend-models-chart", "trend-sources-chart"], [["trend_spend", { days: ALL_TIME_DAYS }]], renderTrendSpend),
+    card(["trend-waits-chart"], [["trend_waits", { days: ALL_TIME_DAYS }], ["trends", { days: ALL_TIME_DAYS }]], renderTrendWaits),
+    card(["trend-tool-failures-chart"], [["trend_tool_failures", { days: ALL_TIME_DAYS }]], renderTrendToolFailures),
+    card(["trend-hours"], [["trend_hours", { days: ALL_TIME_DAYS }]], renderTrendHours),
   ],
   reliability: (card) => [
     card(["reliability-tiles"], ["summary", "failure_daily", "decisions", "hook_blocks"], renderFailureTiles),
