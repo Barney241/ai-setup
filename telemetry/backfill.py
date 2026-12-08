@@ -16,7 +16,6 @@ import urllib.request
 DEFAULT_CONFIG_DIRS = ["~/.claude", "~/.claude-hub", "~/.claude-nextap"]
 BATCH_SIZE = 500
 SESSION_QUERY_CHUNK = 400
-TOOL_INPUT_LIMIT = 2000
 SKIPPED_PROMPT_PREFIXES = ("<local-command-stdout>", "<local-command-stderr>", "[Request interrupted")
 DEFAULT_QUERY_SOURCE = "sdk"
 
@@ -134,7 +133,7 @@ def collect_tool_result(session, block, moment, tool_uses):
         "tool_use_id": block.get("tool_use_id"),
         "success": not block.get("is_error", False),
         "duration_ms": max(int((moment - started).total_seconds() * 1000), 0),
-        "tool_input": json.dumps(tool_input)[:TOOL_INPUT_LIMIT] if tool_input is not None else "",
+        "tool_input": json.dumps(tool_input) if tool_input is not None else "",
     })
 
 
@@ -188,6 +187,33 @@ def load_coverage(telemetry, session_ids):
     return covered, with_context, rolled_up, accounts
 
 
+def chunks(values):
+    ordered = sorted(values)
+    for start in range(0, len(ordered), SESSION_QUERY_CHUNK):
+        yield ordered[start : start + SESSION_QUERY_CHUNK]
+
+
+def load_recorded(telemetry, sessions, covered, window):
+    request_keys, tool_ids = set(), set()
+    for session in sessions:
+        minutes = covered.get(session.session_id, set())
+        request_keys |= {request_key(r) for r in session.requests.values() if missed(r, minutes, window)}
+        tool_ids |= {t["tool_use_id"] for t in session.tools if missed(t, minutes, window)}
+    recorded = set()
+    for chunk in chunks(request_keys):
+        tuples = ",".join("(" + ",".join(str(int(n)) for n in key) + ")" for key in chunk)
+        recorded |= {tuple(map(int, row)) for row in telemetry.rows(
+            "SELECT DISTINCT input_tokens, cached_tokens, cache_write_tokens, output_tokens FROM ai.event_log "
+            f"WHERE event = 'claude_code.api_request' AND (input_tokens, cached_tokens, cache_write_tokens, output_tokens) IN ({tuples})"
+        )}
+    for chunk in chunks(tool_ids):
+        quoted = ",".join("'" + re.sub(r"[^0-9a-zA-Z_-]", "", value) + "'" for value in chunk)
+        recorded |= {row[0] for row in telemetry.rows(
+            f"SELECT DISTINCT tool_use_id FROM ai.event_log WHERE event = 'claude_code.tool_result' AND tool_use_id IN ({quoted})"
+        )}
+    return recorded
+
+
 def project_for(cwd):
     match = re.search(r"/\.t3/worktrees/([^/]+)(/|$)", cwd) or re.search(r"/([^/]+)/\.claude/worktrees/", cwd)
     if match:
@@ -217,14 +243,32 @@ def record(moment, body, attributes):
     }
 
 
-def claude_records(session, account, covered, window):
-    oldest, cutoff = window
+def request_key(request):
+    return (
+        request["input_tokens"],
+        request["cache_read_tokens"],
+        request["cache_creation_tokens"],
+        request["output_tokens"],
+    )
 
-    def missed(item):
-        return oldest <= item["ts"] < cutoff and minute_of(item["ts"]) not in covered
+
+def missed(item, covered, window):
+    oldest, cutoff = window
+    return oldest <= item["ts"] < cutoff and minute_of(item["ts"]) not in covered
+
+
+def claude_records(session, account, covered, recorded, window):
+    def request_missed(request):
+        return missed(request, covered, window) and request_key(request) not in recorded
+
+    def tool_missed(tool):
+        return missed(tool, covered, window) and tool["tool_use_id"] not in recorded
+
+    def prompt_missed(prompt):
+        return missed(prompt, covered, window)
 
     common = {"session.id": session.session_id, "user.email": account, "origin": "backfill"}
-    for request in filter(missed, session.requests.values()):
+    for request in filter(request_missed, session.requests.values()):
         yield "api_request", request, record(request["ts"], "claude_code.api_request", {
             **common,
             "event.name": "api_request",
@@ -236,14 +280,14 @@ def claude_records(session, account, covered, window):
             "cache_creation_tokens": request["cache_creation_tokens"],
             "output_tokens": request["output_tokens"],
         })
-    for prompt in filter(missed, session.prompts):
+    for prompt in filter(prompt_missed, session.prompts):
         yield "user_prompt", prompt, record(prompt["ts"], "claude_code.user_prompt", {
             **common,
             "event.name": "user_prompt",
             "prompt": prompt["prompt"],
             "prompt_length": len(prompt["prompt"]),
         })
-    for tool in filter(missed, session.tools):
+    for tool in filter(tool_missed, session.tools):
         yield "tool_result", tool, record(tool["ts"], "claude_code.tool_result", {
             **common,
             "event.name": "tool_result",
@@ -325,6 +369,7 @@ def main():
 
     now = datetime.datetime.now(datetime.timezone.utc)
     window = (now - datetime.timedelta(days=args.max_age_days), now - datetime.timedelta(minutes=args.settle_minutes))
+    recorded = load_recorded(telemetry, sessions, covered, window)
     totals = collections.Counter()
     by_day = collections.defaultdict(collections.Counter)
     claude, contexts = [], []
@@ -334,7 +379,7 @@ def main():
             continue
         account = accounts.get(session.session_id) or defaults.get(session.config_dir, "")
         emitted = 0
-        for kind, item, entry in claude_records(session, account, covered.get(session.session_id, set()), window):
+        for kind, item, entry in claude_records(session, account, covered.get(session.session_id, set()), recorded, window):
             claude.append(entry)
             emitted += 1
             totals[kind] += 1

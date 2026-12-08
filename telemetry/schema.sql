@@ -460,8 +460,15 @@ WITH
 recent AS
 (
     SELECT DISTINCT session_id
-    FROM ai.event_log
-    WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32}) AND session_id != ''
+    FROM
+    (
+        SELECT session_id FROM ai.event_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+        UNION ALL
+        SELECT session_id FROM ai.timing_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+        UNION ALL
+        SELECT session_id FROM ai.outcome_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+    )
+    WHERE session_id != ''
 ),
 partly_expired AS
 (
@@ -701,8 +708,15 @@ CREATE OR REPLACE VIEW ai.session_daily_source AS
 WITH touched AS
 (
     SELECT DISTINCT session_id
-    FROM ai.event_log
-    WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32}) AND session_id != ''
+    FROM
+    (
+        SELECT session_id FROM ai.event_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+        UNION ALL
+        SELECT session_id FROM ai.timing_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+        UNION ALL
+        SELECT session_id FROM ai.outcome_log WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32})
+    )
+    WHERE session_id != ''
 )
 SELECT
     u.day AS day,
