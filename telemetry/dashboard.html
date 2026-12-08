@@ -346,7 +346,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
       </section>
       <section class="card">
         <h2>Subagent and compaction share</h2>
-        <p class="note">Share of each week's spend that went to subagents and to compacting context.</p>
+        <p class="note">Share of Claude's weekly spend that went to subagents and to compacting context. Other agents report neither.</p>
         <div class="chart" id="trend-sources-chart"></div>
         <div class="legend" id="trend-sources-legend"></div>
       </section>
@@ -368,7 +368,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <section class="card" data-page="trends" hidden>
       <h2>When agents work</h2>
       <p class="note">Model requests by weekday and hour over the last 90 days, in server time.</p>
-      <div class="heat" id="trend-hours"></div>
+      <div id="trend-hours"></div>
     </section>
 
     <section data-page="reliability" hidden><div class="tiles" id="reliability-tiles"></div></section>
@@ -1281,9 +1281,21 @@ function emptyChart(id, text) {
   document.getElementById(`${id}-legend`).replaceChildren();
 }
 
+function currentWeek() {
+  return dayList(((new Date().getDay() + 6) % 7) + 1, 0)[0];
+}
+
+function weekRange(first, last) {
+  const weeks = [];
+  for (let date = new Date(`${first}T00:00:00Z`); date.toISOString().slice(0, 10) <= last; date.setUTCDate(date.getUTCDate() + 7)) {
+    weeks.push(date.toISOString().slice(0, 10));
+  }
+  return weeks;
+}
+
 function renderTrendSpend(rows) {
   if (!rows.length) { emptyChart("trend-models", "No spend recorded yet."); emptyChart("trend-sources", "No spend recorded yet."); return; }
-  const labels = [...new Set(rows.map((row) => row.week))].sort();
+  const labels = weekRange(rows[0].week, currentWeek());
   const totalsBy = (field) => rows.reduce((totals, row) => totals.set(row[field], (totals.get(row[field]) ?? 0) + row.api_usd), new Map());
   const topModels = [...totalsBy("model")].sort((left, right) => right[1] - left[1]).slice(0, MODEL_MIX_SIZE).map(([model]) => model);
   const weekSum = (week, keep) => rows.filter((row) => row.week === week && keep(row)).reduce((total, row) => total + row.api_usd, 0);
@@ -1297,7 +1309,7 @@ function renderTrendSpend(rows) {
   const shares = COST_SOURCES.filter(([group]) => group !== "main").map(([group, name, color]) => ({
     name,
     color,
-    values: labels.map((week) => ratio(weekSum(week, (row) => row.source_group === group), weekSum(week, () => true))),
+    values: labels.map((week) => ratio(weekSum(week, (row) => row.agent === "claude" && row.source_group === group), weekSum(week, (row) => row.agent === "claude"))),
   }));
   drawChart(document.getElementById("trend-sources-chart"), { label: "Subagent and compaction share", labels, format: formatPercent, series: shares });
   legend(document.getElementById("trend-sources-legend"), shares.map(({ name, color }) => ({ name, color })));
@@ -1305,23 +1317,25 @@ function renderTrendSpend(rows) {
 
 function renderTrendWaits(waits, trends) {
   if (!waits.length) { emptyChart("trend-waits", "No permission waits in the last 90 days."); return; }
-  const labels = waits.map((row) => row.week);
-  drawChart(document.getElementById("trend-waits-chart"), { kind: "bars", label: "Waiting on permission", labels, format: formatMinutes, series: [{ name: "Waiting", color: "var(--time-wait)", values: waits.map((row) => row.minutes) }] });
-  const weeks = weekTotals(trends).filter((week) => week.week >= labels[0]);
-  const perPullRequest = ratio(sum(waits, "minutes"), sum(weeks, "pullRequests"));
+  const labels = weekRange(waits[0].week, currentWeek());
+  const minutesIn = (week) => waits.find((row) => row.week === week)?.minutes ?? 0;
+  drawChart(document.getElementById("trend-waits-chart"), { kind: "bars", label: "Waiting on permission", labels, format: formatMinutes, series: [{ name: "Waiting", color: "var(--time-wait)", values: labels.map(minutesIn) }] });
+  const wholeWeeks = labels.slice(1);
+  const waitedMinutes = wholeWeeks.reduce((total, week) => total + minutesIn(week), 0);
+  const perPullRequest = ratio(waitedMinutes, sum(weekTotals(trends).filter((week) => wholeWeeks.includes(week.week)), "pullRequests"));
   legend(document.getElementById("trend-waits-legend"), [
     { name: `${formatMinutes(sum(waits, "minutes"))} over ${formatCount(sum(waits, "waits"))} prompts`, color: "var(--time-wait)", block: true },
-    { name: `${formatMinutes(perPullRequest)} per pull request`, color: "var(--previous)", block: true },
+    { name: `${formatMinutes(perPullRequest)} per pull request since ${shortDay(wholeWeeks[0] ?? labels[0])}`, color: "var(--previous)", block: true },
   ]);
 }
 
 function renderTrendToolFailures(rows) {
   if (!rows.length) { emptyChart("trend-tool-failures", "No tool calls in the last 90 days."); return; }
-  const labels = [...new Set(rows.map((row) => row.week))].sort();
+  const labels = weekRange([...rows.map((row) => row.week)].sort()[0], currentWeek());
   const failuresBy = rows.reduce((totals, row) => totals.set(row.tool, (totals.get(row.tool) ?? 0) + row.failures), new Map());
   const tools = [...failuresBy].sort((left, right) => right[1] - left[1]).map(([tool]) => tool);
   const series = tools.map((tool, index) => ({
-    name: tool.replace(/^mcp__[^_]+(?:-[^_]+)*__/, ""),
+    name: tool.replace(/^mcp__.+?__/, ""),
     color: index < 5 ? `var(--series-${index + 1})` : "var(--previous)",
     values: labels.map((week) => {
       const row = rows.find((candidate) => candidate.week === week && candidate.tool === tool);
@@ -1339,7 +1353,7 @@ function renderTrendHours(rows) {
   const counts = new Map(rows.map((row) => [`${row.weekday}:${row.hour}`, row.requests]));
   const peak = Math.max(...rows.map((row) => row.requests));
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
-  host.replaceChildren(
+  host.replaceChildren(element("div", { className: "heat" },
     element("span"),
     ...hours.map((hour) => element("span", { textContent: hour % 3 === 0 ? String(hour) : "" })),
     ...WEEKDAYS.flatMap((day, index) => [
@@ -1353,7 +1367,7 @@ function renderTrendHours(rows) {
         });
       }),
     ]),
-  );
+  ));
 }
 
 function renderTimeBar(row) {
