@@ -1,0 +1,21 @@
+SELECT
+    toString(toStartOfWeek(started, 1)) AS week,
+    agent,
+    count() AS sessions,
+    countIf(s.prompts > 0) AS prompted_sessions,
+    countIf(s.prompts = 1) AS one_prompt_sessions,
+    sum(s.prompts) AS prompts,
+    sum(s.tool_calls) AS tool_calls,
+    sum(s.tool_failures) AS tool_failures,
+    sum(total_tokens) AS tokens,
+    sum(s.api_usd) AS api_usd,
+    sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0) AS cache_hit,
+    round(quantileIf(0.5)(init_tokens, init_tokens > 0)) AS init_ctx_p50,
+    sum(s.commits) AS commits,
+    sum(s.pull_requests) AS pull_requests
+FROM ai.session_rollup AS s FINAL
+WHERE started >= now() - toIntervalDay({days:UInt32})
+    AND total_tokens > 0
+    AND in_filter
+GROUP BY week, agent
+ORDER BY week, agent

@@ -1,5 +1,5 @@
 SELECT
-    f.host AS host,
+    if(f.host != '', f.host, s.host) AS host,
     f.failures AS failures,
     f.detailed AS detailed,
     s.sessions AS sessions,
@@ -13,10 +13,9 @@ FROM
 ) AS f
 FULL JOIN
 (
-    SELECT e.host AS host, uniqExact(e.session_id) AS sessions, uniqExactIf(e.session_id, c.t3_title != '') AS titled
-    FROM ai.events AS e
-    LEFT JOIN ai.session_context AS c ON e.session_id = c.session_id
-    WHERE e.ts >= now() - toIntervalDay({days:UInt32}) AND e.session_id != ''
-    GROUP BY e.host
+    SELECT host, count() AS sessions, countIf(t3_title != '') AS titled
+    FROM ai.session_rollup FINAL
+    WHERE ended >= now() - toIntervalDay({days:UInt32}) AND session_id != '' AND host != ''
+    GROUP BY host
 ) AS s ON f.host = s.host
 ORDER BY sessions DESC
