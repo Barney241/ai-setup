@@ -456,11 +456,31 @@ ENGINE = ReplacingMergeTree(refreshed_at)
 ORDER BY session_id;
 
 CREATE OR REPLACE VIEW ai.session_rollup_source AS
-WITH touched AS
+WITH
+recent AS
 (
     SELECT DISTINCT session_id
     FROM ai.event_log
     WHERE ingested_at >= now() - toIntervalMinute({window_minutes:UInt32}) AND session_id != ''
+),
+partly_expired AS
+(
+    SELECT r.session_id AS session_id
+    FROM ai.session_rollup AS r FINAL
+    INNER JOIN
+    (
+        SELECT session_id, min(ts) AS first_detail
+        FROM ai.event_log
+        WHERE session_id IN (SELECT session_id FROM recent)
+        GROUP BY session_id
+    ) AS d ON d.session_id = r.session_id
+    WHERE r.started < d.first_detail - toIntervalMinute(1)
+),
+touched AS
+(
+    SELECT session_id
+    FROM recent
+    WHERE session_id NOT IN (SELECT session_id FROM partly_expired)
 )
 SELECT
     s.session_id AS session_id,

@@ -5,7 +5,7 @@ retention_days="${RETENTION_DAYS:-90}"
 detail_days="${DETAIL_RETENTION_DAYS:-90}"
 
 ch() {
-  "${CLICKHOUSE_CLIENT:-clickhouse-client}" --host=127.0.0.1 --port="${CLICKHOUSE_PORT:-9000}" "$@"
+  "${CLICKHOUSE_CLIENT:-clickhouse-client}" --host=127.0.0.1 --port="${CLICKHOUSE_PORT:-9000}" "$@" </dev/null
 }
 
 set_ttl() {
@@ -26,24 +26,30 @@ populate() {
   cutoff="$(ch --query "SELECT toString(metadata_modification_time) FROM system.tables WHERE database = 'ai' AND name = '${mv}'")"
   columns="$(ch --query "SELECT arrayStringConcat(groupArray(name), ', ') FROM (SELECT name FROM system.columns WHERE database = 'ai' AND table = '${mv}' ORDER BY position)")"
   select="$(ch --query "SELECT as_select FROM system.tables WHERE database = 'ai' AND name = '${mv}' FORMAT TSVRaw")"
+  ch --query "DELETE FROM ${table} WHERE ts < toDateTime('${cutoff}')"
   ch --query "
     INSERT INTO ${table} (${columns})
     SELECT ${columns}
     FROM (${select})
-    WHERE ts < toDateTime('${cutoff}')
-      AND (
-        ts < toDateTime('${cutoff}') - INTERVAL 1 HOUR
-        OR (ts, session_id) NOT IN (
-          SELECT ts, session_id FROM ${table} WHERE ts >= toDateTime('${cutoff}') - INTERVAL 1 HOUR
-        )
-      )"
+    WHERE ts < toDateTime('${cutoff}')"
   ch --query "INSERT INTO ai.migrations (name) VALUES ('${marker}')"
   echo "populated ${table} from raw rows before ${cutoff}"
+}
+
+build_rollups() {
+  local marker="rollups:initial" rollup
+  [ "$(ch --query "SELECT count() FROM ai.migrations FINAL WHERE name = '${marker}'")" = 0 ] || return 0
+  for rollup in session_rollup request_daily session_daily; do
+    ch --query "INSERT INTO ai.${rollup} SELECT * FROM ai.${rollup}_source(window_minutes = 20000000)"
+  done
+  ch --query "INSERT INTO ai.migrations (name) VALUES ('${marker}')"
+  echo "built rollups from all detail rows"
 }
 
 populate event_log_mv ai.event_log
 populate timing_log_mv ai.timing_log
 populate outcome_log_mv ai.outcome_log
+build_rollups
 
 set_ttl otel.otel_logs Timestamp "$retention_days"
 set_ttl otel.otel_traces Timestamp "$retention_days"

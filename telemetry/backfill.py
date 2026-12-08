@@ -217,9 +217,11 @@ def record(moment, body, attributes):
     }
 
 
-def claude_records(session, account, covered, cutoff):
+def claude_records(session, account, covered, window):
+    oldest, cutoff = window
+
     def missed(item):
-        return item["ts"] < cutoff and minute_of(item["ts"]) not in covered
+        return oldest <= item["ts"] < cutoff and minute_of(item["ts"]) not in covered
 
     common = {"session.id": session.session_id, "user.email": account, "origin": "backfill"}
     for request in filter(missed, session.requests.values()):
@@ -307,6 +309,7 @@ def main():
     parser.add_argument("--host", default=socket.gethostname(), help="host.name to record")
     parser.add_argument("--config-dir", action="append", help="Claude config dir to scan (repeatable)")
     parser.add_argument("--settle-minutes", type=int, default=60, help="skip events newer than this, live export may still deliver them")
+    parser.add_argument("--max-age-days", type=int, default=85, help="skip events older than this, their detail rows may have expired so coverage is unknown")
     args = parser.parse_args()
 
     endpoint = os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT", "")
@@ -320,7 +323,8 @@ def main():
     covered, with_context, rolled_up, accounts = load_coverage(telemetry, {s.session_id for s in sessions})
     defaults = account_defaults(sessions, accounts)
 
-    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=args.settle_minutes)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    window = (now - datetime.timedelta(days=args.max_age_days), now - datetime.timedelta(minutes=args.settle_minutes))
     totals = collections.Counter()
     by_day = collections.defaultdict(collections.Counter)
     claude, contexts = [], []
@@ -330,7 +334,7 @@ def main():
             continue
         account = accounts.get(session.session_id) or defaults.get(session.config_dir, "")
         emitted = 0
-        for kind, item, entry in claude_records(session, account, covered.get(session.session_id, set()), cutoff):
+        for kind, item, entry in claude_records(session, account, covered.get(session.session_id, set()), window):
             claude.append(entry)
             emitted += 1
             totals[kind] += 1
