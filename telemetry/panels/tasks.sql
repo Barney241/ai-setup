@@ -18,7 +18,7 @@ SELECT
     top_phase
 FROM ai.session_rollup FINAL
 WHERE started >= now() - toIntervalDay({days:UInt32})
-    AND total_tokens > 0
+    AND (total_tokens > 0 OR startsWith(session_id, 'history:'))
     AND in_filter
-ORDER BY total_tokens DESC
+ORDER BY total_tokens DESC, prompts DESC
 LIMIT 100

@@ -2,6 +2,7 @@ SELECT
     toString(toStartOfWeek(started, 1)) AS week,
     agent,
     count() AS sessions,
+    countIf(NOT startsWith(s.session_id, 'history:')) AS live_sessions,
     countIf(s.prompts > 0) AS prompted_sessions,
     countIf(s.prompts = 1) AS one_prompt_sessions,
     sum(s.prompts) AS prompts,
@@ -12,10 +13,12 @@ SELECT
     sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0) AS cache_hit,
     round(quantileIf(0.5)(init_tokens, init_tokens > 0)) AS init_ctx_p50,
     sum(s.commits) AS commits,
-    sum(s.pull_requests) AS pull_requests
+    sum(s.pull_requests) AS pull_requests,
+    sumIf(s.commits, NOT startsWith(s.session_id, 'history:')) AS live_commits,
+    sumIf(s.pull_requests, NOT startsWith(s.session_id, 'history:')) AS live_pull_requests
 FROM ai.session_rollup AS s FINAL
 WHERE started >= now() - toIntervalDay({days:UInt32})
-    AND total_tokens > 0
+    AND (total_tokens > 0 OR startsWith(s.session_id, 'history:'))
     AND in_filter
 GROUP BY week, agent
 ORDER BY week, agent
