@@ -51,6 +51,7 @@ Custom SQL goes against these views. All carry `ts`, `host`, `agent`,
 | `ai.prompts` | one user prompt | `prompt`, `prompt_length` |
 | `ai.responses` | one Claude response | `model`, `response` |
 | `ai.tools` | one tool result | `tool`, `success`, `duration_ms`, `input`, `output` |
+| `ai.soft_failures` | one Claude HTTP-client command that exited 0 but got a 4xx/5xx, GraphQL `errors` or a refused connection | `command` (credentials redacted), `error` (the signal, such as `http_status 500`), `project`, `t3_title` |
 | `ai.skills` | one Claude skill activation | `skill`, `source`, `trigger` |
 | `ai.api_errors` | one Claude API error | `model`, `detail` |
 | `ai.sessions` | one session | `started`, `ended`, `prompts`, `tool_calls`, `tool_failures` |

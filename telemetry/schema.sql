@@ -808,6 +808,21 @@ SELECT
     init_tokens, top_phase, api_errors, commits, pull_requests, lines_changed
 FROM ai.session_rollup FINAL;
 
+CREATE OR REPLACE VIEW ai.soft_failures AS
+SELECT
+    f.ts AS ts,
+    f.host AS host,
+    f.session_id AS session_id,
+    f.tool_use_id AS tool_use_id,
+    f.command AS command,
+    f.error AS error,
+    c.project AS project,
+    c.branch AS branch,
+    c.t3_title AS t3_title
+FROM ai.event_log AS f
+LEFT JOIN ai.session_context AS c ON f.session_id = c.session_id
+WHERE f.event = 'tool_failure' AND f.error_type = 'soft_failure';
+
 CREATE OR REPLACE VIEW ai.tool_failures AS
 SELECT
     t.ts AS ts,
@@ -825,7 +840,7 @@ LEFT JOIN
 (
     SELECT tool_use_id, any(error) AS error, any(command) AS command
     FROM ai.event_log
-    WHERE event = 'tool_failure'
+    WHERE event = 'tool_failure' AND error_type != 'soft_failure'
     GROUP BY tool_use_id
 ) AS f ON t.tool_use_id = f.tool_use_id
 LEFT JOIN ai.session_context AS c ON t.session_id = c.session_id
