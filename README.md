@@ -152,9 +152,10 @@ Claude Code logs only "Shell command failed" for a failed Bash call. A
 `PostToolUseFailure` hook sends the real error text and command, and the
 plugin's blocking hooks send a `hook_block` event with the hook name and
 reason. Claude Code's telemetry carries no tool output, so a `curl` that gets
-a 500 and exits 0 counts as a success; a `PostToolUse` hook sends a
-`soft_failure` for HTTP-client commands whose output shows a 4xx/5xx status,
-GraphQL `errors` or a refused connection, with the output's tail.
+a 500 and exits 0 counts as a success; an async `PostToolUse` hook sends a
+`soft_failure` when curl, wget or another HTTP client ends on a 4xx/5xx
+status, returns GraphQL `errors` or is refused. It records the signal and the
+command with credentials redacted, never the output.
 `ai.tool_failures`, `ai.soft_failures`, `ai.decisions` and `ai.hook_blocks`
 expose them, and `ai-setup report failures` lists them with the thread title.
 
