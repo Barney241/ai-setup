@@ -6,7 +6,7 @@ Repo files (`AGENTS.md`, `CLAUDE.md`, `.agents/ai-setup.md`) override wherever m
 
 For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`), size the task and ask one concise question (`AskUserQuestion` / `request_user_input`) across:
 - **Execution:** `Build` (here; default 1 service/PR) · `Orch` (delegate worktree children; default multi-service/parallel)
-- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, fallback `Opus low+Sonnet med`, 2-round cap, ack R3+; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Opus low+Sol+Neon` + risk multi-pass + live check; migrations/auth/billing/contracts)
+- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, +2nd Sol (tests/failure-paths lens) when >~400L, fallback `Opus low` only, 2-round cap, ack R3+; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Sol+Sol(tests/failure-paths)+Neon`, `Opus low` if a Sol hits quota, + risk multi-pass + live check; migrations/auth/billing/contracts)
 - **Stop point:** `Plan` (if ambiguous) · `Local` (exploratory) · `PR Open` · `Green PR` (`full stop`; default) · `Merged` (`full send`)
 
 Skip for pure Q&A, audits, or named shorthands.
