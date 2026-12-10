@@ -41,6 +41,17 @@ How to run the app or stack, the test user, and what to drive by hand.
 What blocks a merge in this repo, beyond the generic rules in
 `precision-review`. Risk paths that always get the deepest review.
 
+## Consumers
+
+Where reviewers and sessions look for what uses this repo, for the
+`precision-review` "Look past the diff" pass.
+
+| Consumer | Where | How to search |
+|---|---|---|
+| Clients | `org/app-ios`, `org/app-web` | `<cli> search '<regex>' --source <name>` |
+| Sibling services | `../other-service` | `rg -n '<symbol>' ../other-service` |
+| Deployed config (dev, prod) | `../infra/apps/<svc>/overlays/{dev,prod}` | read both overlays, never the code default |
+
 ## Release
 
 - Version source: git tag `vX.Y.Z`
