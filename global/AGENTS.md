@@ -33,7 +33,7 @@ Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (except
 
 ## Machine quirks & fleet CLI
 
-- `run_in_background: true` Bash stays sandboxed even with bypass. For long bypass jobs, start a `systemd-run --user` unit that touches `/tmp/claude/<job>.done` (a T3 restart kills `setsid`/`nohup` jobs) and wait in one loop on `.done`. A unit kills its whole cgroup when it ends, so a server, Tilt or port-forward it starts dies with it unless started via `systemd-run --user --scope` (print-api-v2's `stack` does this itself). Under T3, load `t3code` before `t3_background_wait`, `pull_request_create`, or such jobs.
+- `run_in_background: true` Bash stays sandboxed even with bypass. For long bypass jobs, start a `systemd-run --user` unit that touches `/tmp/claude/<job>.done` (a T3 restart kills `setsid`/`nohup` jobs) and wait in one loop on `.done`. A unit kills its whole cgroup when it ends, so a server it starts dies with it unless started via `systemd-run --user --scope`. Under T3, load `t3code` before `t3_background_wait`, `pull_request_create`, or such jobs.
 - Fine-grained `GH_TOKEN` fails Checks reads (FORBIDDEN): use `env -u GH_TOKEN -u GITHUB_TOKEN` for `gh pr checks`/`pr-wait`, or Actions API.
 - Clone over HTTPS in sandbox; run Nix with sandbox bypass. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` points at Nix Chromium (run `playwright-mcp --headless` / Playwright CLI on demand, or T3 `preview_*`).
 - **Fleet telemetry (all projects):** `ai-setup report [name] [days]`, `ai-setup schema`, `ai-setup query "<sql>"` (pre-allowed, sandbox-excluded; `fleet-analytics` skill). Proxy hub: `ai-setup hub ...`.
