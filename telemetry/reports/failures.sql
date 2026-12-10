@@ -7,6 +7,13 @@ FROM (
     FROM ai.tool_failures
     WHERE ts >= now() - INTERVAL {days:UInt32} DAY
     UNION ALL
+    SELECT
+        ts, host, 'claude' AS agent, 'soft' AS kind, 'Bash' AS name,
+        t3_title AS thread,
+        substringUTF8(concat(command, ' => ', error), 1, 400) AS detail
+    FROM ai.soft_failures
+    WHERE ts >= now() - INTERVAL {days:UInt32} DAY
+    UNION ALL
     SELECT ts, host, agent, 'tool' AS kind, tool AS name, '' AS thread, substringUTF8(input, 1, 200) AS detail
     FROM ai.tools
     WHERE NOT success AND agent = 'codex' AND ts >= now() - INTERVAL {days:UInt32} DAY
