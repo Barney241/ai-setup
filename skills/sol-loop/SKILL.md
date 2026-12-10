@@ -78,8 +78,12 @@ perf, extra compat: nits.
 blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
 Reply:
 VERDICT: APPROVE or CHANGES
+SCORE: <0-10>, how ready this diff is to merge as is
 S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion> (stable ids)
 ```
+
+A round scoring below 8 needs a written reason for every finding you
+decline. Log each round's score in the ledger.
 
 ## 3. Answer findings
 

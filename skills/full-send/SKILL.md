@@ -16,6 +16,8 @@ assume full autonomy. If they did, everything below applies.
 The user grants you permission to:
 
 - Merge the PR once the merge gate passes.
+- Revert your own merge through a revert PR when the live check shows it
+  broke the changed flow.
 - Force-push the PR's own branch with `--force-with-lease` after a rebase.
 - Use the test methods that Proof needs, without asking first.
 
@@ -48,35 +50,51 @@ Repo settings (base branch, checks, gating bots, merge method) come from
 
 1. **Finish the change.** Complete the goal with the smallest change that works.
    Create a branch first if on the default branch.
-2. **Prove it.** Follow `prove` for every change you made (direct command output,
-   reproduction, or downscaled UI check). Ask if you cannot prove it.
-3. **Get feedback.** Skip review only for trivial format/rename/doc-only diffs
+2. **Prove it.** Load `prove` with the Skill tool (do not work from memory of
+   it) for every change you made, and keep its evidence folder. Ask if you
+   cannot prove it.
+3. **Proof check** with `proof-check`: another provider re-runs the proof
+   from the request alone. Fix its gaps before review.
+4. **Get feedback.** Skip review only for trivial format/rename/doc-only diffs
    (<30L, no risk paths). Otherwise run the repo's review skill or `sol-loop`
    (or `council` if requested or touching risk paths: migrations, auth, billing,
    wire contracts).
-4. **File the PR** with the repo's `open-pr` skill, else `file-pr`. Rebase/sync
-   with the base branch first and add one short proof line to the description.
-   Do not re-run `prove` or pre-PR review inside `file-pr` if already green on
-   this exact HEAD.
-5. **Babysit the PR in a fresh lightweight thread** (preferred in T3 when your
+5. **File the PR** with the repo's `open-pr` skill, else `file-pr`. Rebase/sync
+   with the base branch first. The body follows the global PR description
+   format, with the `prove` Report block. Do not re-run `prove`, `proof-check`
+   or pre-PR review inside `file-pr` if already green on this exact HEAD.
+6. **Babysit the PR in a fresh lightweight thread** (preferred in T3 when your
    context exceeds ~120k tokens): launch a fresh thread bound to the same
    worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree", worktreePath: ...}`)
-   carrying only the PR URL, branch, head SHA, proof summary, and merge/stop mode,
+   carrying only the PR URL, branch, head SHA, proof summary, merge/stop mode,
+   and the step 8 live check with its read-only command, which the watcher now owns,
    so it watches via `watch-pr` / `babysit-pr` and fixes CI/review findings at low
    context, then settle this implementation thread (`t3_thread_organize: settle`).
    If staying in this thread (e.g. small <120k context or outside T3), run
    `watch-pr` / `babysit-pr` directly via `watch_pull_request`.
-6. **Merge** when the merge gate passes.
-7. **Report** the PR link, merge commit, proof, and decisions made.
+7. **Merge** when the merge gate passes.
+8. **Check it live.** If the merge deploys (the repo's CD runs on the base
+   branch, or `.agents/ai-setup.md` says so), wait for the deploy, then drive
+   the changed flow read-only once in the deployed environment. If it broke
+   what the PR changed, open a revert PR of your merge, merge it under the
+   same gate, and tell the user. A repo with no deploy on merge, or no
+   read-only way to drive the flow, gets `Live check: ⏭️ <reason>`.
+9. **Report** in the global final-message format. Line 1: PR link, `merged`,
+   merge commit. Done lists proof, proof check, review and live check.
+   Skipped / not proven lists every gap and each decision you made alone.
 
-Stay active until handed off to the fresh watcher thread or merged. If stopping
-before merge in this thread, call `unwatch_pull_request` first.
+Stay active until handed off to the fresh watcher thread, or until the live
+check passes or its revert is merged. If stopping before merge in this thread,
+call `unwatch_pull_request` first.
 
 ## Merge gate
 
 Full confidence means all of these are true on the latest commit:
 
-- Your proof covers every change in the diff.
+- Your proof covers every change in the diff, and the proof check is PROVEN,
+  skipped under its own skip rule, or the user accepted the remaining gaps
+  (asked via `AskUserQuestion` once the re-checks ran out). A written reason
+  alone does not pass this gate.
 - Required checks are green.
 - Review bots have finished, and each finding is fixed or dismissed with a
   written reason.

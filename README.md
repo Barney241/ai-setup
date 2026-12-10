@@ -17,7 +17,7 @@ sentence: "modernize #123, sol loop, full stop".
 
 | Skill | Say | What it does |
 |---|---|---|
-| `full-send` | "full send" | Takes a change to a merged PR with nobody watching: proves it, reviews it, files it, babysits it, merges it. |
+| `full-send` | "full send" | Takes a change to a merged PR with nobody watching: proves it, has another provider check the proof, reviews it, files it, babysits it, merges it, checks it live. |
 | `full-stop` | "full stop" | Same as `full-send`, but stops when the PR is ready for you to merge. |
 | `orch` | "orch", `/orch` | This session leads: it splits an epic into tasks, runs each in its own T3 child session and worktree, approves their plans, steers and verifies them, and stays small. |
 | `noop` | "noop", `/noop` | Opens the PR with no local gates, reviews, ticket or watching. Never merges. |
@@ -26,7 +26,8 @@ sentence: "modernize #123, sol loop, full stop".
 | `review-pr` | "review pr", PR links | Council reviews PRs; findings shown first, then posted as one inline comment per finding on the affected lines. |
 | `review-inbox` | "review inbox", scheduled | Reviews every PR waiting on you that is new or changed, posts actionable findings, DMs xtad authors on Slack, and lists the clean PRs ready for you to approve. |
 | `review-checklist` | "what to check" | Where defects hide, by area: failure paths, money, data, tests, metrics, deploy, CI, security, AI agents and prompts. |
-| `prove` | "prove it", "verify" | Evidence the change works: reproduce, fail-on-base, the running app, screenshots. |
+| `prove` | "prove it", "verify" | Evidence the change works: reproduce, fail-on-base, the running app, screenshots. Ends in the Proof block a PR carries. |
+| `proof-check` | "proof check", inside full-send/full-stop | Another provider re-runs the proof from your request alone, hunts for loosened tests and fakes, and returns PROVEN or GAPS. |
 | `precision-review` | "precision review" | The review contract every reviewer works to: evidence, severity and effort, scope. |
 | `file-pr` | "file a PR" | Short PR that leads with the problem. Repo preflight from `.agents/ai-setup.md`. |
 | `babysit-pr` | "babysit" | Watches a PR through CI and review bots and fixes the real findings. |

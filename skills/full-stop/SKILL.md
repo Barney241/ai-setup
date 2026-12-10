@@ -26,13 +26,17 @@ Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
 
 1. **Finish the change** with the smallest diff that solves the goal. Branch
    first if on the default branch.
-2. **Prove it** with `prove` (direct observed evidence).
-3. **Review** with the repo's review skill or `sol-loop` (`council` if requested
+2. **Prove it.** Load `prove` with the Skill tool (do not work from memory of
+   it) and keep its evidence folder.
+3. **Proof check** with `proof-check`: another provider re-runs the proof
+   from the request alone. Fix its gaps before review.
+4. **Review** with the repo's review skill or `sol-loop` (`council` if requested
    or touching risk paths). Skip only for trivial format/rename/doc diffs (<30L,
    no risk paths).
-4. **Open the PR** with `open-pr` (else `file-pr`), noting proof in the body.
-   Do not re-run `prove`/review if already green on this exact HEAD.
-5. **Babysit to green PR:** in T3, if this thread's context exceeds ~120k
+5. **Open the PR** with `open-pr` (else `file-pr`). The body follows the global
+   PR description format, with the `prove` Report block. Do not re-run
+   `prove`, `proof-check` or review if already green on this exact HEAD.
+6. **Babysit to green PR:** in T3, if this thread's context exceeds ~120k
    tokens, hand off watching & CI/review fixes to a **fresh lightweight thread**
    (`t3_thread_launch` on `existing_worktree`) with the PR URL, head SHA, proof
    summary, and strict "no merge, stop when green" instructions, then settle
@@ -41,11 +45,14 @@ Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
 
 ## Stop at the gate
 
-Readiness requires on the latest head: proof covers the final diff, required CI
+Readiness requires on the latest head: proof covers the final diff, proof
+check PROVEN, skipped under its own skip rule, or both re-checks spent and
+the remaining gaps listed under Not proven for the human, required CI
 green, gating review bots settled, no human changes requested, branch mergeable
 and not behind conflicting base commits, PR open, non-draft, auto-merge off.
 
 - **Ready / waiting for human approval / blocked:** in T3 call
   `unwatch_pull_request` before handing back or asking via `AskUserQuestion`.
-- Report: PR link, final head, verdict, proof, reviewer outcome, remaining
-  risks, and confirm the PR is still open and unmerged.
+- Report in the global final-message format. Line 1: PR link, `open, not
+  merged`, verdict, final head. Done lists proof, proof check and review
+  outcome. Skipped / not proven lists every gap and remaining risk.

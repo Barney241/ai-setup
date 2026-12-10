@@ -40,6 +40,13 @@ full row before calling the work done.
 - **Drive it live when it can be driven.** Real request, real rows, real logs,
   using the lightest way the repo has to run it. A change that cannot be
   driven live needs the reason written in the PR description.
+- **Skipping QA needs a real reason.** "Hard to set up" or "tests cover it" is
+  not one. A fake or mock standing in for the component the diff changes is
+  not proof of that component.
+- **A check you never saw fail proves nothing.** Break the fix once (revert
+  the line, flip the condition) and watch the check go red.
+- **Red is red.** Never mark a step passed when its output shows a timeout,
+  zero tests or an error. A failure you call flaky needs 3 runs as evidence.
 - **A visible change is not done until you have looked at it** in the running
   app.
 
@@ -83,20 +90,41 @@ path. Attach them to the PR when the harness can upload.
   heavy suites with `nice` when the repo documents it.
 - Tear down what you started before handing off.
 
-## 6. Acceptance contract for multi-step work
+## 6. Keep the evidence
 
-For a task with more than one behaviour, write a short contract under
-`$TMPDIR/proof.md` before you finish: one copy-paste runnable check per
-behaviour with its exact expected output, plus the negative cases. Run every
-check and stamp it `Last run: <time> pass`. Never commit this file.
+Nobody reads the whole diff, so the saved proof stands in for it. Keep it in
+`/tmp/claude/<worktree>/proof/` (never committed), in the layout `proof-check`
+reads:
+
+- `request.md`: the user's request, verbatim.
+- `NN-<slug>.txt` per claim: the command, then its output on base (or with
+  the fix reverted) and on head.
+- `qa.md`: each flow driven live with its result, and each flow skipped with
+  its reason.
+
+For a task with more than one behaviour, write the claims first: one
+copy-paste runnable check per behaviour with its exact expected output, plus
+the negative cases.
 
 ## Report
 
-| Check | Command | Result |
-|---|---|---|
-| unit | `…` | pass, 142 tests |
-| ui | Playwright MCP, `/settings`, dark + light | pass, screenshots: `…` |
-| e2e | `…` | not run: needs prod credentials |
+This block goes into the PR description and the final message as is. Keep
+each cell to a phrase. Put long output in the evidence folder, not here.
 
-Paste failing output for any failure. Do not call the work done while a
-matching row failed, or was skipped without a reason.
+```
+### Proof
+| Claim | Checked by | Base | Head |
+|---|---|---|---|
+| Guest sign-up resets terms | live `POST /v1/users` | ❌ 2 rows | ✅ 1 row |
+| Retry waits for the header | unit `TestRetryAfter` | ❌ fails | ✅ passes |
+
+**Gates** ✅ build · ✅ unit 142 · ✅ lint · ⏭️ e2e (needs prod creds)
+**Proof check** ✅ Sol PROVEN 2/2
+**Not proven** none
+**Tests removed or loosened** none
+**Stand-ins** Mailpit for email
+```
+
+Use ✅ passed, ❌ failed, ⏭️ skipped (with the reason) and ⚠️ needs attention.
+A claim with no base run shows `n/a (new)`. Paste failing output for any
+failure. Do not call the work done while a gate is ❌, or ⏭️ without a reason.

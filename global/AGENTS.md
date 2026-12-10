@@ -6,10 +6,16 @@ Repo files (`AGENTS.md`, `CLAUDE.md`, `.agents/ai-setup.md`) override wherever m
 
 For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`), size the task and ask one concise question (`AskUserQuestion` / `request_user_input`) across:
 - **Execution:** `Build` (here; default 1 service/PR) · `Orch` (delegate worktree children; default multi-service/parallel)
-- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `Sol+Neon`, fallback `Opus low+Sonnet med`, 2-round cap, ack R3+; default features/bugs) · `Strict` (prove + 3-seat `Opus low+Sol+Neon` + risk multi-pass + live check; migrations/auth/billing/contracts)
+- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, fallback `Opus low+Sonnet med`, 2-round cap, ack R3+; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Opus low+Sol+Neon` + risk multi-pass + live check; migrations/auth/billing/contracts)
 - **Stop point:** `Plan` (if ambiguous) · `Local` (exploratory) · `PR Open` · `Green PR` (`full stop`; default) · `Merged` (`full send`)
 
 Skip for pure Q&A, audits, or named shorthands.
+
+## Final messages & PR descriptions
+
+Write for a reader who scans. No narrative, no file inventory, no pasted tool output; detail goes in files or `<details>`.
+- **Final message:** line 1 is the result (PR link, verdict, merged or not). Then `**Needs from you**` (or "nothing"), `**Done**` with ✅ per item, `**Skipped / not proven**` with ⏭️/⚠️ and the reason per item. One phrase per bullet, about 15 lines in all.
+- **PR description:** the why in 1-2 sentences, up to 5 bullets of what changed for the user, then the `prove` Report block, then one review line (`Review: <skill> <N> rounds · Sol ✅ · Neon ⏭️ quota · 5 fixed, 2 declined`).
 
 ## No code comments & no memory
 

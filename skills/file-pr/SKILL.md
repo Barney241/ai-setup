@@ -21,7 +21,9 @@ review command. Preflight:
   unless they already passed on this exact HEAD in the current session. Fix
   once; if a gate is still red, report instead of filing.
 - If the repo ships its own `open-pr` skill, follow that instead.
-- Use `.github/pull_request_template.md` when the repo has one.
+- Use `.github/pull_request_template.md` when the repo has one. Otherwise
+  follow the global PR description format: why, up to 5 bullets, the `prove`
+  Report block, one review line.
 - The description reports only checks that actually ran.
 
 PR titles usually become commit messages, so follow the repository's title
