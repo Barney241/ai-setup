@@ -41,6 +41,11 @@ How to run the app or stack, the test user, and what to drive by hand.
 What blocks a merge in this repo, beyond the generic rules in
 `precision-review`. Risk paths that always get the deepest review.
 
+## Consumers
+
+What uses this repo and where its deployed config lives, if anywhere: other
+repos, client apps, a config or infra repo, and how to search them.
+
 ## Release
 
 - Version source: git tag `vX.Y.Z`
