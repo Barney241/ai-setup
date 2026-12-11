@@ -46,4 +46,4 @@ Claude drives; other providers review only. Resolve model IDs via `orchestrator_
 - **Council:** `claudeAgent` Opus (`low`), `codex` Sol (`high`), `antigravity` Neon (`high`)
 - Unattended (`full send`/`full stop`/babysitting): ask via `AskUserQuestion`/`request_user_input` with PR link, blocker, and recommendation first.
 - Repo config: `.agents/ai-setup.md` → `AGENTS.md`/`CLAUDE.md` → CI. Repo skills beat generic ones. Patch recurring issues via `retro` + `ai-setup push`.
-- Deployed values (env, flags, secrets, limits) come from the infra repo named in `.agents/ai-setup.md` `## Consumers`, read for dev and prod, never from code defaults or local dev config. A change that needs a new value ships its infra PR, linked from the code PR.
+- Deployed config lives where the repo's `## Consumers` says; read it there, not from code defaults. A change that needs new config ships that change too, linked from the PR.

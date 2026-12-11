@@ -38,8 +38,7 @@ checkout of a PR branch), the pinned SHAs, how to read, the
 with the repo's rules (AGENTS.md,
 `.agents/ai-setup.md` review blockers and consumers, REVIEW.md files, the
 repo's no-comment rule and the other conventions it enforces), the risk paths
-to push on, the `precision-review` "Look past the diff" pass with the repo's
-consumer sources, and this output per PR: verdict, findings as
+to push on, and this output per PR: verdict, findings as
 `R<n> [blocker|should|nit] [trivial|real|costly] <file>:<line> "<quoted code>" <what breaks>. Evidence. Fix.`,
 a score out of 10, `Reviewed` / `Not reviewed`, and the `Impact` lines.
 

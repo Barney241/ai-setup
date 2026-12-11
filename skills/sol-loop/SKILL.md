@@ -72,9 +72,7 @@ See: git diff <base> [-- <paths>]; git status --short (read untracked).
 If the precision-review skill is installed, follow it, plus the repo's
 .agents/ai-setup.md "Review blockers" and "Consumers" and any REVIEW.md files.
 Read surrounding code. Find bugs, broken callers, mismatch with intent.
-Look past the diff: find every user of what changed (callers, other
-services, clients, config per environment) with the sources in
-.agents/ai-setup.md "Consumers", and end with Impact lines.
+Look past the diff: check who uses what changed, and end with Impact lines.
 Skip style unless it hides a bug. Hold to the smallest change. Flag code,
 tests, or guards the intent does not need. Other paths, rare cases, small
 perf, extra compat: nits.
@@ -83,8 +81,7 @@ Reply:
 VERDICT: APPROVE or CHANGES
 SCORE: <0-10>, how ready this diff is to merge as is
 S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion> (stable ids)
-Impact: <changed item> → <users checked, how> → <ok | S<n>>
-Impact not checked: <what, why, or none>
+Impact: <what changed> → <users checked> → <ok | S<n>>, or what you could not check
 ```
 
 A round scoring below 8 needs a written reason for every finding you

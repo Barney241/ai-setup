@@ -43,14 +43,8 @@ What blocks a merge in this repo, beyond the generic rules in
 
 ## Consumers
 
-Where reviewers and sessions look for what uses this repo, for the
-`precision-review` "Look past the diff" pass.
-
-| Consumer | Where | How to search |
-|---|---|---|
-| Clients | `org/app-ios`, `org/app-web` | `<cli> search '<regex>' --source <name>` |
-| Sibling services | `../other-service` | `rg -n '<symbol>' ../other-service` |
-| Deployed config (dev, prod) | `../infra/apps/<svc>/overlays/{dev,prod}` | read both overlays, never the code default |
+What uses this repo and where its deployed config lives, if anywhere: other
+repos, client apps, a config or infra repo, and how to search them.
 
 ## Release
 
