@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+POLL_STATE = Path.home() / ".cache" / "ai-setup" / "review-poll.json"
+WEBHOOK_FILE = Path.home() / ".config" / "ai-setup" / "review-inbox-webhook"
+NEEDS_REVIEW = {"new", "rereview"}
+
+
+def queue(state_file):
+    result = subprocess.run([str(HERE / "review-queue"), "--json", "--state-file", str(state_file)],
+                            capture_output=True, text=True)
+    if result.returncode not in (0, 3):
+        raise RuntimeError(result.stderr.strip() or f"review-queue exited {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def trigger(url, prs):
+    body = json.dumps({"source": "review-poll", "prs": prs}).encode()
+    request = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.status
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="review-poll",
+        description="Trigger the review-inbox webhook task when a PR waiting on you becomes new or needs a "
+                    "re-review. Tracks its own state, so review-inbox's own `changed` flags are untouched. "
+                    "Run it on one host only.")
+    parser.add_argument("--webhook-file", type=Path, default=WEBHOOK_FILE)
+    parser.add_argument("--state-file", type=Path, default=POLL_STATE)
+    parser.add_argument("--dry-run", action="store_true", help="print what would trigger, keep the old state")
+    args = parser.parse_args()
+
+    previous = args.state_file.read_text() if args.state_file.exists() else None
+    items = queue(args.state_file)
+    due = [i["url"] for i in items if i["changed"] and i["status"] in NEEDS_REVIEW]
+
+    def restore():
+        if previous is None:
+            args.state_file.unlink(missing_ok=True)
+        else:
+            args.state_file.write_text(previous)
+
+    if not due:
+        print("review-poll: nothing new")
+        if args.dry_run:
+            restore()
+        return 0
+    if args.dry_run:
+        restore()
+        print("review-poll: would trigger for " + " ".join(due))
+        return 0
+    try:
+        status = trigger(args.webhook_file.read_text().strip(), due)
+    except Exception:
+        restore()
+        raise
+    print(f"review-poll: triggered ({status}) for " + " ".join(due))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as err:
+        print(f"review-poll: {err}", file=sys.stderr)
+        sys.exit(2)

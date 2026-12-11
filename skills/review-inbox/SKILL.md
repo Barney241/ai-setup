@@ -101,9 +101,21 @@ Name missing seats (quota, unavailable) and anything skipped.
 ## Scheduled runs
 
 Set up with T3 `schedule_task` running the prompt `review inbox` in the
-user's main repo checkout, on weekdays during working hours. A scheduled run is
-unattended: never ask mid-run; skip what needs the user and list it in the
-report.
+user's main repo checkout. A scheduled run is unattended: never ask mid-run;
+skip what needs the user and list it in the report.
+
+Two triggers, both bound to one review thread:
+
+- **Sweeps:** `fixed_time` at 09:00 and 13:00 on weekdays.
+- **On change:** a `webhook` task with dedupe
+  `coalesceKey: "{{body.source}}"`. The `review-poll` script runs from the
+  home-manager timer `programs.ai-setup.reviewPoll` (every 3 min, weekdays 08–18, by default). It
+  runs `review-queue` with its own state file (`~/.cache/ai-setup/review-poll.json`).
+  When a PR is newly `new` or `rereview`, it POSTs to the URL in
+  `~/.config/ai-setup/review-inbox-webhook` (mode 0600, never commit).
+
+Enable `reviewPoll` on exactly one host, the one whose T3 owns the tasks.
+Other devices leave it off, so nothing fires twice.
 
 Run `review-queue` once per run: it remembers the last run's statuses in
 `~/.cache/ai-setup/review-queue.json` and marks each item `changed` against it,

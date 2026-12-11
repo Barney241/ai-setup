@@ -107,6 +107,27 @@ in
       };
     };
 
+    reviewPoll = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Poll GitHub on weekdays and trigger the review-inbox webhook task when a PR waiting on you is new or changed. Turn on for one host only: the one whose T3 owns the task.";
+      };
+
+      webhookUrlFile = lib.mkOption {
+        type = lib.types.str;
+        default = "${config.xdg.configHome}/ai-setup/review-inbox-webhook";
+        defaultText = lib.literalExpression ''"''${config.xdg.configHome}/ai-setup/review-inbox-webhook"'';
+        description = "File holding the T3 webhook URL of the review-inbox task. The poller does nothing until it exists.";
+      };
+
+      onCalendar = lib.mkOption {
+        type = lib.types.str;
+        default = "Mon..Fri 08..18:00/3:00";
+        description = "When to poll, as a systemd calendar expression.";
+      };
+    };
+
     hub = {
       url = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -147,6 +168,24 @@ in
         OnUnitActiveSec = cfg.interval;
         RandomizedDelaySec = "1min";
       };
+      Install.WantedBy = [ "timers.target" ];
+    };
+
+    systemd.user.services.ai-setup-review-poll = lib.mkIf cfg.reviewPoll.enable {
+      Unit = {
+        Description = "Trigger review-inbox when a PR waiting on me is new or changed";
+        ConditionPathExists = cfg.reviewPoll.webhookUrlFile;
+      };
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.python3}/bin/python3 ${cfg.checkout}/skills/review-inbox/scripts/review-poll --webhook-file ${lib.escapeShellArg cfg.reviewPoll.webhookUrlFile}";
+        Environment = [ "PATH=${servicePath}" ];
+      };
+    };
+
+    systemd.user.timers.ai-setup-review-poll = lib.mkIf cfg.reviewPoll.enable {
+      Unit.Description = "Poll for PRs waiting on my review";
+      Timer.OnCalendar = cfg.reviewPoll.onCalendar;
       Install.WantedBy = [ "timers.target" ];
     };
 

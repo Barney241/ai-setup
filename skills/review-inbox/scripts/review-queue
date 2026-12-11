@@ -137,16 +137,16 @@ def load_config():
         return {}
 
 
-def load_state():
+def load_state(path):
     try:
-        return json.loads(STATE_FILE.read_text())
+        return json.loads(path.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
 
 
-def save_state(state):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2))
+def save_state(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2))
 
 
 ORDER = {"new": 0, "rereview": 1, "ready": 2, "waiting": 3, "approved": 4, "draft": 5}
@@ -160,6 +160,8 @@ def main():
                     "waiting is on the author. Exit 0 always on success; 3 when new or rereview PRs exist.")
     parser.add_argument("--json", action="store_true", help="print a JSON array instead of a table")
     parser.add_argument("--me", help="GitHub login (default: gh user)")
+    parser.add_argument("--state-file", type=Path, default=STATE_FILE,
+                        help=f"where `changed` is tracked between runs (default: {STATE_FILE})")
     args = parser.parse_args()
 
     me = args.me or gh("api", "user", "--jq", ".login").strip()
@@ -173,10 +175,10 @@ def main():
     items = sorted((classify(me, *f) for f in fetched if f[3]["state"] == "OPEN"),
                    key=lambda i: (ORDER[i["status"]], i["repo"], i["number"]))
 
-    previous = load_state()
+    previous = load_state(args.state_file)
     for i in items:
         i["changed"] = previous.get(i["url"]) != [i["status"], i["head"]]
-    save_state({i["url"]: [i["status"], i["head"]] for i in items})
+    save_state(args.state_file, {i["url"]: [i["status"], i["head"]] for i in items})
 
     if args.json:
         print(json.dumps(items, indent=2))
