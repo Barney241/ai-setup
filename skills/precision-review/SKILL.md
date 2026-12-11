@@ -47,11 +47,14 @@ no report is a failed lane, not a clean one.
 
 ## Look past the diff
 
-A change can break code outside the diff. Sized to the change:
+A change can break things the diff does not show. Sized to the change:
 
-- Find who uses what changed, in this repo and in the repo's `## Consumers`.
-- Check that each still works, including versions already deployed.
-- Check config where it is actually set, if the repo has deployed config.
+- Follow it through the codebase: callers, shared state and data, and the
+  other flows it touches (jobs, queues, caches, retries, side effects).
+- Follow it out: other repos, clients and services named in the repo's
+  `## Consumers`.
+- Account for what is running: deployed versions, existing data, and how
+  each environment is configured.
 
 A broken user is a finding even when its file is not in the diff.
 
