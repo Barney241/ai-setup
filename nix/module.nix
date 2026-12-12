@@ -189,6 +189,24 @@ in
       Install.WantedBy = [ "timers.target" ];
     };
 
+    systemd.user.services.ai-setup-stack-reaper = {
+      Unit.Description = "Stop idle ai-setup stacks and drop dead leases";
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${aiSetup}/bin/ai-setup stack reap";
+        Environment = [ "PATH=${servicePath}" ];
+      };
+    };
+
+    systemd.user.timers.ai-setup-stack-reaper = {
+      Unit.Description = "Reap idle ai-setup stacks";
+      Timer = {
+        OnBootSec = "2min";
+        OnUnitActiveSec = "5min";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+
     home.activation.aiSetupLink = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       if [ -d ${lib.escapeShellArg cfg.checkout}/.git ]; then
         AI_SETUP_DIR=${lib.escapeShellArg cfg.checkout} run ${aiSetup}/bin/ai-setup link || true

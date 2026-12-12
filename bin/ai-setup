@@ -61,6 +61,8 @@ usage: ai-setup <command>
                   add a second Claude account (or one routed through the proxy hub) in ~/.claude-<name>
   claude-account list
                   list the extra Claude accounts and who each is signed in as
+  stack <up|use|done|down|ls|logs|reap|install-reaper> [name]
+                  shared dev stacks that outlive the session that started them
   prune-worktrees [--dry-run] [--repo <path>] [--include-merged-dirty] [-v]
                   safely remove merged/closed worktrees under ~/.t3/worktrees
   project [scan|up|status|capture] ...
@@ -490,6 +492,18 @@ cmd_project() {
   python3 "$script" "$@"
 }
 
+cmd_stack() {
+  local script="$AI_SETUP_DIR/bin/ai-setup-stack.py"
+  [ -f "$script" ] || die "missing $script"
+  python3 "$script" "$@"
+}
+
+install_stack_reaper() {
+  local script="$AI_SETUP_DIR/bin/ai-setup-stack.py"
+  [ -f "$script" ] || return 0
+  python3 "$script" install-reaper || warn "stack reaper timer not installed; rerun 'ai-setup stack install-reaper'"
+}
+
 auto_prune_worktrees() {
   local script="$AI_SETUP_DIR/bin/prune-worktrees.py"
   [ -f "$script" ] || return 0
@@ -748,6 +762,7 @@ cmd_setup() {
   sign_in "Codex (GPT Sol seat)" "codex login status" "codex login"
   sign_in "Antigravity CLI (Gemini seat)" "agy models" "echo 'Sign in in the browser, then type /exit.' && agy"
   register_antigravity_mcp
+  install_stack_reaper
   printf '\nfleet\n'
   check_fleet_ssh
   printf '\nT3 Code\n'
@@ -894,6 +909,7 @@ main() {
     claude-account) cmd_claude_account "$@" ;;
     prune-worktrees) cmd_prune_worktrees "$@" ;;
     project) cmd_project "$@" ;;
+    stack) cmd_stack "$@" ;;
     status) cmd_status ;;
     doctor) cmd_doctor ;;
     path) printf '%s\n' "$AI_SETUP_DIR" ;;

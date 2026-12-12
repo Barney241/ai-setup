@@ -38,6 +38,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `harness-audit` | "harness audit", "audit my ai usage" | Deep audit of token/context bloat, gate timelines, local transcripts, and global/repo AI setups. |
 | `proxy-hub` | "proxy hub", "cliproxy" | Answers quota, usage and failure questions from CLIProxy Hub, my LLM proxy. |
 | `projects` | "set up <project> on this host", "capture my local files" | Drafts project manifests, brings a project up on any host, carries gitignored local files, reports dirty and unpushed repos. |
+| `stacks` | (automatic) | Start a project's dev stack or a shared service with `ai-setup stack use`, release it with `done`; never stop what another session holds. |
 | `harness-guards` | (automatic) | What to do when the sandbox, a worktree guard or dcg rejects a command. |
 | `agent-report` | (automatic) | Coverage block for investigation subagents. |
 | `leaving-pr-comments` | (automatic) | Format for comments an agent posts on my behalf. |
@@ -77,6 +78,7 @@ skills live alongside. A new skill reaches every host without a rebuild.
 | `ai-setup report [name] [days]` | run a telemetry report, or list them |
 | `ai-setup query <sql>` | read-only SQL against the telemetry store |
 | `ai-setup hub [tool] [name=value …]` | ask the proxy hub, or list its tools |
+| `ai-setup stack use\|done\|up\|down\|ls\|logs <name>` | shared dev stacks as `systemd --user` units with leases, so they outlive the session that started them; a reaper timer stops idle ones ([skill](skills/stacks/SKILL.md)) |
 | `ai-setup claude-account add <name> [--email …] [--hub]` / `list` | add another Claude account in `~/.claude-<name>`, or one that goes through the proxy hub |
 
 ## Claude settings
