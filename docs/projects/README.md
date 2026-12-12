@@ -65,6 +65,17 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 | `upstream` | origin owner not in `owners`; drafted as `archive` |
 | `plain` | anything else |
 
+## Moving work between hosts
+
+| Command | Does |
+|---|---|
+| `park <name> [-m <note>]` | commits tracked edits, deletions and untracked non-ignored files with a temporary index (checkout, index and branch untouched), force-pushes it to `origin wip/<host>/<branch>`, then captures the overlay and pushes the private repo |
+| `resume <name> [--from <host>] [--force] [--drop]` | fetches `wip/*`, takes the newest (or the newest from `--from`), checks out its branch (created, or fast-forwarded to the parked base), writes the wip as uncommitted changes, applies the overlay; refuses a dirty tree without `--force`, and a branch that is not behind the parked base |
+| `up <name> --resume` | `up`, then `resume` (`--from` is also the `--data` host) |
+| `--host <h>` | runs `up`/`resume`/`status`/`park` as `ai-setup project ...` on that host over `ssh -o BatchMode=yes <ssh target>` |
+| `status --fleet [--timeout s]` | `status` on every host in parallel, one table; unreachable hosts and hosts without ai-setup are rows, not errors |
+| `adopt <path> [--name n] [--archive] [--yes]` | for a repo with no `origin`: dry run by default; `--yes` runs `gh repo create <n> --private --source <path> --push` without `GH_TOKEN`/`GITHUB_TOKEN`, checks the repo reports `PRIVATE`, and writes or updates the manifest; `--archive` only writes a `tier = "archive"` manifest |
+
 ## Safety
 
 - `scan` reads `.env*` files only to collect key names; values are discarded
@@ -81,3 +92,10 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 - `up` never writes an overlay file through a symlink.
 - `up` never overwrites a local file that differs from the overlay; it reports
   the drift instead.
+- `park` refuses, before anything is pushed, untracked or changed files named
+  like `.env`, `.env.*` (examples allowed), `*.pem`, `*.key`, `id_rsa*`,
+  `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `.netrc`, `*.tfvars`,
+  `credentials.json` or `*.kdbx`, and added lines holding a key-shaped string.
+  It only pushes to an origin owned by `owners`.
+- `adopt` refuses the same names and key-shaped content in tracked files, and
+  never creates anything but a private repository.

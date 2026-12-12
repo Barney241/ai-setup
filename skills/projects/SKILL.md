@@ -36,7 +36,30 @@ secret by name or content: leave it out and tell the user, never work around it.
 
 `ai-setup project status` reports dirty files, unpushed commits, stale
 worktrees, missing checkouts, overlay drift and unmanaged repos on this host.
-`--fleet` is not available yet.
+`--fleet` asks every `fleet.toml` host over SSH in parallel; unreachable hosts
+are reported, not fatal.
+
+## Move work to another host
+
+1. `ai-setup project capture <name>` to see overlay drift (park captures too).
+2. `ai-setup project park <name> -m "<why>"` pushes all uncommitted work,
+   untracked files included, to `origin wip/<host>/<branch>`. The checkout,
+   index and branch are not touched. A `REFUSED` line stops the park: secret
+   files and key-shaped additions never reach origin.
+3. On the other host: `ai-setup project up <name> --resume [--from <host>]`.
+   It applies the newest wip as uncommitted changes on the same branch, then
+   the overlay. It refuses a dirty tree; `--force` only when the user says so.
+   Add `--drop` to delete the wip ref once resumed.
+
+`--host <h>` runs `up`, `resume`, `status` or `park` on that host over SSH; ask
+the user before running `up` or `resume` on a host they did not name.
+
+## Adopt a repo with no origin
+
+`ai-setup project adopt <path>` is a dry run. `--yes` creates a PRIVATE GitHub
+repo under the user's account, pushes it and writes the manifest; `--archive
+--yes` only writes a `tier = "archive"` manifest. Run `--yes` only when the user
+asked for that repo. Never make a repo public.
 
 ## Rules
 
