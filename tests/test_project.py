@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -239,6 +240,12 @@ class ValidationTest(Fixture):
                 with self.assertRaisesRegex(project.ProjectError, message):
                     project.load_manifest(file)
 
+    def test_broken_fleet_file_is_a_clean_error(self):
+        (self.data / "fleet.toml").write_text("owners = [\n")
+        result = self.cli("status", check=2)
+        self.assertIn("fleet.toml", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_shipped_examples_are_valid(self):
         examples = REPO / "docs" / "projects" / "examples"
         self.assertTrue(project.load_fleet(examples)["hosts"])
@@ -293,6 +300,16 @@ class UpTest(Fixture):
         result = self.cli("up", "app", check=0)
         self.assertNotIn("missing secrets", result.stderr)
         self.assertNotIn(SECRET_VALUE, result.stdout + result.stderr)
+
+    def test_overlay_is_never_written_through_a_symlink(self):
+        self.cli("up", "app", check=0)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        shutil.rmtree(self.dest / ".claude")
+        (self.dest / ".claude").symlink_to(outside)
+        result = self.cli("up", "app", check=0)
+        self.assertIn("through a symlink; not applied", result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_overlay_never_overwrites_local_changes(self):
         self.cli("up", "app", check=0)
@@ -358,10 +375,18 @@ class CaptureTest(Fixture):
             "cert.txt": tokens["pem"] + "\n",
             "random.yaml": f"value: {tokens['entropy']}\n",
             "npmrc.txt": "//registry/:_authToken=abcdef1234567890\n",
+            "db.yaml": "password: " + "hunter2hunter2\n",
+            "app.json": '{"apiToken": "' + 'plainvalue42"}\n',
+            "dsn.txt": "DATABASE_URL=postgres://app:" + "pw42@db.internal/app\n",
+            "secrets/prod.json": '{"a": 1}\n',
+            ".ssh/config": "Host x\n",
         }
         for name, content in refused.items():
+            (self.conf / name).parent.mkdir(parents=True, exist_ok=True)
             (self.conf / name).write_text(content)
-        (self.conf / "ok.yaml").write_text("port: 8080\nsha: 0123456789abcdef0123456789abcdef01234567\n")
+        (self.conf / "ok.yaml").write_text(
+            "port: 8080\nsha: 0123456789abcdef0123456789abcdef01234567\npassword: ${DB_PASSWORD}\ntoken: null\n"
+        )
         result = self.cli("capture", "app", "--yes", check=1)
         output = result.stdout + result.stderr
         for name in refused:
@@ -373,6 +398,25 @@ class CaptureTest(Fixture):
         self.assertEqual(sorted(stored), ["conf/ok.yaml"])
         self.assertEqual(self.git(self.data, "log", "-1", "--name-only", "--format="), "overlays/app/conf/ok.yaml\n")
         self.assertEqual(self.git(self.data, "status", "--porcelain", "--", "overlays"), "")
+
+    def test_files_reached_through_a_symlink_are_refused(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "plain.yaml").write_text("a: 1\n")
+        (self.conf / "linked").symlink_to(outside)
+        (self.conf / "file-link.yaml").symlink_to(outside / "plain.yaml")
+        output = self.cli("capture", "app", "--yes", check=1).stdout
+        self.assertIn("REFUSED conf/linked/plain.yaml: reached through a symlink", output)
+        self.assertIn("REFUSED conf/file-link.yaml: reached through a symlink", output)
+        self.assertFalse((self.data / "overlays").exists())
+
+    def test_uncommitted_overlay_changes_block_capture(self):
+        stored = self.data / "overlays/app/conf/ok.yaml"
+        stored.parent.mkdir(parents=True)
+        stored.write_text("a: 0\n")
+        (self.conf / "ok.yaml").write_text("a: 1\n")
+        self.assertIn("uncommitted changes", self.cli("capture", "app", "--yes", check=2).stderr)
+        self.assertEqual(stored.read_text(), "a: 0\n")
 
     def test_files_ignored_by_the_private_repo_are_still_committed(self):
         (self.data / ".gitignore").write_text("*.local.json\n")

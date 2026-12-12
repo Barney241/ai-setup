@@ -69,10 +69,15 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 
 - `scan` reads `.env*` files only to collect key names; values are discarded
   as they are parsed and never printed.
-- `capture` refuses files named `.env*`, `*.pem`, `*.key`, `id_*`,
-  `*credentials*`, `*secret*`, `*.p12`, `*.pfx`, `*.keystore`, `.netrc`, binary
-  or over 1 MiB, and any file whose content holds a key-shaped string
-  (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `AKIA`, `xox?-`, `npm_`, `AIza`,
-  `-----BEGIN`) or a high-entropy token.
+- `capture` refuses any file whose path has a part named `.env*`, `*.pem`,
+  `*.key`, `id_*`, `*credentials*`, `*secret*`, `*token*`, `*.p12`, `*.pfx`,
+  `*.keystore`, `.netrc`, `*.tfvars`, `.ssh`, `.aws`, `.gnupg`, `.kube` or
+  `.docker`; files reached through a symlink; binary files or files over
+  1 MiB; and any file whose content holds a key-shaped string (`sk-`, `ghp_`,
+  `github_pat_`, `glpat-`, `AKIA`, `xox?-`, `npm_`, `AIza`, `-----BEGIN`), a
+  `password:`/`token=`-style assignment with a literal value, a URL with
+  `user:pass@`, or a high-entropy token. It also stops when the private
+  overlay folder has uncommitted changes.
+- `up` never writes an overlay file through a symlink.
 - `up` never overwrites a local file that differs from the overlay; it reports
   the drift instead.

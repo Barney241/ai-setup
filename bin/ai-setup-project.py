@@ -69,7 +69,8 @@ MAX_OVERLAY_DRAFT = 25
 MAX_OVERLAY_FILE_BYTES = 1024 * 1024
 
 REFUSED_NAME_GLOBS = (
-    ".env*", "*.pem", "*.key", "id_*", "*credentials*", "*secret*", "*.p12", "*.pfx", "*.keystore", ".netrc", "*.tfvars",
+    ".env*", "*.pem", "*.key", "id_*", "*credentials*", "*secret*", "*token*", "*.p12", "*.pfx", "*.keystore", ".netrc",
+    "*.tfvars", ".ssh", ".aws", ".gnupg", ".kube", ".docker",
 )
 KEY_SHAPED = (
     ("openai-style key", re.compile(r"sk-[A-Za-z0-9_\-]{16,}")),
@@ -82,6 +83,11 @@ KEY_SHAPED = (
     ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}")),
     ("npm auth token", re.compile(r"_auth(?:Token)?\s*=\s*(?!\$\{)\S{8,}")),
     ("google api key", re.compile(r"AIza[0-9A-Za-z_\-]{30,}")),
+    ("credential assignment", re.compile(
+        r"(?i)[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key)[\w.-]*[\"']?\s*[:=]\s*[\"']?"
+        r"(?!\$\{|\$[A-Za-z_]|<|(?:null|true|false|none|changeme)\b)[^\s\"'#,;]{4,}"
+    )),
+    ("url with credentials", re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@\"']+:(?!\$\{)[^@\s/\"']+@")),
 )
 TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
 ENTROPY_THRESHOLD = 4.3
@@ -189,7 +195,10 @@ def load_fleet(base=None):
     file = (base or data_dir()) / "fleet.toml"
     if not file.is_file():
         return {"owners": [], "hosts": []}
-    fleet = tomllib.loads(file.read_text())
+    try:
+        fleet = tomllib.loads(file.read_text())
+    except tomllib.TOMLDecodeError as error:
+        raise ProjectError(f"{file}: {error}") from error
     hosts = fleet.get("hosts", [])
     problems = check_types(str(file), {k: v for k, v in fleet.items() if k != "hosts"}, FLEET_KEYS)
     if not isinstance(hosts, list):
@@ -357,8 +366,16 @@ def is_build_noise(rel):
 
 
 def refused_name(rel):
-    name = Path(rel.rstrip("/")).name.lower()
-    return next((pattern for pattern in REFUSED_NAME_GLOBS if fnmatch.fnmatch(name, pattern)), None)
+    for part in Path(rel.rstrip("/")).parts:
+        pattern = next((glob for glob in REFUSED_NAME_GLOBS if fnmatch.fnmatch(part.lower(), glob)), None)
+        if pattern:
+            return pattern
+    return None
+
+
+def leaves_root(root, rel):
+    real_root = Path(os.path.realpath(root))
+    return Path(os.path.realpath(Path(root) / rel)) != real_root / rel
 
 
 def ignored_entries(repo):
@@ -570,6 +587,9 @@ def apply_overlay(manifest, dest):
         if refused_name(rel):
             warn(f"{manifest['name']}: overlay file {rel} has a secret-shaped name; not applied")
             continue
+        if leaves_root(dest, rel):
+            warn(f"{manifest['name']}: overlay file {rel} would be written through a symlink; not applied")
+            continue
         target = dest / rel
         if target.is_file() and file_digest(target) == file_digest(source):
             continue
@@ -749,7 +769,7 @@ def overlay_matches(dest, patterns):
     for pattern in patterns:
         for rel in glob.glob(pattern, root_dir=dest, recursive=True, include_hidden=True):
             path = dest / rel
-            if path.is_file() and not path.is_symlink() and ".git" not in Path(rel).parts:
+            if path.is_file() and ".git" not in Path(rel).parts:
                 matches[Path(rel).as_posix()] = path
     return dict(sorted(matches.items()))
 
@@ -759,10 +779,12 @@ def shannon_entropy(token):
     return -sum(n / len(token) * math.log2(n / len(token)) for n in counts.values())
 
 
-def secret_reason(rel, path):
+def secret_reason(dest, rel, path):
     pattern = refused_name(rel)
     if pattern:
         return f"name matches {pattern}"
+    if leaves_root(dest, rel):
+        return "reached through a symlink"
     if path.stat().st_size > MAX_OVERLAY_FILE_BYTES:
         return "larger than 1 MiB"
     raw = path.read_bytes()
@@ -804,7 +826,7 @@ def cmd_capture(args):
     local, added, changed, only_stored = overlay_diff(manifest, dest)
     refused, accepted = [], []
     for rel in added + changed:
-        reason = secret_reason(rel, local[rel])
+        reason = secret_reason(dest, rel, local[rel])
         (refused if reason else accepted).append((rel, reason))
     for rel, reason in refused:
         say(f"  REFUSED {rel}: {reason}")
@@ -820,6 +842,8 @@ def cmd_capture(args):
         return 1 if refused else 0
     base = data_dir()
     source_root = overlay_source(manifest["name"])
+    if (base / ".git").exists() and git_out(base, "status", "--porcelain", "--", str(source_root.relative_to(base))):
+        raise ProjectError(f"{source_root} has uncommitted changes; commit or discard them before capturing")
     for rel, _ in accepted:
         target = source_root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -846,8 +870,8 @@ def commit_capture(base, name, paths, added):
         for path in paths:
             if path in new_paths:
                 (base / path).unlink(missing_ok=True)
-            else:
-                git(base, "checkout", "--", path)
+            elif git(base, "checkout", "--", path).returncode != 0:
+                warn(f"could not restore {path}; check {base} by hand")
         raise
     say(f"committed in {base}")
 
