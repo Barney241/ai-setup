@@ -472,9 +472,6 @@ class StatusTest(Fixture):
         self.assertIn("(unmanaged)", result.stdout)
         self.assertIn("loose/stray", result.stdout)
 
-    def test_fleet_is_not_yet(self):
-        self.assertIn("not yet", self.cli("status", "--fleet", check=2).stderr)
-
 
 class HelpTest(Fixture):
     def test_no_args_prints_help_via_dispatcher(self):
@@ -485,7 +482,7 @@ class HelpTest(Fixture):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        for command in ("scan", "up", "status", "capture"):
+        for command in ("scan", "up", "status", "capture", "park", "resume", "adopt"):
             self.assertIn(command, result.stdout)
 
 

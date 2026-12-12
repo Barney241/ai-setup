@@ -65,8 +65,8 @@ usage: ai-setup <command>
                   shared dev stacks that outlive the session that started them
   prune-worktrees [--dry-run] [--repo <path>] [--include-merged-dirty] [-v]
                   safely remove merged/closed worktrees under ~/.t3/worktrees
-  project [scan|up|status|capture] ...
-                  bring the same projects up on every host from the private projects repo
+  project [scan|up|status|capture|park|resume|adopt] ...
+                  bring the same projects up on every host; park work here, resume it there
   status          checkout state, last sync, linked skills
   doctor          check tools, auth and links on this host
   path            print the checkout path
