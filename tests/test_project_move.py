@@ -258,6 +258,37 @@ class ParkResumeTest(MoveFixture):
         self.assertIn("lists no owners", self.cli("park", "app", check=2).stderr)
         self.assertEqual(self.remote_refs(), "")
 
+    def test_park_refuses_an_origin_not_confirmed_private(self):
+        (self.src / "a.txt").write_text("work\n")
+        self.git(self.src, "remote", "set-url", "--push", "origin", "https://github.com/acme/app.git")
+        public = self.cli("park", "app", check=2, env={**self.env, "FAKE_VISIBILITY": "PUBLIC"})
+        self.assertIn("origin https://github.com/acme/app.git reports PUBLIC visibility, not PRIVATE", public.stderr)
+        self.assertIn("--public-ok", public.stderr)
+        self.assertEqual([call["argv"][:3] for call in self.calls("gh")], [["repo", "view", "acme/app"]])
+        self.assertEqual([call["tokens"] for call in self.calls("gh")], [[]])
+        self.git(self.src, "remote", "set-url", "--push", "origin", "git@gitlab.com:acme/app.git")
+        self.assertIn("is not on GitHub, so it cannot be confirmed PRIVATE", self.cli("park", "app", check=2).stderr)
+        self.assertEqual(self.remote_refs(), "")
+
+    def test_public_ok_also_refuses_credential_assignments(self):
+        (self.src / "settings.yaml").write_text("db_password: " + "hunter" + "2xyz\n")
+        refused = self.cli("park", "app", "--public-ok", check=2)
+        self.assertIn("REFUSED settings.yaml: adds a credential assignment (uncommitted)", refused.stdout)
+        self.assertNotIn("hunter" + "2xyz", refused.stdout + refused.stderr)
+        self.assertEqual(self.remote_refs(), "")
+        self.cli("park", "app", check=0)
+        self.assertEqual(self.remote_refs().split(), ["refs/heads/wip/host-a/main"])
+
+    def test_stale_tracking_ref_does_not_hide_an_unpushed_secret(self):
+        (self.src / "k.txt").write_text(f"token {fake_tokens()['ghp']}\n")
+        self.git(self.src, "add", "k.txt")
+        self.git(self.src, "commit", "-qm", "add token")
+        self.git(self.src, "push", "-q", "origin", "HEAD:refs/heads/leak")
+        self.git(self.bare, "branch", "-q", "-D", "leak")
+        result = self.cli("park", "app", check=2)
+        self.assertRegex(result.stdout, r"REFUSED k\.txt: adds a github token \(commit [0-9a-f]{12}\)")
+        self.assertEqual(self.remote_refs(), "")
+
     def test_unpushed_commits_are_scanned_before_they_are_pushed(self):
         token = fake_tokens()["ghp"]
         (self.src / "k.txt").write_text(f"token {token}\n")

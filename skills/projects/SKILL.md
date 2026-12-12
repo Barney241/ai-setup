@@ -47,6 +47,8 @@ are reported, not fatal.
    index and branch are not touched. A `REFUSED` line stops the park: secret
    files and key-shaped strings, in the worktree or in unpushed commits,
    never reach origin. Fix the file or rewrite those commits; never bypass.
+   Park refuses an origin not confirmed PRIVATE; pass `--public-ok` only when
+   the user says so.
 3. On the other host: `ai-setup project up <name> --resume [--from <host>]`.
    It applies the newest wip as uncommitted changes on the same branch, then
    the overlay. It refuses a dirty tree or overwriting differing ignored

@@ -69,7 +69,7 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 
 | Command | Does |
 |---|---|
-| `park <name> [-m <note>]` | commits tracked edits, deletions and untracked non-ignored files with a temporary index (checkout, index and branch untouched), pushes it to `origin wip/<host>/<branch>` (an earlier park of that ref stays as its second parent, so nothing is overwritten), then captures the overlay and pushes the private repo |
+| `park <name> [-m <note>] [--public-ok]` | commits tracked edits, deletions and untracked non-ignored files with a temporary index (checkout, index and branch untouched), pushes it to `origin wip/<host>/<branch>` (an earlier park of that ref stays as its second parent, so nothing is overwritten), then captures the overlay and pushes the private repo |
 | `resume <name> [--from <host>] [--force] [--drop]` | fetches `wip/*`, takes the newest (or the newest from `--from`), checks out its branch (created, or fast-forwarded to the parked base), writes the wip as uncommitted changes, applies the overlay; refuses a dirty tree, and untracked or ignored files the wip would overwrite with different content, without `--force`; never writes or deletes through a symlink; ignores `wip/*` branches whose commit park did not make; refuses a branch that is not behind the parked base |
 | `up <name> --resume` | `up`, resuming right after checkout and before setup (`--from` is also the `--data` host) |
 | `--host <h>` | runs `up`/`resume`/`status`/`park` as `ai-setup project ...` on that host over `ssh -o BatchMode=yes <ssh target>` |
@@ -101,6 +101,9 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
   bare `\r` do not hide it). It also refuses a dirty or unpushed submodule.
   It only pushes when the fetch URL and every push URL belong to `owners`
   (which must be set), and prints URLs without credentials.
+  Every non-local origin URL must be on GitHub and report `PRIVATE`; with
+  `--public-ok` it parks anyway but also refuses credential-looking
+  assignments (`password: ...`).
 - `adopt` refuses the same names and key-shaped content anywhere in the
   history of `HEAD`, before calling `gh`, and
   never creates anything but a private repository.

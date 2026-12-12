@@ -256,6 +256,11 @@ def https_url(url):
     return url
 
 
+def repo_location(url):
+    match = re.search(r"(?:https?://|git@|ssh://(?:[^@/]+@)?)([^/:]+)[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url or "")
+    return match.groups() if match else ("", "", "")
+
+
 def repo_owner(url):
     match = re.search(r"(?:https?://|git@|ssh://(?:[^@/]+@)?)([^/:]+)[:/]([^/]+)/", url or "")
     return match.group(2) if match else ""
@@ -1026,16 +1031,17 @@ def secret_file(rel):
     return next((pattern for pattern in SECRET_FILE_GLOBS if fnmatch.fnmatch(name, pattern)), None)
 
 
-def key_findings(data):
+def key_findings(data, patterns=STRONG_KEYS):
     ascii_only = data.translate(NON_ASCII_TO_SPACE)
     views = [ascii_only.decode("ascii")]
     if b"\0" in data:
         views.append(ascii_only.replace(b"\0", b"").decode("ascii"))
-    return {(label, match.group(0)) for view in views for label, regex in STRONG_KEYS for match in regex.finditer(view)}
+    return {(label, match.group(0)) for view in views for label, regex in patterns for match in regex.finditer(view)}
 
 
 class BlobScanner:
-    def __init__(self, repo):
+    def __init__(self, repo, patterns=STRONG_KEYS):
+        self.patterns = patterns
         self.process = subprocess.Popen(
             ["git", "-C", str(repo), "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
@@ -1070,7 +1076,7 @@ class BlobScanner:
                 remaining -= len(chunk)
             return {(f"file over {MAX_SCAN_BYTES >> 20} MiB that cannot be scanned", "")}
         data = self.process.stdout.read(size + 1)[:size]
-        return key_findings(data)
+        return key_findings(data, self.patterns)
 
 
 def history_changes(repo, revs):
@@ -1107,9 +1113,9 @@ def path_refusal(scanner, rel, entries):
     return f"adds a {min(label for label, _match in added)}" if added else None
 
 
-def history_refusals(repo, revs, labels=None):
+def history_refusals(repo, revs, labels=None, patterns=STRONG_KEYS):
     refused = {}
-    with BlobScanner(repo) as scanner:
+    with BlobScanner(repo, patterns) as scanner:
         for commit, change in history_changes(repo, revs).items():
             where = (labels or {}).get(commit, f"commit {commit[:12]}")
             for rel, entries in change["paths"].items():
@@ -1126,13 +1132,17 @@ def without_userinfo(url):
     return re.sub(r"^([A-Za-z][A-Za-z0-9+.\-]*://)[^/@]*@", r"\1", url or "")
 
 
-def owned_origin(dest, fleet):
+def origin_urls(dest):
     fetch_url = git_out(dest, "remote", "get-url", "origin")
     if not fetch_url:
         raise ProjectError(f"{dest} has no origin; adopt it first ('ai-setup project adopt {dest}')")
     push_urls = git_out(dest, "remote", "get-url", "--push", "--all", "origin").splitlines()
+    return list(dict.fromkeys([fetch_url, *push_urls]))
+
+
+def owned_origin(dest, fleet):
     owners = {owner.lower() for owner in fleet.get("owners", [])}
-    for url in dict.fromkeys([fetch_url, *push_urls]):
+    for url in origin_urls(dest):
         shown = without_userinfo(url)
         if Path(url).exists():
             continue
@@ -1140,6 +1150,21 @@ def owned_origin(dest, fleet):
             raise ProjectError(f"fleet.toml lists no owners, so {shown} cannot be checked; add owners before parking")
         if repo_owner(shown).lower() not in owners:
             raise ProjectError(f"origin {shown} is not owned by {', '.join(fleet['owners'])}; refusing to push a wip branch there")
+
+
+def not_confirmed_private(dest):
+    for url in origin_urls(dest):
+        if Path(url).exists():
+            continue
+        shown = without_userinfo(url)
+        host, owner, name = repo_location(shown)
+        if host.lower() != "github.com":
+            return f"origin {shown} is not on GitHub, so it cannot be confirmed PRIVATE"
+        visibility = run(["gh", "repo", "view", f"{owner}/{name}", "--json", "visibility", "--jq", ".visibility"], env=gh_env())
+        reported = visibility.stdout.strip().upper() if visibility.returncode == 0 else ""
+        if reported != "PRIVATE":
+            return f"origin {shown} reports {reported or 'no'} visibility, not PRIVATE"
+    return None
 
 
 def untracked_to_park(dest):
@@ -1226,11 +1251,19 @@ def cmd_park(args):
     if not branch:
         raise ProjectError(f"{dest} is on a detached HEAD; check out a branch before parking")
     owned_origin(dest, fleet)
+    exposed = not_confirmed_private(dest)
+    if exposed and not args.public_ok:
+        raise ProjectError(
+            f"{exposed}; a wip branch there could be world-readable. Push real commits instead, "
+            "or pass --public-ok to park anyway (credential-looking assignments are then refused too)"
+        )
+    git_env(dest, quiet_git_env(), "fetch", "--quiet", "--prune", "origin")
     ref = wip_ref(this_host(), branch)
     previous = previous_park(dest, ref)
     refused = submodule_refusals(dest)
     commit, head, tree, counts, skipped = build_wip_commit(dest, branch, args.message, previous)
-    refused += history_refusals(dest, [commit, "--not", "--remotes=origin"], {commit: "uncommitted"})
+    patterns = KEY_SHAPED if args.public_ok else STRONG_KEYS
+    refused += history_refusals(dest, [commit, "--not", "--remotes=origin"], {commit: "uncommitted"}, patterns)
     for rel, reason in skipped:
         say(f"  skipped {rel}: {reason}")
     if refused:
@@ -1684,6 +1717,7 @@ def build_parser():
     park = sub.add_parser("park", allow_abbrev=False, help="push uncommitted work to origin wip/<host>/<branch> without touching the tree")
     park.add_argument("name")
     park.add_argument("-m", "--message", help="note stored in the wip commit")
+    park.add_argument("--public-ok", action="store_true", help="park even if origin is not confirmed PRIVATE; also refuses credential-looking assignments")
     resume = sub.add_parser("resume", allow_abbrev=False, help="apply the newest parked wip here as uncommitted changes")
     resume.add_argument("name")
     resume.add_argument("--from", dest="source", help="only wip parked on this host")
