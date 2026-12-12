@@ -413,7 +413,9 @@ class SystemdStackTest(unittest.TestCase):
     def test_ls_refreshes_the_heartbeat_of_a_lease_without_a_process(self):
         box = self.sandbox
         box.manifest("project", "app", free_port())
-        box.run("use", "app", "--holder", "agent", "--pid", "0")
+        used = box.run("use", "app", "--holder", "agent", "--pid", "0").stdout
+        self.assertIn("ai-setup stack done app --holder agent", used)
+        self.assertIn("no process to watch", used)
         state_file = box.root / "state" / "ai-setup" / "stacks" / "state.json"
         state = box.state()
         state["stacks"]["app"]["leases"]["agent"]["heartbeat"] = time.time() - 14 * 60

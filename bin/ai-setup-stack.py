@@ -505,7 +505,8 @@ def cmd_use(stacks, args):
             for name, reason in added:
                 drop_reason(state, name, holder, reason)
         raise
-    say(f"{args.name} leased to {holder}; release it with: ai-setup stack done {args.name}")
+    holder_flag = "" if any(os.environ.get(variable) == holder for variable in HOLDER_ENV_VARS) else f" --holder {holder}"
+    say(f"{args.name} leased to {holder}; release it with: ai-setup stack done {args.name}{holder_flag}")
     if not pid:
         say(f"the lease has no process to watch; it expires {HEARTBEAT_TTL_SECONDS // 60} minutes after your last use or ls")
 
