@@ -400,6 +400,29 @@ class SystemdStackTest(unittest.TestCase):
         self.assertEqual(box.state()["stacks"]["svc"]["leases"]["me"]["reasons"], ["via:app"])
         self.assertEqual(box.leases("late"), set())
 
+    def test_use_and_done_from_two_shells_of_one_agent_share_a_holder(self):
+        box = self.sandbox
+        box.manifest("project", "app", free_port())
+        fake_agent = box.root / "claude"
+        shutil.copy(shutil.which("bash"), fake_agent)
+        script = 'bash -c "$1 $2 use app; true"; cat "$3" > "$4"; bash -c "$1 $2 done app; true"; echo "$$"'
+        snapshot = box.root / "after-use.json"
+        state_file = box.root / "state" / "ai-setup" / "stacks" / "state.json"
+        result = subprocess.run(
+            [str(fake_agent), "-c", script, "agent", sys.executable, str(SCRIPT), str(state_file), str(snapshot)],
+            env=box.environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        agent_pid = int(result.stdout.strip().splitlines()[-1])
+        leases = json.loads(snapshot.read_text())["stacks"]["app"]["leases"]
+        self.assertEqual(set(leases), {f"pid-{agent_pid}"})
+        self.assertEqual(leases[f"pid-{agent_pid}"]["pid"], agent_pid)
+        self.assertIn(f"released app for pid-{agent_pid}", result.stdout)
+        self.assertEqual(box.leases("app"), set())
+
     def test_command_ready_and_down_command_run_in_the_stack_dir(self):
         box = self.sandbox
         port = free_port()
