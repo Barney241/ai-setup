@@ -1,0 +1,78 @@
+# Project manifests
+
+`ai-setup project` brings the same projects up on every host. ai-setup ships
+the tool and this schema; the real manifests live in a private repo cloned to
+`${AI_SETUP_PROJECTS_DIR:-~/.local/state/ai-setup/projects}`. Nothing here
+names a real host, repo or org; see [`examples/`](examples).
+
+```
+<private clone>/
+  fleet.toml               hosts and the orgs you own
+  projects/<name>.toml     one manifest per project
+  overlays/<name>/<path>   gitignored local files to carry, by relative path
+  services/<name>.toml     shared stacks (owned by `ai-setup stack`)
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AI_SETUP_PROJECTS_DIR` | `~/.local/state/ai-setup/projects` | the private clone |
+| `AI_SETUP_PROJECTS_ROOT` | `~/Projects` | where `path` resolves; point it at a scratch dir to rehearse |
+| `AI_SETUP_HOST` | short hostname | which fleet host this is |
+
+## `fleet.toml`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `owners` | list | git owners/orgs that are yours; any other origin drafts as `upstream` |
+| `[[hosts]] name` | string | host name, matched against a manifest's `hosts` |
+| `[[hosts]] os` | string | `linux` or `macos`; also matched against `hosts` |
+| `[[hosts]] ssh` | string | SSH target (defaults to `name`) |
+| `[[hosts]] projects` | string | projects root on that host, relative to its home (default `Projects`) |
+
+## `projects/<name>.toml`
+
+Unknown keys are an error, except inside `[stack]`, which is passed through.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `name` | string | must equal the file name |
+| `repo` | string | clone URL; `git@host:org/repo` is cloned over HTTPS. Empty only for `stranded` |
+| `path` | string | checkout path, relative to the projects root |
+| `branch` | string | branch to clone |
+| `tier` | `active` \| `on-demand` \| `archive` | `up --all` takes `active`; `on-demand` needs a name; `archive` is never brought up |
+| `hosts` | list | host names or OS tags it runs on; omit for every host |
+| `archetype` | string | see below; drives what `scan` drafts |
+| `submodules` | bool | `git submodule update --init --recursive` |
+| `lfs` | bool | `git lfs pull` (warns when git-lfs is missing) |
+| `overlay` | list | globs of gitignored local files to carry through `overlays/<name>/` |
+| `data` | list | data dirs pulled only with `up --data --from <host>`, never automatically |
+| `setup` | list | shell commands run in the checkout; skipped while setup and HEAD are unchanged |
+| `secrets` | list | env var **names** the project needs; values are never stored or copied |
+| `t3` | bool | print the T3 registration hint |
+| `[stack]` | table | shared stack settings, owned by `ai-setup stack` |
+
+## Archetypes
+
+| Archetype | Detected by |
+|---|---|
+| `nix-direnv` | `flake.nix`/`devenv.nix`/`shell.nix` and `.envrc` with `use flake` |
+| `node` | `package.json` without Nix (often a private `.npmrc`) |
+| `mobile` | Xcode project, `pubspec.yaml`, or Gradle without a web/Go side; Xcode ones get the macOS hosts |
+| `infra` | Terraform, Kustomize, Helm, or an infra/gitops name, with no app code |
+| `compose` | Compose, `composer.json`, or a `pb_data` dir |
+| `host-bound` | a path that names a fleet host; pinned to it |
+| `stranded` | no `origin` remote; push it before it can move |
+| `upstream` | origin owner not in `owners`; drafted as `archive` |
+| `plain` | anything else |
+
+## Safety
+
+- `scan` reads `.env*` files only to collect key names; values are discarded
+  as they are parsed and never printed.
+- `capture` refuses files named `.env*`, `*.pem`, `*.key`, `id_*`,
+  `*credentials*`, `*secret*`, `*.p12`, `*.pfx`, `*.keystore`, `.netrc`, binary
+  or over 1 MiB, and any file whose content holds a key-shaped string
+  (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `AKIA`, `xox?-`, `npm_`, `AIza`,
+  `-----BEGIN`) or a high-entropy token.
+- `up` never overwrites a local file that differs from the overlay; it reports
+  the drift instead.
