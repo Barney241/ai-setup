@@ -400,6 +400,20 @@ class SystemdStackTest(unittest.TestCase):
         self.assertEqual(box.state()["stacks"]["svc"]["leases"]["me"]["reasons"], ["via:app"])
         self.assertEqual(box.leases("late"), set())
 
+    def test_command_ready_and_down_command_run_in_the_stack_dir(self):
+        box = self.sandbox
+        port = free_port()
+        box.manifest("project", "app", port)
+        manifest = box.root / "projects" / "projects" / "app.toml"
+        probe = f"{sys.executable} -c 'import socket; socket.create_connection((\\\"127.0.0.1\\\", {port}), 1)' && touch probed"
+        body = manifest.read_text().replace(f'ready = "http://127.0.0.1:{port}/"', f'ready = "{probe}"')
+        manifest.write_text(body.replace("[stack]", '[stack]\ndown = "touch went-down"'))
+        box.run("up", "app")
+        self.assertTrue((box.root / "probed").exists())
+        box.run("down", "app", "--holder", "me")
+        self.assertTrue((box.root / "went-down").exists())
+        self.assertFalse(box.active("app"))
+
     def test_up_that_exits_without_ready_is_reported(self):
         box = self.sandbox
         box.manifest("project", "app", free_port())
