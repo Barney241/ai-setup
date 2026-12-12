@@ -23,6 +23,7 @@ REAPER_UNIT = "ai-setup-stack-reaper"
 HEARTBEAT_TTL_SECONDS = 15 * 60
 DEFAULT_IDLE_STOP = "2h"
 DEFAULT_READY_TIMEOUT = 180
+UP_SETTLE_SECONDS = 2
 AGENT_PROCESS_NAMES = {"claude", "codex", "agy", "antigravity", "gemini"}
 HOLDER_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "T3CODE_THREAD_ID")
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -154,10 +155,15 @@ def dependency_order(stacks, name, seen=None, trail=()):
 
 
 @contextlib.contextmanager
-def locked(name):
+def locked(name, waiting_message=None):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_DIR / f"{name}.lock", "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if waiting_message:
+                say(waiting_message)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
         finally:
@@ -241,10 +247,17 @@ def port_in_use(port):
     return False
 
 
+def up_still_running(unit):
+    properties = unit_properties(unit)
+    if properties.get("ActiveState") != "active" or properties.get("SubState") == "exited":
+        return False
+    return (unit_uptime(unit) or 0) >= UP_SETTLE_SECONDS
+
+
 def probe_ready(stack, timeout=3):
     ready = stack.ready
     if not ready:
-        return unit_active(stack.unit)
+        return up_still_running(stack.unit)
     if ready.startswith(("http://", "https://")):
         try:
             with urllib.request.urlopen(ready, timeout=timeout) as response:
@@ -319,9 +332,14 @@ def start_unit(stack):
 def wait_ready(stack):
     deadline = time.monotonic() + stack.ready_timeout
     while time.monotonic() < deadline:
-        state = unit_properties(stack.unit).get("ActiveState")
-        if state in ("failed", "inactive"):
+        properties = unit_properties(stack.unit)
+        if properties.get("ActiveState") in ("failed", "inactive"):
             raise StackError(f"{stack.name} exited while starting:\n{journal_tail(stack.unit)}")
+        if not stack.ready and properties.get("SubState") == "exited":
+            raise StackError(
+                f"{stack.name}'s up command exited, so there is nothing to watch; "
+                f"set ready in its manifest when up starts something in the background"
+            )
         if probe_ready(stack):
             return
         time.sleep(1)
@@ -334,7 +352,7 @@ def wait_ready(stack):
 def bring_up(stacks, name):
     for current in dependency_order(stacks, name):
         stack = stacks[current]
-        with locked(f"up-{current}"):
+        with locked(f"up-{current}", f"waiting for {current}: another session is starting or stopping it"):
             if unit_active(stack.unit):
                 if probe_ready(stack):
                     say(f"{current} already running")
@@ -396,7 +414,7 @@ def holder_pid():
         return int(claude_pid)
     if not in_host_pid_namespace():
         return None
-    return agent_ancestor() or os.getppid()
+    return agent_ancestor()
 
 
 def default_holder():
@@ -446,6 +464,20 @@ def drop_reason(state, name, holder, reason):
     return False
 
 
+def holds_reason(state, name, holder, reason):
+    lease = state["stacks"].get(name, {}).get("leases", {}).get(holder)
+    return bool(lease) and reason in lease["reasons"]
+
+
+def refresh_heartbeat(state, holder):
+    refreshed = False
+    for entry in state["stacks"].values():
+        if holder in entry["leases"]:
+            entry["leases"][holder]["heartbeat"] = time.time()
+            refreshed = True
+    return refreshed
+
+
 def lease_targets(stacks, name):
     order = dependency_order(stacks, name)
     return [(dependency, "direct" if dependency == name else f"via:{name}") for dependency in order]
@@ -462,19 +494,20 @@ def cmd_use(stacks, args):
     pid = args.pid if args.pid is not None else holder_pid()
     targets = lease_targets(stacks, args.name)
     with state_transaction() as state:
+        added = [(name, reason) for name, reason in targets if not holds_reason(state, name, holder, reason)]
         for name, reason in targets:
             add_lease(state, name, holder, reason, pid)
-        for entry in state["stacks"].values():
-            if holder in entry["leases"]:
-                entry["leases"][holder]["heartbeat"] = time.time()
+        refresh_heartbeat(state, holder)
     try:
         bring_up(stacks, args.name)
     except StackError:
         with state_transaction() as state:
-            for name, reason in targets:
+            for name, reason in added:
                 drop_reason(state, name, holder, reason)
         raise
     say(f"{args.name} leased to {holder}; release it with: ai-setup stack done {args.name}")
+    if not pid:
+        say(f"the lease has no process to watch; it expires {HEARTBEAT_TTL_SECONDS // 60} minutes after your last use or ls")
 
 
 def cmd_done(stacks, args):
@@ -517,21 +550,21 @@ def cmd_down(stacks, args):
     require_user_bus()
     stack = find_stack(stacks, args.name)
     holder = args.holder or default_holder()
-    with state_transaction() as state:
-        leases = stack_entry(state, stack.name)["leases"]
-        others = sorted(name for name in leases if name != holder)
-        dependents = running_dependents(stacks, stack.name)
-        if (others or dependents) and not args.force:
-            reasons = []
+    with locked(f"up-{stack.name}", f"waiting for {stack.name}: another session is starting or stopping it"):
+        with state_transaction() as state:
+            leases = stack_entry(state, stack.name)["leases"]
+            others = sorted(name for name in leases if name != holder)
+            dependents = running_dependents(stacks, stack.name)
+            if (others or dependents) and not args.force:
+                reasons = []
+                if others:
+                    reasons.append(f"held by {', '.join(others)}")
+                if dependents:
+                    reasons.append(f"used by running {', '.join(dependents)}")
+                raise StackError(f"not stopping {stack.name}: {'; '.join(reasons)} (use --force to stop anyway)")
             if others:
-                reasons.append(f"held by {', '.join(others)}")
-            if dependents:
-                reasons.append(f"used by running {', '.join(dependents)}")
-            raise StackError(f"not stopping {stack.name}: {'; '.join(reasons)} (use --force to stop anyway)")
-        if others:
-            warn(f"forcing {stack.name} down; dropping leases of {', '.join(others)}")
-        leases.clear()
-    with locked(f"up-{stack.name}"):
+                warn(f"forcing {stack.name} down; dropping leases of {', '.join(others)}")
+            leases.clear()
         stop_stack(stack)
     say(f"stopped {stack.name}")
 
@@ -540,12 +573,19 @@ def reap_leases(state):
     dropped = []
     for name, entry in state["stacks"].items():
         for holder, lease in list(entry["leases"].items()):
-            if not holder_alive(lease):
-                del entry["leases"][holder]
-                dropped.append(f"{name}:{holder}")
-                if not entry["leases"]:
-                    entry["idle_since"] = time.time()
+            if holder_alive(lease):
+                pin_process_start(lease)
+                continue
+            del entry["leases"][holder]
+            dropped.append(f"{name}:{holder}")
+            if not entry["leases"]:
+                entry["idle_since"] = time.time()
     return dropped
+
+
+def pin_process_start(lease):
+    if lease.get("pid") and lease.get("pid_start") is None and in_host_pid_namespace():
+        lease["pid_start"] = process_start_time(lease["pid"])
 
 
 def idle_candidates(stacks, state, now):
@@ -585,7 +625,8 @@ def cmd_reap(stacks, args):
 
 def cmd_ls(stacks, args):
     require_user_bus()
-    state = read_state()
+    with state_transaction() as state:
+        refresh_heartbeat(state, default_holder())
     rows = [("NAME", "KIND", "STATE", "HEALTH", "UPTIME", "PORTS", "HOLDERS")]
     for stack in sorted(stacks.values(), key=lambda item: (item.kind, item.name)):
         properties = unit_properties(stack.unit)

@@ -27,7 +27,10 @@ def main():
     cli = shutil.which("ai-setup")
     if not cli:
         return 0
-    subprocess.run([cli, "stack", "done", "--all", "--quiet", "--holder", session], timeout=20, check=False)
+    try:
+        subprocess.run([cli, "stack", "done", "--all", "--quiet", "--holder", session], timeout=20, check=False)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        print(f"ai-setup stack: could not release leases for {session}: {error}", file=sys.stderr)
     return 0
 
 

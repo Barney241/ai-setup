@@ -19,7 +19,10 @@ with the sandbox bypassed.
 1. `ai-setup stack ls` first: what exists, what runs, who holds it.
 2. `ai-setup stack use <name>` before you rely on it. It starts the stack and
    the services it `uses` if needed, waits until `ready`, and leases all of
-   them to your session. Calling it again refreshes your lease.
+   them to your session. Calling it again refreshes your lease. If `use`
+   says the lease has no process (no `CLAUDE_PID` and no agent process above
+   your shell), it expires 15 minutes after your last `use` or `ls`; re-run
+   `use` every ~10 minutes while you rely on the stack.
 3. `ai-setup stack done <name>` when you no longer need it. It only releases
    your lease. The reaper stops the stack later, once nobody holds it, no
    running stack uses it and its `idle_stop` has passed.
@@ -77,9 +80,9 @@ idle_stop = "never"
 
 | Key | Meaning |
 |---|---|
-| `up` | Command that runs the stack. Prefer one that stays in the foreground; one that detaches also works (the unit stays active). Runs in `path` through `direnv exec` when `path` has an `.envrc`. |
+| `up` | Command that runs the stack. Prefer one that stays in the foreground. One that detaches (`compose up -d`) needs `ready`, since nothing is left to watch once it exits. Runs in `path` through `direnv exec` when `path` has an `.envrc`. |
 | `down` | Optional. Runs before the unit is stopped, for what lives outside its processes (containers). Stopping the unit already kills every process `up` started. |
-| `ready` | `http(s)://…` (any status below 500), `host:port` or `tcp://host:port`, or a shell command that exits 0. Without it, an active unit counts as ready. |
+| `ready` | `http(s)://…` (any status below 500), `host:port` or `tcp://host:port`, or a shell command that exits 0. Without it, the stack is ready while `up` is still running. |
 | `ready_timeout` | Seconds `up`/`use` wait for `ready` (default 180). |
 | `uses` | Service names started first and leased with this stack. |
 | `ports` | Checked before start; a taken port aborts with who holds it. |
@@ -94,6 +97,6 @@ Leases and timestamps: `${XDG_STATE_HOME:-~/.local/state}/ai-setup/stacks/state.
 guarded by file locks. A lease belongs to a holder: `--holder`, else the
 Claude, Codex or T3 session id from the environment. It records the session's
 process id; the reaper drops it when that process is gone. A lease without a
-process id expires 15 minutes after its last `use`. The reaper
+process id expires 15 minutes after its holder's last `use` or `ls`. The reaper
 (`ai-setup-stack-reaper.timer`, every 5 minutes) comes from the Home Manager
 module or `ai-setup stack install-reaper`.

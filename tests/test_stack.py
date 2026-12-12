@@ -1,3 +1,4 @@
+import fcntl
 import importlib.util
 import json
 import os
@@ -198,6 +199,31 @@ class PureLogicTest(unittest.TestCase):
         self.assertTrue(alive({"pid": None, "heartbeat": time.time()}))
         self.assertFalse(alive({"pid": None, "heartbeat": time.time() - 16 * 60}))
 
+    def test_holder_without_agent_process_gets_a_heartbeat_lease(self):
+        module = self.module
+        module.AGENT_PROCESS_NAMES = set()
+        saved = os.environ.pop("CLAUDE_PID", None)
+        try:
+            self.assertIsNone(module.holder_pid())
+            os.environ["CLAUDE_PID"] = str(os.getpid())
+            self.assertEqual(module.holder_pid(), os.getpid())
+        finally:
+            os.environ.pop("CLAUDE_PID", None)
+            if saved is not None:
+                os.environ["CLAUDE_PID"] = saved
+
+    def test_reaper_pins_the_start_time_of_a_live_holder_recorded_without_it(self):
+        module = self.module
+        if not module.in_host_pid_namespace():
+            self.skipTest("needs the host pid namespace")
+        state = {"stacks": {}}
+        module.add_lease(state, "db", "s1", "direct", None)
+        lease = state["stacks"]["db"]["leases"]["s1"]
+        lease["pid"] = os.getpid()
+        lease["pid_start"] = None
+        self.assertEqual(module.reap_leases(state), [])
+        self.assertEqual(lease["pid_start"], module.process_start_time(os.getpid()))
+
     def test_concurrent_state_writes_lose_nothing(self):
         module = self.module
 
@@ -353,6 +379,83 @@ class SystemdStackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("exited while starting", result.stderr)
         self.assertEqual(box.leases("app"), set())
+
+    def test_failed_use_keeps_the_lease_the_holder_already_had(self):
+        box = self.sandbox
+        box.manifest("service", "svc", free_port())
+        box.manifest("project", "app", free_port(), uses=["svc"])
+        pid = str(box.live_holder().pid)
+        box.run("use", "app", "--holder", "me", "--pid", pid)
+        subprocess.run(["systemctl", "--user", "stop", f"{box.prefix}app.service"], check=True)
+        manifest = box.root / "projects" / "projects" / "app.toml"
+        manifest.write_text(manifest.read_text().replace(f"{sys.executable} -m http.server", "exit 3 #"))
+        result = box.run("use", "app", "--holder", "me", "--pid", pid, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(box.leases("app"), {"me"})
+        self.assertEqual(box.state()["stacks"]["svc"]["leases"]["me"]["reasons"], ["via:app"])
+        box.manifest("project", "late", free_port(), uses=["svc"])
+        manifest = box.root / "projects" / "projects" / "late.toml"
+        manifest.write_text(manifest.read_text().replace(f"{sys.executable} -m http.server", "exit 3 #"))
+        box.run("use", "late", "--holder", "me", "--pid", pid, check=False)
+        self.assertEqual(box.state()["stacks"]["svc"]["leases"]["me"]["reasons"], ["via:app"])
+        self.assertEqual(box.leases("late"), set())
+
+    def test_up_that_exits_without_ready_is_reported(self):
+        box = self.sandbox
+        box.manifest("project", "app", free_port())
+        manifest = box.root / "projects" / "projects" / "app.toml"
+        body = "\n".join(line for line in manifest.read_text().splitlines() if not line.startswith(("ready =", "up =")))
+        manifest.write_text(body.replace("[stack]", '[stack]\nup = "true"'))
+        result = box.run("up", "app", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("set ready", result.stderr)
+
+    def test_ls_refreshes_the_heartbeat_of_a_lease_without_a_process(self):
+        box = self.sandbox
+        box.manifest("project", "app", free_port())
+        box.run("use", "app", "--holder", "agent", "--pid", "0")
+        state_file = box.root / "state" / "ai-setup" / "stacks" / "state.json"
+        state = box.state()
+        state["stacks"]["app"]["leases"]["agent"]["heartbeat"] = time.time() - 14 * 60
+        state_file.write_text(json.dumps(state))
+        box.environment["CLAUDE_CODE_SESSION_ID"] = "agent"
+        box.run("ls")
+        self.assertGreater(box.state()["stacks"]["app"]["leases"]["agent"]["heartbeat"], time.time() - 60)
+        box.run("reap")
+        self.assertEqual(box.leases("app"), {"agent"})
+
+    def test_down_waiting_on_a_start_rechecks_holders(self):
+        box = self.sandbox
+        box.manifest("project", "app", free_port())
+        box.run("up", "app")
+        lock_path = box.root / "state" / "ai-setup" / "stacks" / "up-app.lock"
+        with open(lock_path, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            down = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "down", "app", "--holder", "me"],
+                env=box.environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            time.sleep(1.5)
+            late = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "use", "app", "--holder", "late", "--pid", str(box.live_holder().pid)],
+                env=box.environment,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + 20
+            while "late" not in box.leases("app") and time.monotonic() < deadline:
+                time.sleep(0.1)
+            time.sleep(1)
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        stdout, stderr = down.communicate(timeout=60)
+        late.wait(timeout=60)
+        self.assertIn("waiting for app", stdout)
+        self.assertEqual(down.returncode, 1, stdout + stderr)
+        self.assertIn("held by late", stderr)
+        self.assertTrue(box.active("app"))
 
 
 if __name__ == "__main__":
