@@ -37,6 +37,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `fleet-analytics` | "fleet analytics", "how much did I use" | Answers usage questions from the fleet telemetry store. |
 | `harness-audit` | "harness audit", "audit my ai usage" | Deep audit of token/context bloat, gate timelines, local transcripts, and global/repo AI setups. |
 | `proxy-hub` | "proxy hub", "cliproxy" | Answers quota, usage and failure questions from CLIProxy Hub, my LLM proxy. |
+| `projects` | "set up <project> on this host", "capture my local files" | Drafts project manifests, brings a project up on any host, carries gitignored local files, reports dirty and unpushed repos. |
 | `harness-guards` | (automatic) | What to do when the sandbox, a worktree guard or dcg rejects a command. |
 | `agent-report` | (automatic) | Coverage block for investigation subagents. |
 | `leaving-pr-comments` | (automatic) | Format for comments an agent posts on my behalf. |
@@ -205,6 +206,23 @@ it typed columns and one shape across agents, and because they are views a
 schema change applies to history too. See
 [`telemetry/schema.sql`](telemetry/schema.sql) and
 [`telemetry/reports`](telemetry/reports).
+
+## Projects
+
+`ai-setup project` brings the same projects up on every host from manifests
+in a private repo cloned to `~/.local/state/ai-setup/projects`. This repo
+ships only the tool, the [schema](docs/projects/README.md) and
+[generic examples](docs/projects/examples).
+
+```bash
+ai-setup project scan [--write]       # draft manifests from ~/Projects (dry run by default)
+ai-setup project up <name>|--all      # clone, submodules, LFS, overlay, setup; safe to re-run
+ai-setup project status               # dirty, unpushed, stale worktrees, missing, overlay drift
+ai-setup project capture <name> --yes # copy local overlay files into the private repo; refuses secrets
+```
+
+Secret values never leave the host: manifests list env var names, and
+`capture` refuses secret-shaped files and content.
 
 ## Proxy hub
 

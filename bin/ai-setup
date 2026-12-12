@@ -63,6 +63,8 @@ usage: ai-setup <command>
                   list the extra Claude accounts and who each is signed in as
   prune-worktrees [--dry-run] [--repo <path>] [--include-merged-dirty] [-v]
                   safely remove merged/closed worktrees under ~/.t3/worktrees
+  project [scan|up|status|capture] ...
+                  bring the same projects up on every host from the private projects repo
   status          checkout state, last sync, linked skills
   doctor          check tools, auth and links on this host
   path            print the checkout path
@@ -482,6 +484,12 @@ cmd_prune_worktrees() {
   python3 "$script" "$@"
 }
 
+cmd_project() {
+  local script="$AI_SETUP_DIR/bin/ai-setup-project.py"
+  [ -f "$script" ] || die "missing $script"
+  python3 "$script" "$@"
+}
+
 auto_prune_worktrees() {
   local script="$AI_SETUP_DIR/bin/prune-worktrees.py"
   [ -f "$script" ] || return 0
@@ -885,6 +893,7 @@ main() {
     hub-mcp) cmd_hub_mcp ;;
     claude-account) cmd_claude_account "$@" ;;
     prune-worktrees) cmd_prune_worktrees "$@" ;;
+    project) cmd_project "$@" ;;
     status) cmd_status ;;
     doctor) cmd_doctor ;;
     path) printf '%s\n' "$AI_SETUP_DIR" ;;

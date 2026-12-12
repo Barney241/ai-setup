@@ -1,0 +1,11 @@
+name = "host-a-containers"
+repo = "https://github.com/acme/host-a-containers.git"
+path = "host-a-containers"
+branch = "main"
+tier = "on-demand"
+hosts = ["host-a"]
+archetype = "host-bound"
+overlay = ["home-assistant/config/*.yaml"]
+data = ["nextcloud/data"]
+secrets = ["NEXTCLOUD_ADMIN_PASSWORD"]
+t3 = false

@@ -1,0 +1,17 @@
+owners = ["acme", "acme-labs"]
+
+[[hosts]]
+name = "host-a"
+os = "linux"
+ssh = "host-a"
+
+[[hosts]]
+name = "host-b"
+os = "linux"
+ssh = "me@host-b.example-tailnet.ts.net"
+
+[[hosts]]
+name = "laptop"
+os = "macos"
+ssh = "laptop"
+projects = "Projects"

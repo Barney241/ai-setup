@@ -19,5 +19,7 @@ jobs:
             grep -qx "name: $dir" "$file" || { echo "$file: name must be $dir"; exit 1; }
             grep -q '^description: ' "$file" || { echo "$file: missing description"; exit 1; }
           done
+      - name: Project tool tests
+        run: python3 -m unittest discover -s tests -v
       - name: Plugin manifests are valid JSON
         run: jq empty .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json plugin/.mcp.json

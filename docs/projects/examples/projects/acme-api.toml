@@ -1,0 +1,16 @@
+name = "acme-api"
+repo = "https://github.com/acme/acme-api.git"
+path = "acme/acme-api"
+branch = "main"
+tier = "active"
+archetype = "nix-direnv"
+submodules = true
+lfs = false
+overlay = [".claude/settings.local.json", "ci/tilt/*.local.yaml"]
+data = ["api/pb_data"]
+setup = ["direnv allow", "direnv exec . true"]
+secrets = ["DATABASE_URL", "OPENAI_API_KEY"]
+t3 = true
+
+[stack]
+up = "tilt up --stream"
