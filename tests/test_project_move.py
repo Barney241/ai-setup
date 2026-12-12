@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import shlex
 import stat
 import subprocess
@@ -242,6 +243,154 @@ class ParkResumeTest(MoveFixture):
         self.git(self.src, "remote", "set-url", "origin", "https://github.com/someone-else/app.git")
         self.assertIn("not owned by acme", self.cli("park", "app", check=2).stderr)
 
+    def test_every_push_url_must_be_owned_and_credentials_never_print(self):
+        (self.src / "a.txt").write_text("work\n")
+        self.git(self.src, "remote", "set-url", "--push", "origin", "https://github.com/someone-else/app.git")
+        self.assertIn("github.com/someone-else/app.git is not owned by acme", self.cli("park", "app", check=2).stderr)
+        self.git(self.src, "remote", "set-url", "--push", "origin", str(self.bare))
+        self.git(self.src, "remote", "set-url", "origin", "https://me:FAKETOKENVALUE@github.com/someone-else/app.git")
+        result = self.cli("park", "app", check=2)
+        self.assertIn("https://github.com/someone-else/app.git is not owned", result.stderr)
+        self.assertNotIn("FAKETOKENVALUE", result.stdout + result.stderr)
+        self.git(self.src, "remote", "set-url", "origin", str(self.bare))
+        (self.data / "fleet.toml").write_text(FLEET.replace('owners = ["acme"]', ""))
+        self.git(self.src, "remote", "set-url", "--push", "origin", "https://github.com/acme/app.git")
+        self.assertIn("lists no owners", self.cli("park", "app", check=2).stderr)
+        self.assertEqual(self.remote_refs(), "")
+
+    def test_unpushed_commits_are_scanned_before_they_are_pushed(self):
+        token = fake_tokens()["ghp"]
+        (self.src / "k.txt").write_text(f"token {token}\n")
+        self.git(self.src, "add", "k.txt")
+        self.git(self.src, "commit", "-qm", "add token")
+        (self.src / ".env").write_text("A=b\n")
+        self.git(self.src, "add", ".env")
+        self.git(self.src, "commit", "-qm", "add env")
+        self.git(self.src, "rm", "-q", "k.txt", ".env")
+        self.git(self.src, "commit", "-qm", "remove both")
+        (self.src / "a.txt").write_text("work\n")
+        result = self.cli("park", "app", check=2)
+        self.assertRegex(result.stdout, r"REFUSED k\.txt: adds a github token \(commit [0-9a-f]{12}\)")
+        self.assertRegex(result.stdout, r"REFUSED \.env: name matches \.env \(commit [0-9a-f]{12}\)")
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(self.remote_refs(), "")
+
+    def test_secrets_in_any_encoding_or_attribute_are_found(self):
+        token = fake_tokens()["ghp"]
+        shapes = {
+            "utf16.txt": token.encode("utf-16"),
+            "nul.bin": b"\0" + token.encode(),
+            "cr.txt": b"x\r" + token.encode() + b"\n",
+            "z.gen": token.encode(),
+            "prod.env": b"DB_PASSWORD=hunter2hunter2\n",
+            ".envrc": b"export DB_PASSWORD=hunter2hunter2\n",
+        }
+        for name, data in shapes.items():
+            (self.src / name).write_bytes(data)
+        (self.src / ".gitattributes").write_text("*.gen -diff\n")
+        (self.src / "latin1.txt").write_bytes(b"caf\xe9\n")
+        result = self.cli("park", "app", check=2)
+        for name in shapes:
+            self.assertIn(f"REFUSED {name}:", result.stdout)
+        self.assertNotIn("latin1.txt", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.remote_refs(), "")
+        for name in shapes:
+            (self.src / name).unlink()
+        parked = self.cli("park", "app", check=0)
+        self.assertIn("parked main", parked.stdout)
+        self.assertEqual(self.git(self.bare, "cat-file", "-s", "wip/host-a/main:latin1.txt").strip(), "5")
+
+    def test_dirty_or_unpushed_submodule_is_refused(self):
+        sub, _ = self.make_remote("sub", {"s.txt": "s\n"})
+        self.git(self.src, "submodule", "add", "-q", str(sub), "sub")
+        self.git(self.src, "commit", "-qm", "sub")
+        self.git(self.src, "push", "-q", "origin", "main")
+        (self.src / "sub/s.txt").write_text("edited in submodule\n")
+        result = self.cli("park", "app", check=2)
+        self.assertIn("REFUSED sub: submodule has uncommitted changes", result.stdout)
+        self.git(self.src / "sub", "commit", "-qam", "local only")
+        self.assertIn("REFUSED sub: submodule commit is not pushed", self.cli("park", "app", check=2).stdout)
+        self.assertEqual(self.remote_refs(), "")
+
+    def test_repark_keeps_the_earlier_park_as_a_parent(self):
+        (self.src / "a.txt").write_text("big work\n")
+        first = self.cli("park", "app", check=0)
+        self.git(self.src, "checkout", "--", "a.txt")
+        (self.src / "run.sh").write_text("small\n")
+        second = self.cli("park", "app", check=0)
+        self.assertIn("is kept as its second parent", second.stdout)
+        self.assertEqual(self.git(self.bare, "show", "wip/host-a/main^2:a.txt"), "big work\n")
+        self.assertEqual(self.git(self.bare, "show", "wip/host-a/main:run.sh"), "small\n")
+        self.assertIn("nothing new", self.cli("park", "app", check=0).stdout)
+        self.assertIn("parked main", first.stdout)
+        self.cli("up", "app", check=0, env=self.env_b)
+        self.cli("resume", "app", "--drop", check=0, env=self.env_b)
+        self.assertEqual((self.dest / "run.sh").read_text(), "small\n")
+        self.assertEqual((self.dest / "a.txt").read_text(), "a\n")
+        self.assertEqual(self.remote_refs(), "")
+
+    def test_resume_never_deletes_through_a_symlink(self):
+        (self.src / "dir").rename(self.src / "moved")
+        os.symlink("moved", self.src / "dir")
+        self.cli("park", "app", check=0)
+        self.cli("up", "app", check=0, env=self.env_b)
+        self.cli("resume", "app", check=0, env=self.env_b)
+        self.assertEqual(sorted(os.listdir(self.dest / "moved")), ["b.txt", "c.txt"])
+        self.assertEqual(os.readlink(self.dest / "dir"), "moved")
+        self.assertEqual(snapshot(self.dest), snapshot(self.src))
+
+    def test_forced_resume_never_deletes_through_a_local_symlink(self):
+        (self.src / "dir/c.txt").unlink()
+        self.cli("park", "app", check=0)
+        self.cli("up", "app", check=0, env=self.env_b)
+        outside = self.tmp / "outside"
+        shutil.move(self.dest / "dir", outside)
+        os.symlink(outside, self.dest / "dir")
+        result = self.cli("resume", "app", "--force", check=0, env=self.env_b)
+        self.assertEqual(sorted(os.listdir(outside)), ["b.txt", "c.txt"])
+        self.assertIn("dir/c.txt", result.stdout)
+
+    def test_resume_refuses_to_overwrite_differing_ignored_files(self):
+        self.cli("up", "app", check=0, env=self.env_b)
+        (self.dest / "notes.md").write_text("precious\n")
+        (self.src / ".gitignore").write_text("conf/\n")
+        (self.src / "notes.md").write_text("from a\n")
+        (self.src / "same.md").write_text("same\n")
+        (self.dest / "same.md").write_text("same\n")
+        self.git(self.dest, "config", "core.excludesFile", str(self.tmp / "ignore-b"))
+        (self.tmp / "ignore-b").write_text("notes.md\nsame.md\n")
+        self.cli("park", "app", check=0)
+        refused = self.cli("resume", "app", check=2, env=self.env_b)
+        self.assertIn("would overwrite 1 untracked or ignored path(s) that differ here: notes.md", refused.stderr)
+        self.assertEqual((self.dest / "notes.md").read_text(), "precious\n")
+        self.assertEqual(self.git(self.dest, "rev-parse", "HEAD"), self.git(self.bare, "rev-parse", "main"))
+        self.cli("resume", "app", "--force", check=0, env=self.env_b)
+        self.assertEqual((self.dest / "notes.md").read_text(), "from a\n")
+
+    def test_branches_not_made_by_park_are_ignored_and_never_dropped(self):
+        self.git(self.src, "checkout", "-q", "-b", "wip/auth/login")
+        (self.src / "a.txt").write_text("one\n")
+        self.git(self.src, "commit", "-qam", "one")
+        self.git(self.src, "push", "-q", "origin", "HEAD")
+        self.cli("up", "app", check=0, env=self.env_b)
+        result = self.cli("resume", "app", "--drop", check=2, env=self.env_b)
+        self.assertIn("ignored origin/wip/auth/login: not a commit made by", result.stdout)
+        self.assertIn("no wip ref on origin", result.stderr)
+        self.assertEqual(self.remote_refs().split(), ["refs/heads/wip/auth/login"])
+
+    def test_overlay_parks_from_two_hosts_in_turn_stay_in_sync(self):
+        (self.src / "local.conf").write_text("A1\n")
+        self.cli("park", "app", check=0)
+        self.cli("up", "app", check=0, env=self.env_b)
+        (self.dest / "local.conf").write_text("B2\n")
+        self.cli("park", "app", check=0, env=self.env_b)
+        self.assertEqual(self.git(self.private_bare, "show", "main:overlays/app/local.conf"), "B2\n")
+        (self.src / "local.conf").write_text("A3\n")
+        self.cli("park", "app", check=0)
+        self.assertEqual(self.git(self.private_bare, "show", "main:overlays/app/local.conf"), "A3\n")
+        self.assertEqual(self.git(self.data, "rev-parse", "HEAD"), self.git(self.private_bare, "rev-parse", "main"))
+
 
 class RemoteTest(MoveFixture):
     def test_host_runs_the_same_command_over_ssh(self):
@@ -254,6 +403,10 @@ class RemoteTest(MoveFixture):
         )
         self.cli("park", "app", "--host=host-b", "-m", "it's mine", check=0)
         self.assertEqual(shlex.split(self.calls("ssh")[-1]["argv"][5])[4:], ["park", "app", "-m", "it's mine"])
+
+    def test_abbreviated_host_flag_is_rejected(self):
+        self.assertIn("unrecognized arguments", self.cli("park", "app", "--hos", "host-b", check=2).stderr)
+        self.assertEqual(self.calls("ssh"), [])
 
     def test_remote_failures_are_clear(self):
         unreachable = self.cli("status", "--host", "laptop", check=2)
@@ -330,7 +483,7 @@ class AdoptTest(MoveFixture):
         self.assertEqual(manifest["repo"], "https://github.com/me/thing.git")
         self.assertEqual(manifest["path"], "loose/thing")
         self.assertNotEqual(manifest["archetype"], "stranded")
-        self.assertIn("(private)", result.stdout)
+        self.assertIn("thing.git is private", result.stdout)
 
     def test_existing_stranded_manifest_keeps_its_curated_fields(self):
         self.write_manifest(name="thing", repo="", path="loose/thing", archetype="stranded", tier="on-demand", overlay=["notes.md"],
@@ -369,6 +522,30 @@ class AdoptTest(MoveFixture):
         outside.mkdir()
         self.git(outside, "init", "-q")
         self.assertIn("not under the projects root", self.cli("adopt", str(outside), check=2).stderr)
+
+    def test_history_is_scanned_not_just_the_worktree(self):
+        token = fake_tokens()["ghp"]
+        (self.repo / "k.txt").write_text(token)
+        self.git(self.repo, "add", "k.txt")
+        self.git(self.repo, "commit", "-qm", "k")
+        self.git(self.repo, "rm", "-q", "--cached", "k.txt")
+        result = self.cli("adopt", str(self.repo), "--yes", check=2)
+        self.assertRegex(result.stdout, r"REFUSED k\.txt: adds a github token \(commit [0-9a-f]{12}\)")
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(self.calls("gh"), [])
+
+    def test_a_failed_adopt_can_be_finished_and_nested_stack_tables_survive(self):
+        self.write_manifest(name="thing", repo="", path="loose/thing", archetype="stranded",
+                            stack={"compose": "compose.yaml", "ports": {"web": 8080}})
+        self.cli("adopt", str(self.repo), "--yes", check=2, env={**self.env, "FAKE_VISIBILITY": "PUBLIC"})
+        self.assertNotIn("github.com", self.target.read_text())
+        finished = self.cli("adopt", str(self.repo), "--yes", check=0)
+        self.assertIn("already exists; check it is PRIVATE", finished.stdout)
+        self.assertEqual([call["argv"][1] for call in self.calls("gh")], ["create", "view", "view"])
+        manifest = tomllib.loads(self.target.read_text())
+        self.assertEqual(manifest["stack"], {"compose": "compose.yaml", "ports": {"web": 8080}})
+        self.assertEqual(manifest["repo"], "https://github.com/me/thing.git")
+        self.assertIn("already has origin", self.cli("adopt", str(self.repo), check=2).stderr)
 
     def test_non_private_visibility_is_an_error(self):
         result = self.cli("adopt", str(self.repo), "--yes", check=2, env={**self.env, "FAKE_VISIBILITY": "PUBLIC"})

@@ -45,10 +45,12 @@ are reported, not fatal.
 2. `ai-setup project park <name> -m "<why>"` pushes all uncommitted work,
    untracked files included, to `origin wip/<host>/<branch>`. The checkout,
    index and branch are not touched. A `REFUSED` line stops the park: secret
-   files and key-shaped additions never reach origin.
+   files and key-shaped strings, in the worktree or in unpushed commits,
+   never reach origin. Fix the file or rewrite those commits; never bypass.
 3. On the other host: `ai-setup project up <name> --resume [--from <host>]`.
    It applies the newest wip as uncommitted changes on the same branch, then
-   the overlay. It refuses a dirty tree; `--force` only when the user says so.
+   the overlay. It refuses a dirty tree or overwriting differing ignored
+   files; `--force` only when the user says so.
    Add `--drop` to delete the wip ref once resumed.
 
 `--host <h>` runs `up`, `resume`, `status` or `park` on that host over SSH; ask
