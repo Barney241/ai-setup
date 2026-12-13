@@ -63,20 +63,17 @@ restart, read it first. It is the truth, not your memory.
 
 ## 2. Dispatch
 
-Call `orchestrator_capabilities` once, then one `delegate_task` per task:
-`isolation: "worktree"`, `mode: "async"`, a short `title`, and an explicit
-`target` with the smallest model that fits, its id and options taken from
-`orchestrator_capabilities`. A check a command settles needs no child. Haiku
-takes scouts, probes and simple scoped tasks, Sonnet typical builds, Opus only
-work that has shown it needs it, at the lowest effort that works. The user's
-model choice, required review seats, fixed-model comparisons and provider
-limits win. An unavailable or out-of-quota model is reported, never swapped or
-retried. At most three children build at once, two if their gates are heavy. A
-scout uses the shared checkout.
+Use a command when it suffices. Otherwise call `orchestrator_capabilities` once.
+Use `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"` (shared for scouts)
+and explicit target ID/options. Limit builds to three, two with heavy gates.
 
-The worktree starts at your HEAD, which is rarely the right base, and leaves
-uncommitted edits out. So the brief names the base. Children get no history.
-Keep the brief's first line exactly as written: it turns on the child hooks.
+Pick the smallest capable model. Use Haiku for scouts and simple tasks, Sonnet
+for builds, Opus only for demonstrated need at minimum sufficient effort.
+Honor user choices, required seats, fixed comparisons and provider limits.
+Report unavailable models or quota failures without retries or substitutions.
+
+Children inherit committed HEAD only, without chat history. Name the base
+and keep the exact first line below to activate child hooks.
 
 ```
 [ai-setup:orch-child v1]
@@ -92,11 +89,9 @@ verification and pre-PR review. You may start the subagents that review needs.
 Stay on this task. Found something else? One line in your report, no edit.
 Unclear, or the plan turns out wrong? AskUserQuestion, with your recommendation
 first. It reaches your lead. Never guess a product decision.
-Blocked by something outside your code (access, auth, quota, a missing tool or
-service), or the same failure twice? AskUserQuestion at once, not at the end:
-BLOCKED <task>; last good step; blocker; attempts; impact; next step you
-recommend. After the answer, keep working on what it does not block. A red test
-you are fixing is not a blocker.
+On external blockers or two identical failures, immediately use AskUserQuestion:
+BLOCKED <task>; last good step; blocker; attempts; impact; recommended next step.
+Continue unaffected work after the reply. Exclude red tests you are fixing.
 Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
 GATE 1: read the code, then end your turn with PLAN and a plan of 15 lines or
@@ -123,10 +118,10 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | Plan from gate 1 | Check it against the goal, the criteria and the other tasks. Reply "approved", or say what to change. |
 | Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Otherwise ask the user first. Record the decision and send it to every child it affects. |
 | Child reports DONE | Verify, below. |
-| Child asks BLOCKED | It waits for you: answer with `t3_pending_request` now. Give the fix, a re-scope, or "noted, carry on with the rest" while you ask the user. Then Blockers, below. |
-| Child reports BLOCKED | Clarify, re-scope or replace it. The same failure twice means the task is wrong: send a scout or ask the user. Then Blockers. |
-| Child ends with no PLAN, DONE or BLOCKED, or ends `interrupted` or `failed` | Read its recent messages once, then resend once or replace it. Then Blockers. |
-| Provider fails: quota, auth, outage, `model_unavailable` at dispatch | A missing seat: report it, never retry or substitute a model. Then Blockers. |
+| BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
+| BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
+| Missing status, interrupted or failed | Read recent messages once. Resend once or replace. |
+| Quota, auth, outage or unavailable model | Report the missing seat. Never retry or substitute. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -144,20 +139,14 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
 
 ### Blockers
 
-Every blocked wake above takes the same key, `<task> · <blocker>`. Add a
-`Blockers:` line unless the key is there. Tell the user once per key when the
-blocker delays "Done when", drops planned coverage, or needs their decision. A
-key already in the ledger is not news: update its line, and tell the user
-again only if the impact grew. The rest stays in the ledger. Delete the line when the child reports progress past
-it or DONE.
+Keep one `Blockers:` entry per task and blocker. Notify the user once for
+delays, lost coverage or decisions, then only if impact grows. Clear on
+recovery or DONE.
 
-What reaches you while a child runs is its AskUserQuestion. Anything else
-arrives only when its turn ends. In a Claude child the ai-setup plugin backs
-the brief: a second access, auth, quota, network or missing-tool failure from
-the same command prompts it to ask you, and a turn that ends without a status is
-sent back once. A permission prompt denied before a tool runs, and Codex,
-Antigravity and other children, have only the brief, so the heartbeat is what
-catches them.
+Only AskUserQuestion reaches the lead mid-turn. Claude hooks prompt on
+repeated access, auth, quota, network or missing-tool failures for the same
+command and nudge once on missing status. Other providers and pre-tool
+denials rely on the brief and heartbeat.
 
 ### Verify
 
