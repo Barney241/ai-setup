@@ -9,7 +9,8 @@ description: Use when asked to monitor, watch, or babysit a PR through review an
 
 If the repo ships its own PR-watch skill (such as `watch-pr`) or documents its
 flow in `.agents/ai-setup.md`, follow that instead of this skill: it knows the
-repo's gating bots, draft policy and gate commands. When handing off from a heavy implementation session
+repo's gating bots, draft policy and gate commands. Where it is silent, keep
+the review and merge checks below. When handing off from a heavy implementation session
 (>120k context) in T3, launch a fresh lightweight thread on the same worktree
 to own watching and fixes, and settle the implementation thread.
 
@@ -67,7 +68,8 @@ lost. If it says another pid already watches the PR, do not start a second one.
 Kill the old one only if its events do not reach you.
 
 With either watcher: when an event needs no action, end your turn without a
-message. Never post or say "still waiting".
+message. Never post or say "still waiting". When nothing changed, say nothing
+and post no filler comments.
 
 If check reads come back FORBIDDEN, the token cannot read Checks. Run
 `pr-wait` and `gh pr checks` the way the machine quirks in the global rules

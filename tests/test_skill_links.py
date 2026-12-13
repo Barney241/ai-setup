@@ -5,16 +5,19 @@ import unittest
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
-LINK = re.compile(r"\]\(([^)\s]+)\)")
+FENCE = re.compile(r"^```.*?^```", re.S | re.M)
+LINK = re.compile(r"\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+[\"'(][^)]*)?\)")
 BUNDLED_DIRS = ("references", "scripts", "lang", "agents")
-BUNDLED = re.compile(r"`((?:%s)/[\w./-]+)`" % "|".join(BUNDLED_DIRS))
+BUNDLED = re.compile(r"`(?:\./)?((?:%s)/[\w./-]+)(?:`|\s[^`]*`)" %"|".join(BUNDLED_DIRS))
 
 
 def local_targets(text):
-    for target in LINK.findall(text):
+    prose = FENCE.sub("", text)
+    for target in LINK.findall(prose):
+        target = target.strip("<>")
         if not re.match(r"[a-z]+:|#", target):
             yield target.split("#")[0]
-    yield from BUNDLED.findall(text)
+    yield from BUNDLED.findall(prose)
 
 
 class SkillLinksTest(unittest.TestCase):
@@ -25,7 +28,10 @@ class SkillLinksTest(unittest.TestCase):
             if not doc.is_file():
                 continue
             for target in local_targets(doc.read_text()):
-                if not (skill / target).exists():
+                path = skill / target
+                needs_file = path.suffix in (".md", ".py", ".sh")
+                inside = path.resolve().is_relative_to(skill.resolve())
+                if not (inside and (path.is_file() if needs_file else path.exists())):
                     broken.append(f"{skill.name}: {target}")
         self.assertEqual(broken, [])
 

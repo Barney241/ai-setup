@@ -34,8 +34,9 @@ separately.
 
 ## Check what changed around it
 
-Inspect base-branch commits since the PR diverged, and search merged and open
-PRs for a replacement or competing implementation. Look beyond overlapping
+Inspect base-branch commits since the PR diverged. Search merged and open PRs
+when titles, code paths or behavior suggest a replacement or competing
+implementation. Look beyond overlapping
 lines:
 
 - Is the same user-facing problem already solved?

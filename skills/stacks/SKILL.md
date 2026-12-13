@@ -49,7 +49,7 @@ Manifests live in the private projects repo,
 `${AI_SETUP_PROJECTS_DIR:-~/.local/state/ai-setup/projects}`:
 `projects/<name>.toml` for a project, `services/<name>.toml` for a service
 several projects share. A name is either a project or a service, never both.
-To draft or edit one, load [references/manifest.md](references/manifest.md)
+To draft, edit or troubleshoot one (readiness probes, timeouts), load [references/manifest.md](references/manifest.md)
 (examples and every key). Only that file documents the keys.
 
 ## State

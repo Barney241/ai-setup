@@ -23,9 +23,9 @@ Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill
 
 ## What to read
 
-`ai-setup report` lists the canned reports (overview, daily, hosts, tools, skills, sessions, failures, kpis, trend, projects, tasks, blockers, timings, initial-context, phases, pr-activity, slow-commands); the names say what each answers. `ai-setup schema` lists every `ai.*` view with columns and types. `report --help` is not supported: use the bare listing.
+`ai-setup report` lists the canned reports (overview, daily, hosts, tools, skills, sessions, failures, kpis, trend, projects, tasks, blockers, timings, initial-context, phases, pr-activity, slow-commands); pick by what you need: `overview` tokens, cost and cache by model; `daily` per-agent days, `trend` fleet daily tokens and cost; `kpis` this period against the last; `hosts` by host or account; `projects` spend by project, `tasks` biggest tasks; `sessions` most expensive sessions; `failures` what went wrong, `tools` and `slow-commands` slow or failing tools, tests and builds; `blockers` biggest blockers, `timings` where time goes; `skills` skill use and outcomes; `initial-context` Turn-1 context by project; `phases` spend by workflow phase; `pr-activity` spend by PR, revision and activity. `ai-setup schema` lists every `ai.*` view with columns and types. `report --help` is not supported: use the bare listing.
 
-Custom SQL goes against the `ai.*` views. All carry `ts`, `host`, `agent`, `session_id` and `account`, except `sessions`, which has one row per session. Row grain, where the name does not say it:
+Custom SQL goes against the `ai.*` views. Most carry `ts`, `host`, `agent`, `session_id` and `account`; `sessions`, `session_context` and `tasks` have one row per session, and `soft_failures` lacks `agent` and `account`. Confirm the columns of the view you use with `ai-setup schema`. Row grain, where the name does not say it:
 
 - `ai.requests`: one model request (tokens, `cost_usd`, `ttft_ms`). `ai.tools`: one tool result. `ai.skills`: one Claude skill activation.
 - `ai.soft_failures`: a Claude HTTP-client command that exited 0 but got a 4xx/5xx, GraphQL `errors` or a refused connection (`command` has credentials redacted; `error` is the signal, such as `http_status 500`).

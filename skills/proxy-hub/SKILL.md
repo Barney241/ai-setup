@@ -17,7 +17,7 @@ in.
 
 ## How to ask it
 
-Use the `cliproxy-hub` MCP tools. In a shell, or if they are missing:
+Use the `ai-setup hub` CLI on demand:
 
 ```bash
 ai-setup hub                                  # lists the tools
@@ -29,7 +29,7 @@ ai-setup hub request request_id=<id>
 ```
 
 Every tool is read-only and runs with the observer key. If the sandbox blocks
-the connection, use the MCP tools or the sandbox bypass.
+the connection, use the sandbox bypass.
 
 | Question | Use |
 |---|---|

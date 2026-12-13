@@ -25,4 +25,4 @@ Workspace: `stellerstoriesapp.slack.com`. Links look like
 
 ## Channels and people
 
-Ids for known channels and people: [references/directory.md](references/directory.md); load it when you need one. Look up a new channel id with `slack_read_channel` (limit 1 shows the name) and `slack_search_channels` (purpose), add it to that file, then `ai-setup push`. User ids also live in `~/.config/ai-setup/slack-users.json` (`{"<github login or name>": "<slack id>"}`); add new ones there.
+Ids for known channels and people (and the note that Grafana alert contact points post through webhooks, so their channels are not visible from Grafana): [references/directory.md](references/directory.md); load it when you need one. Look up a new channel id with `slack_read_channel` (limit 1 shows the name) and `slack_search_channels` (purpose), add it to that file, then `ai-setup push`. User ids also live in `~/.config/ai-setup/slack-users.json` (`{"<github login or name>": "<slack id>"}`); add new ones there.

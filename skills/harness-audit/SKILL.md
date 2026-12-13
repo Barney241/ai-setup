@@ -11,7 +11,7 @@ Telemetry: `fleet-analytics` (`ai-setup report`, `schema`, `query`). Read local 
 
 ## 1. Fleet telemetry sweep
 
-Window: 7d weekly runs, 30d full audits.
+Default window: 7d weekly runs, 30d full audits; use the window the caller gives.
 
 1. **Totals, trend, quota walls:** `ai.requests` by week, day, `agent`, `model` (note `$0` Claude days where limits hit) and session-cost Pareto buckets (`>=100`, `50-100`, `10-50`, `2-10`, `<2`).
 2. **Attribution:** top projects by `sum(cost_usd)`. Flag worktree-basename misattribution (`t3-*`, branch names) where `session_context.project` missed the repo.
@@ -36,7 +36,7 @@ Take 2–3 highest-cost and 2–3 low/median-cost sessions per target project an
 
 - **Context curve:** Turn-1, max, end, compactions (`subtype == 'compact_boundary'`), `>5m` and `>1h` idle gaps, subagent file count.
 - **Largest injections:** `tool_result` bytes by tool and top outputs (>12KB): full-res PNG reads, giant Bash dumps, files read `>=3x`, repeated `Skill` loads.
-- **`advisor_message`:** `caller_model -> advisor_model` pairs in `message.usage.iterations` (flag Opus-calling-Opus and `cache_read_input_tokens == 0`); did the advisor change the outcome or only tick a box?
+- **`advisor_message`:** `caller_model -> advisor_model` pairs in `message.usage.iterations` (flag Opus-calling-Opus and `cache_read_input_tokens == 0`); inspect the thinking and text before and after each call to verify the advisor changed the outcome rather than ticking a box.
 - **High vs low:** the traits that made the cheap sessions cheap.
 
 ## 4. Setup and papercuts
@@ -53,7 +53,7 @@ Inspect global (`ai-setup/global/*`, `skills/*/SKILL.md`, `plugin/hooks/*`, `~/.
 - **Audit-only:** (1) fleet KPIs, PR lifecycle and gate breakdown, (2) high vs low session table, (3) itemized source changes per repo with file:line and estimated monthly/weekly savings, grouped P0/P1/P2. When asked to store it: `ai-setup/docs/audits/YYYY-MM-DD-<slug>.md`.
 - **Auto-fix (e.g. weekly run):**
   1. Fix at the source: remove the cause → fix tool/script/CI → config/dev-shell/hook → mechanical check. Prose in `AGENTS.md` or a skill is the last resort.
-  2. When a source fix lands, delete the obsolete workarounds, skill lines and papercuts in the same change. End with fewer instruction lines.
+  2. When a source fix lands, delete the obsolete workarounds, skill lines and papercuts in the same change. Aim for fewer instruction lines than before.
   3. Run the failing case before and after; list anything unverified.
   4. Prune resolved/one-off papercuts to `<repo>.archive.md` after backing up to `/tmp/claude/` and verifying zero lost lines.
   5. `AskUserQuestion` before deleting a safety guard, loosening sandbox/permissions, or changing host Nix config. Never merge.

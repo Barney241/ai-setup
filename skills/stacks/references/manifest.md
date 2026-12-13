@@ -46,4 +46,3 @@ idle_stop = "never"
 | `env` | Non-secret environment for the unit. Secrets belong in the repo's `.envrc`. |
 
 A service file may put these keys at the top level instead of under `[stack]`.
-
