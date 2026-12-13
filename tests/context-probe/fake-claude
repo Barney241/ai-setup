@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+TOOLS = ["Bash", "Edit", "Read", "Skill", "Task", "Write"]
+BUILT_IN_SKILLS = ["simplify"]
+
+
+def option(name):
+    if name in sys.argv:
+        return sys.argv[sys.argv.index(name) + 1]
+    return None
+
+
+config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+plugin = Path(option("--plugin-dir")).resolve()
+imported = [line[1:].strip() for line in (config / "CLAUDE.md").read_text().splitlines() if line.startswith("@")]
+memory = [str(config / "CLAUDE.md")] + [path for path in imported if Path(path).is_file()]
+memory += [str(Path.cwd() / name) for name in ("AGENTS.md", "CLAUDE.md") if (Path.cwd() / name).is_file()]
+skills = sorted(entry.name for entry in (config / "skills").iterdir() if (entry / "SKILL.md").is_file())
+agents = sorted(entry.stem for entry in (config / "agents").glob("*.md"))
+tools = [tool for tool in TOOLS if tool != option("--disallowedTools")]
+hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"].get("SessionStart", [])
+settings = json.loads((config / "settings.json").read_text())
+settings_ok = "rejectedByFakeClaude" not in settings and settings.get("advisorModel", "") is not None
+skill_tokens = 40 * len(skills)
+memory_tokens = sum(len(Path(path).read_text()) // 4 for path in memory)
+
+if "/context" in sys.argv:
+    if not settings_ok:
+        print("These settings did not load, so nothing in them is in effect", file=sys.stderr)
+    rows = "\n".join(f"| User | {path} | 10 |" for path in memory)
+    skill_rows = "\n".join(f"| {name} | User | ~40 |" for name in skills)
+    skill_rows += "".join(f"\n| {name} | Built-in | ~60 |" for name in BUILT_IN_SKILLS)
+    agent_rows = "\n".join(f"| {name} | User | 36 |" for name in agents)
+    print(f"""## Context Usage
+
+**Model:** claude-test-1
+
+### Estimated usage by category
+
+| Category | Tokens | Percentage |
+|----------|--------|------------|
+| System prompt | 1.5k | 0.8% |
+| System tools | 16k | 8% |
+| System tools (deferred) | 13k | 6% |
+| Memory files | {memory_tokens} | 1% |
+| Skills | {skill_tokens} | 1% |
+| Free space | 150k | 75% |
+
+### Memory Files
+
+| Type | Path | Tokens |
+|------|------|--------|
+{rows}
+
+### Skills
+
+| Skill | Source | Tokens |
+|-------|--------|--------|
+{skill_rows}
+
+### Custom Agents
+
+| Agent Type | Source | Tokens |
+|------------|--------|--------|
+{agent_rows}
+""")
+    sys.exit(0)
+
+total = 20000 + memory_tokens + skill_tokens
+events = [
+    {"type": "system", "subtype": "init", "model": "claude-test-1", "claude_code_version": "9.9.9", "tools": tools,
+     "plugins": [{"name": "ai-setup", "path": str(plugin), "source": "ai-setup@inline"}]},
+]
+events += [{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "outcome": "success"}
+           for entry in hooks for _ in entry.get("hooks", [])]
+events += [
+    {"type": "assistant", "message": {"usage": {"input_tokens": 2, "cache_creation_input_tokens": total - 2,
+                                                  "cache_read_input_tokens": 0}}},
+    {"type": "result", "subtype": "success", "is_error": False, "result": "OK",
+     "usage": {"input_tokens": 2, "cache_creation_input_tokens": total - 2, "cache_read_input_tokens": 0}},
+]
+print("\n".join(json.dumps(event) for event in events))
