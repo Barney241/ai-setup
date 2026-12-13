@@ -34,7 +34,7 @@ let
     '';
   };
 
-  toolchain = with pkgs; [ gh git jq python3 ripgrep ];
+  toolchain = with pkgs; [ gh git jq python3 ripgrep (pkgs.callPackage ./shots.nix { }).shots ];
 
   playwrightTools = with pkgs; [ playwright-test playwright-mcp ];
 

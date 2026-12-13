@@ -1,0 +1,315 @@
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+from PIL import Image, PngImagePlugin
+
+SCRIPT = Path(__file__).resolve().parent.parent.parent / "bin" / "ai-setup-shots.py"
+PAGE = (1440, 900)
+
+
+def page(size=PAGE, color=(240, 240, 245)):
+    image = Image.new("RGB", size, color)
+    for x in range(0, size[0], 40):
+        for y in range(0, size[1], 40):
+            if (x // 40 + y // 40) % 2:
+                image.paste((220, 225, 235), (x, y, x + 40, y + 40))
+    return image
+
+
+class ShotsTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.out = self.root / "proof"
+
+    def save(self, name, image, **options):
+        path = self.root / name
+        image.save(path, **options)
+        return path
+
+    def shots(self, *arguments):
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, arguments)], capture_output=True, text=True)
+
+    def manifest(self):
+        return json.loads((self.out / "manifest.json").read_text())
+
+    def sha(self, path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class PreviewTest(ShotsTest):
+    def test_preview_is_capped_jpeg_and_original_is_untouched(self):
+        shot = self.save("home.png", page())
+        before = self.sha(shot)
+        result = self.shots("add", self.out, shot)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry = self.manifest()["images"][0]
+        with Image.open(self.out / entry["preview"]) as preview:
+            self.assertEqual(preview.format, "JPEG")
+            self.assertLessEqual(max(preview.size), 1024)
+        self.assertEqual(self.sha(self.out / entry["orig"]), before)
+        self.assertEqual(self.sha(shot), before)
+        self.assertEqual(entry["width"], 1440)
+        self.assertEqual(entry["preview_bytes"], (self.out / entry["preview"]).stat().st_size)
+
+    def test_small_images_are_never_upscaled(self):
+        shot = self.save("tiny.png", page((300, 200)))
+        self.shots("add", self.out, shot)
+        with Image.open(self.out / self.manifest()["images"][0]["preview"]) as preview:
+            self.assertEqual(preview.size, (300, 200))
+
+    def test_tall_page_warns_that_the_preview_lost_detail(self):
+        shot = self.save("tall.png", page((1280, 6000)))
+        self.shots("add", self.out, shot)
+        entry = self.manifest()["images"][0]
+        self.assertLess(entry["scale"], 0.5)
+        self.assertIn("use diff crops", entry["warning"])
+
+    def test_transparent_screenshot_is_flattened_over_white(self):
+        shot = self.save("alpha.png", Image.new("RGBA", (50, 50), (255, 0, 0, 0)))
+        self.shots("add", self.out, shot)
+        with Image.open(self.out / self.manifest()["images"][0]["preview"]) as preview:
+            self.assertGreater(min(preview.getpixel((25, 25))), 240)
+
+    def test_animated_input_keeps_going_with_a_warning(self):
+        frames = [Image.new("RGB", (20, 20), color) for color in ((255, 0, 0), (0, 255, 0))]
+        shot = self.root / "anim.gif"
+        frames[0].save(shot, save_all=True, append_images=frames[1:])
+        result = self.shots("add", self.out, shot)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("2 frames", self.manifest()["images"][0]["warning"])
+
+
+class DedupeTest(ShotsTest):
+    def test_identical_pixels_with_different_metadata_dedupe_but_keep_both_originals(self):
+        image = page()
+        first = self.save("a.png", image)
+        info = PngImagePlugin.PngInfo()
+        info.add_text("note", "different bytes")
+        second = self.save("b.png", image, pnginfo=info)
+        self.assertNotEqual(self.sha(first), self.sha(second))
+        result = self.shots("add", self.out, first, second)
+        self.assertEqual(result.returncode, 0)
+        images = self.manifest()["images"]
+        self.assertEqual([entry["status"] for entry in images], ["ok", "duplicate"])
+        self.assertEqual(images[1]["duplicate_of"], 1)
+        self.assertEqual(len(list((self.out / "preview").iterdir())), 1)
+        self.assertEqual(len(list((self.out / "orig").iterdir())), 2)
+
+    def test_one_pixel_difference_is_not_a_duplicate(self):
+        first = page()
+        second = first.copy()
+        second.putpixel((700, 400), (0, 0, 0))
+        self.shots("add", self.out, self.save("a.png", first), self.save("b.png", second))
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "ok"])
+
+    def test_opaque_rgb_difference_is_not_hidden_by_equal_alpha(self):
+        first = Image.new("RGBA", (64, 64), (10, 20, 30, 255))
+        second = first.copy()
+        second.putpixel((5, 5), (200, 20, 30, 255))
+        self.shots("add", self.out, self.save("a.png", first), self.save("b.png", second))
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "ok"])
+
+    def test_rgb_and_fully_opaque_rgba_of_the_same_pixels_dedupe(self):
+        rgb = page((120, 80))
+        self.shots("add", self.out, self.save("a.png", rgb), self.save("b.png", rgb.convert("RGBA")))
+        self.assertEqual(self.manifest()["images"][1]["status"], "duplicate")
+
+    def test_dedupe_works_across_invocations(self):
+        shot = self.save("a.png", page())
+        self.shots("add", self.out, shot)
+        self.shots("add", self.out, shot)
+        manifest = self.manifest()
+        self.assertEqual([e["status"] for e in manifest["images"]], ["ok", "duplicate"])
+        self.assertEqual(len(list((self.out / "orig").iterdir())), 1)
+
+
+class SheetTest(ShotsTest):
+    def test_labeled_sheet_is_capped_and_lists_its_images(self):
+        shots = [self.save(f"s{i}.png", page((800, 600), (i * 20, 100, 200))) for i in range(3)]
+        result = self.shots("add", self.out, *[f"{name}={shot}" for name, shot in zip(("home", "cart", "pay"), shots)])
+        self.assertEqual(result.returncode, 0)
+        sheet = self.manifest()["sheets"][0]
+        self.assertEqual(sheet["images"], [1, 2, 3])
+        with Image.open(self.out / sheet["path"]) as image:
+            self.assertLessEqual(max(image.size), 1024)
+            label_band = image.crop((0, 0, 256, 18))
+            self.assertGreater(max(label_band.getextrema()[0]), 200)
+
+    def test_more_than_sixteen_images_spill_to_a_second_sheet(self):
+        shots = [self.save(f"s{i}.png", Image.new("RGB", (64, 64), (i * 10, 0, 0))) for i in range(17)]
+        self.shots("add", self.out, *shots)
+        self.assertEqual([len(s["images"]) for s in self.manifest()["sheets"]], [16, 1])
+
+    def test_single_image_and_no_sheet_flag_make_no_sheet(self):
+        self.shots("add", self.out, self.save("a.png", page()))
+        self.assertEqual(self.manifest()["sheets"], [])
+        self.shots("add", self.out, "--no-sheet", self.save("b.png", page((100, 100))), self.save("c.png", page((101, 100))))
+        self.assertEqual(self.manifest()["sheets"], [])
+
+
+class DiffTest(ShotsTest):
+    def pair(self, mutate):
+        before = page()
+        after = before.copy()
+        mutate(after)
+        return self.save("before.png", before), self.save("after.png", after), before, after
+
+    def diff(self, before, after, *extra):
+        return self.shots("diff", self.out, before, after, "--name", "case", *extra)
+
+    def record(self):
+        return self.manifest()["diffs"][-1]
+
+    def test_no_change_reports_no_change_and_writes_no_crops(self):
+        before, after, *_ = self.pair(lambda image: None)
+        result = self.diff(before, after)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.record()["status"], "no-change")
+        self.assertEqual(list((self.out / "diff").iterdir()), [])
+
+    def test_small_regression_is_cropped_at_native_detail(self):
+        before, after, before_image, after_image = self.pair(lambda image: image.paste((200, 30, 30), (1000, 500, 1012, 512)))
+        result = self.diff(before, after)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = self.record()
+        self.assertEqual(record["status"], "changed")
+        self.assertEqual(len(record["regions"]), 1)
+        region = record["regions"][0]
+        left, top, right, bottom = region["box"]
+        self.assertTrue(left <= 1000 and top <= 500 and right >= 1012 and bottom >= 512)
+        self.assertLess(right - left, 120)
+        with Image.open(self.out / region["after"]["path"]) as crop:
+            self.assertEqual(crop.size, (right - left, bottom - top))
+            self.assertEqual(crop.convert("RGB").tobytes(), after_image.crop(region["box"]).tobytes())
+        with Image.open(self.out / region["before"]["path"]) as crop:
+            self.assertEqual(crop.convert("RGB").tobytes(), before_image.crop(region["box"]).tobytes())
+        self.assertLess(region["after"]["bytes"], 4000)
+        with Image.open(self.out / record["overview"]["path"]) as overview:
+            self.assertLessEqual(max(overview.size), 1024)
+
+    def test_single_pixel_change_is_found(self):
+        before, after, *_ = self.pair(lambda image: image.putpixel((3, 897), (0, 0, 0)))
+        self.diff(before, after)
+        record = self.record()
+        self.assertEqual(record["status"], "changed")
+        self.assertEqual(record["regions"][0]["box"][2], 28)
+
+    def test_rgb_only_difference_under_opaque_alpha_is_found(self):
+        first = Image.new("RGBA", (300, 300), (10, 20, 30, 255))
+        second = first.copy()
+        second.paste((250, 20, 30, 255), (100, 100, 110, 110))
+        self.diff(self.save("a.png", first), self.save("b.png", second))
+        self.assertEqual(self.record()["status"], "changed")
+
+    def test_two_distant_changes_make_two_regions(self):
+        def mutate(image):
+            image.paste((255, 0, 0), (50, 50, 60, 60))
+            image.paste((0, 0, 255), (1300, 800, 1310, 810))
+
+        before, after, *_ = self.pair(mutate)
+        self.diff(before, after)
+        self.assertEqual(len(self.record()["regions"]), 2)
+
+    def test_size_mismatch_falls_back_to_full_previews(self):
+        first = self.save("a.png", page())
+        second = self.save("b.png", page((1440, 901)))
+        result = self.diff(first, second)
+        self.assertEqual(result.returncode, 0)
+        record = self.record()
+        self.assertEqual((record["status"], record["reason"]), ("fallback", "size-mismatch"))
+        for preview in record["full_previews"]:
+            self.assertTrue((self.out / preview).is_file())
+
+    def test_large_change_falls_back_to_full_previews(self):
+        before, after, *_ = self.pair(lambda image: image.paste((0, 0, 0), (0, 0, 1440, 700)))
+        result = self.diff(before, after)
+        self.assertEqual(result.returncode, 0)
+        record = self.record()
+        self.assertEqual((record["status"], record["reason"]), ("fallback", "large-change"))
+        self.assertEqual(len(record["full_previews"]), 2)
+
+    def test_tolerance_ignores_faint_noise_but_not_real_changes(self):
+        def mutate(image):
+            image.putpixel((10, 10), (241, 240, 245))
+            image.paste((255, 0, 0), (700, 400, 720, 420))
+
+        before, after, *_ = self.pair(mutate)
+        self.diff(before, after, "--tolerance", "3")
+        record = self.record()
+        self.assertEqual(len(record["regions"]), 1)
+        self.assertGreater(record["regions"][0]["box"][0], 600)
+
+    def test_noise_below_tolerance_only_is_no_change(self):
+        before, after, *_ = self.pair(lambda image: image.putpixel((10, 10), (241, 240, 245)))
+        self.diff(before, after, "--tolerance", "3")
+        self.assertEqual(self.record()["status"], "no-change")
+
+
+class FailurePathTest(ShotsTest):
+    def bomb(self):
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+        path = self.root / "bomb.png"
+        path.write_bytes(
+            b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 20000, 20000, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"")) + chunk(b"IEND", b"")
+        )
+        return path
+
+    def test_bad_inputs_exit_3_keep_originals_and_keep_the_valid_evidence(self):
+        good = self.save("good.png", page())
+        garbage = self.root / "garbage.png"
+        garbage.write_bytes(b"this is not a png at all")
+        empty = self.root / "empty.png"
+        empty.write_bytes(b"")
+        truncated = self.root / "truncated.png"
+        truncated.write_bytes(good.read_bytes()[:300])
+        result = self.shots("add", self.out, good, garbage, empty, truncated, self.bomb())
+        self.assertEqual(result.returncode, 3, result.stderr)
+        images = self.manifest()["images"]
+        self.assertEqual([e["status"] for e in images], ["ok", "unreadable", "unreadable", "unreadable", "unreadable"])
+        self.assertTrue((self.out / images[0]["preview"]).is_file())
+        for entry, source in zip(images[1:4], (garbage, empty, truncated)):
+            self.assertEqual((self.out / entry["orig"]).read_bytes(), source.read_bytes())
+        self.assertIn("DecompressionBombError", images[4]["reason"])
+        self.assertEqual(self.manifest()["status"], "insufficient")
+        self.assertEqual(result.stdout.count("INSUFFICIENT"), 4)
+
+    def test_unwritable_preview_is_output_failed_with_original_kept(self):
+        (self.out / "preview" / "001-a.jpg").mkdir(parents=True)
+        shot = self.save("a.png", page())
+        result = self.shots("add", self.out, shot)
+        self.assertEqual(result.returncode, 3)
+        entry = self.manifest()["images"][0]
+        self.assertEqual(entry["status"], "output-failed")
+        self.assertEqual(self.sha(self.out / entry["orig"]), self.sha(shot))
+
+    def test_diff_with_an_unreadable_side_is_insufficient_and_never_compares(self):
+        good = self.save("good.png", page())
+        garbage = self.root / "garbage.png"
+        garbage.write_bytes(b"nope")
+        result = self.shots("diff", self.out, good, garbage)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.manifest()["diffs"], [])
+        self.assertTrue((self.out / self.manifest()["images"][0]["preview"]).is_file())
+
+    def test_nothing_in_the_output_is_larger_than_the_cap(self):
+        shot = self.save("huge.png", page((4000, 3000)))
+        self.shots("add", self.out, shot)
+        for path in (self.out / "preview").iterdir():
+            with Image.open(path) as image:
+                self.assertLessEqual(max(image.size), 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

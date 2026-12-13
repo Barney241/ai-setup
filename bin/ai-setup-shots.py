@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    import PIL
+    from PIL import Image, ImageChops, ImageDraw, ImageOps
+except ImportError:
+    PIL = None
+
+EXIT_OK = 0
+EXIT_INSUFFICIENT = 3
+SCHEMA = 1
+PREVIEW_EDGE = 1024
+JPEG_QUALITY = 80
+MAX_PIXELS = 80_000_000
+SHEET_CELLS = 16
+SHEET_COLUMNS = 4
+LABEL_BAND = 18
+TILE = 16
+MERGE_GAP_TILES = 2
+MAX_REGIONS = 4
+CROP_PAD = 24
+LARGE_CHANGE_RATIO = 0.6
+LABEL_LIMIT = 40
+PRIVATE_FILE = 0o600
+PRIVATE_DIR = 0o700
+
+
+class Layout:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.originals = self.root / "orig"
+        self.previews = self.root / "preview"
+        self.sheets = self.root / "sheets"
+        self.diffs = self.root / "diff"
+        self.manifest = self.root / "manifest.json"
+
+    def make(self):
+        for directory in (self.root, self.originals, self.previews, self.sheets, self.diffs):
+            directory.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+
+    def relative(self, path):
+        return str(Path(path).relative_to(self.root))
+
+
+def sanitize(text):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip(".-")
+    return cleaned[:LABEL_LIMIT] or "shot"
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_atomic(path, writer):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            writer(handle)
+        os.chmod(temporary, PRIVATE_FILE)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def load_manifest(layout):
+    fresh = {"schema": SCHEMA, "tool": "ai-setup-shots", "images": [], "sheets": [], "diffs": []}
+    if not layout.manifest.exists():
+        return fresh
+    try:
+        loaded = json.loads(layout.manifest.read_text())
+        if loaded.get("schema") == SCHEMA and isinstance(loaded.get("images"), list):
+            loaded.setdefault("sheets", [])
+            loaded.setdefault("diffs", [])
+            return loaded
+    except (OSError, ValueError, AttributeError):
+        pass
+    layout.manifest.rename(layout.root / f"manifest.corrupt-{os.getpid()}.json")
+    return fresh
+
+
+def save_manifest(layout, manifest):
+    manifest["backend"] = {"name": "pillow", "version": PIL.__version__} if PIL else None
+    text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    write_atomic(layout.manifest, lambda handle: handle.write(text.encode()))
+
+
+def copy_original(layout, source):
+    digest = file_sha256(source)
+    suffix = sanitize(Path(source).suffix.lstrip(".")).lower()
+    stem = f"{sanitize(Path(source).stem)}-{digest[:16]}"
+    counter = 0
+    while True:
+        name = f"{stem}{'' if counter == 0 else f'-{counter}'}.{suffix}"
+        destination = layout.originals / name
+        try:
+            descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
+        except FileExistsError:
+            if file_sha256(destination) == digest:
+                return destination, digest
+            counter += 1
+            continue
+        with os.fdopen(descriptor, "wb") as target, open(source, "rb") as origin:
+            for block in iter(lambda: origin.read(1 << 20), b""):
+                target.write(block)
+        return destination, digest
+
+
+def flatten(image):
+    rgba = image.convert("RGBA")
+    if rgba.getextrema()[3][0] == 255:
+        return rgba.convert("RGB")
+    background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    return Image.alpha_composite(background, rgba).convert("RGB")
+
+
+def decode(path):
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    with Image.open(path) as opened:
+        frames = getattr(opened, "n_frames", 1)
+        opened.load()
+        image = ImageOps.exif_transpose(opened)
+    return image, frames
+
+
+def pixel_digest(image):
+    digest = hashlib.sha256()
+    if image.mode in ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "CMYK", "YCbCr", "LAB", "HSV"):
+        normalized = image.convert("RGBA")
+        digest.update(f"rgba:{normalized.width}x{normalized.height}:".encode())
+        digest.update(normalized.tobytes())
+    else:
+        digest.update(f"{image.mode}:{image.width}x{image.height}:".encode())
+        digest.update(image.tobytes())
+    return digest.hexdigest()
+
+
+def write_preview(layout, image, entry_id, label):
+    preview = flatten(image)
+    scale = min(1.0, PREVIEW_EDGE / max(preview.size))
+    if scale < 1.0:
+        preview.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
+    destination = layout.previews / f"{entry_id:03d}-{sanitize(label)}.jpg"
+    write_atomic(destination, lambda handle: preview.save(handle, "JPEG", quality=JPEG_QUALITY, optimize=True))
+    return destination, scale, preview
+
+
+def ingest(layout, manifest, source, label):
+    entry = {"id": len(manifest["images"]) + 1, "label": sanitize(label), "source_name": Path(source).name}
+    manifest["images"].append(entry)
+    if not Path(source).is_file():
+        entry.update(status="missing", reason="not a readable file")
+        return entry
+    try:
+        original, digest = copy_original(layout, source)
+    except OSError as error:
+        entry.update(status="copy-failed", reason=error.strerror or "copy failed")
+        return entry
+    entry.update(orig=layout.relative(original), bytes=original.stat().st_size, sha256=digest)
+    if PIL is None:
+        entry.update(status="unprocessed", reason="backend-unavailable")
+        return entry
+    try:
+        image, frames = decode(original)
+        digest_of_pixels = pixel_digest(image)
+    except Exception as error:
+        entry.update(status="unreadable", reason=type(error).__name__)
+        return entry
+    entry.update(width=image.width, height=image.height, mode=image.mode, pixel_sha256=digest_of_pixels)
+    if frames > 1:
+        entry["warning"] = f"{frames} frames; only the first is used"
+    twin = next((other for other in manifest["images"][:-1] if other.get("pixel_sha256") == entry["pixel_sha256"] and other.get("preview")), None)
+    if twin:
+        entry.update(status="duplicate", duplicate_of=twin["id"], preview=twin["preview"], preview_bytes=twin["preview_bytes"], scale=twin["scale"])
+        return entry
+    try:
+        preview, scale, preview_image = write_preview(layout, image, entry["id"], entry["label"])
+    except Exception as error:
+        entry.update(status="output-failed", reason=getattr(error, "strerror", None) or type(error).__name__)
+        return entry
+    entry.update(status="ok", preview=layout.relative(preview), preview_bytes=preview.stat().st_size, scale=round(scale, 4))
+    if scale < 0.5:
+        entry["warning"] = f"downscaled to {scale:.2f}; use diff crops for detail"
+    entry["_preview_image"] = preview_image
+    return entry
+
+
+def make_sheets(layout, manifest, entries):
+    fresh = [entry for entry in entries if entry["status"] == "ok"]
+    if len(fresh) < 2:
+        return []
+    cell = PREVIEW_EDGE // SHEET_COLUMNS
+    written = []
+    first_sheet = len(manifest["sheets"]) + 1
+    for start in range(0, len(fresh), SHEET_CELLS):
+        group = fresh[start:start + SHEET_CELLS]
+        rows = -(-len(group) // SHEET_COLUMNS)
+        sheet = Image.new("RGB", (cell * SHEET_COLUMNS, cell * rows), (32, 32, 32))
+        draw = ImageDraw.Draw(sheet)
+        for position, entry in enumerate(group):
+            left, top = (position % SHEET_COLUMNS) * cell, (position // SHEET_COLUMNS) * cell
+            thumb = entry["_preview_image"].copy()
+            thumb.thumbnail((cell - 4, cell - LABEL_BAND - 4))
+            sheet.paste(thumb, (left + (cell - thumb.width) // 2, top + LABEL_BAND + 2))
+            draw.text((left + 4, top + 3), f"{entry['id']}: {entry['label']}"[:34], fill=(255, 255, 255))
+        destination = layout.sheets / f"sheet-{first_sheet + len(written):02d}.jpg"
+        write_atomic(destination, lambda handle: sheet.save(handle, "JPEG", quality=JPEG_QUALITY))
+        written.append({"path": layout.relative(destination), "bytes": destination.stat().st_size, "images": [entry["id"] for entry in group]})
+    manifest["sheets"].extend(written)
+    return written
+
+
+def changed_mask(before, after, tolerance):
+    difference = ImageChops.difference(before.convert("RGBA"), after.convert("RGBA"))
+    red, green, blue, alpha = difference.split()
+    strongest = ImageChops.lighter(ImageChops.lighter(red, green), ImageChops.lighter(blue, alpha))
+    return strongest.point(lambda value: 255 if value > tolerance else 0)
+
+
+def changed_regions(mask):
+    width, height = mask.size
+    columns, rows = -(-width // TILE), -(-height // TILE)
+    reduced = mask.reduce(TILE)
+    cells = reduced.load()
+    if reduced.point(lambda value: 255 if value else 0).histogram()[255] > LARGE_CHANGE_RATIO * columns * rows:
+        return [(0, 0, width, height)]
+    seen = set()
+    regions = []
+    for row in range(rows):
+        for column in range(columns):
+            if not cells[column, row] or (column, row) in seen:
+                continue
+            stack, members = [(column, row)], []
+            seen.add((column, row))
+            while stack:
+                x, y = stack.pop()
+                members.append((x, y))
+                for dx in range(-MERGE_GAP_TILES - 1, MERGE_GAP_TILES + 2):
+                    for dy in range(-MERGE_GAP_TILES - 1, MERGE_GAP_TILES + 2):
+                        nx, ny = x + dx, y + dy
+                        if 0 <= nx < columns and 0 <= ny < rows and cells[nx, ny] and (nx, ny) not in seen:
+                            seen.add((nx, ny))
+                            stack.append((nx, ny))
+            regions.append(members)
+    boxes = []
+    for members in regions:
+        xs, ys = [m[0] for m in members], [m[1] for m in members]
+        box = (min(xs) * TILE, min(ys) * TILE, min(width, (max(xs) + 1) * TILE), min(height, (max(ys) + 1) * TILE))
+        tight = mask.crop(box).getbbox()
+        if tight:
+            boxes.append((box[0] + tight[0], box[1] + tight[1], box[0] + tight[2], box[1] + tight[3]))
+    return boxes
+
+
+def union(boxes):
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def pad(box, size):
+    return (max(0, box[0] - CROP_PAD), max(0, box[1] - CROP_PAD), min(size[0], box[2] + CROP_PAD), min(size[1], box[3] + CROP_PAD))
+
+
+def area(box):
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def save_crop(layout, image, box, name):
+    crop = image.crop(box).convert("RGBA")
+    if crop.getextrema()[3][0] == 255:
+        crop = crop.convert("RGB")
+    scale = min(1.0, PREVIEW_EDGE / max(crop.size))
+    if scale < 1.0:
+        crop.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
+    destination = layout.diffs / name
+    write_atomic(destination, lambda handle: crop.save(handle, "PNG"))
+    return {"path": layout.relative(destination), "bytes": destination.stat().st_size, "scale": round(scale, 4)}
+
+
+def marked_overview(layout, after, boxes, name):
+    overview = flatten(after)
+    draw = ImageDraw.Draw(overview)
+    for box in boxes:
+        draw.rectangle(box, outline=(255, 0, 0), width=max(2, max(overview.size) // 400))
+    scale = min(1.0, PREVIEW_EDGE / max(overview.size))
+    if scale < 1.0:
+        overview.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
+    destination = layout.diffs / name
+    write_atomic(destination, lambda handle: overview.save(handle, "JPEG", quality=JPEG_QUALITY))
+    return {"path": layout.relative(destination), "bytes": destination.stat().st_size}
+
+
+def compare(layout, before_entry, after_entry, name, tolerance):
+    record = {"name": sanitize(name), "before": before_entry["id"], "after": after_entry["id"], "tolerance": tolerance}
+    if before_entry.get("pixel_sha256") == after_entry.get("pixel_sha256"):
+        record["status"] = "no-change"
+        return record
+    before, _ = decode(layout.root / before_entry["orig"])
+    after, _ = decode(layout.root / after_entry["orig"])
+    if before.size != after.size:
+        record.update(status="fallback", reason="size-mismatch", sizes=[list(before.size), list(after.size)], full_previews=[before_entry["preview"], after_entry["preview"]])
+        return record
+    boxes = changed_regions(changed_mask(before, after, tolerance))
+    if not boxes:
+        record["status"] = "no-change"
+        record["note"] = "pixels differ only within tolerance"
+        return record
+    if len(boxes) > MAX_REGIONS:
+        boxes = [union(boxes)]
+    padded = [pad(box, after.size) for box in boxes]
+    changed_area = sum(area(box) for box in boxes)
+    if sum(area(box) for box in padded) > LARGE_CHANGE_RATIO * after.width * after.height:
+        record.update(status="fallback", reason="large-change", changed_ratio=round(changed_area / (after.width * after.height), 4), full_previews=[before_entry["preview"], after_entry["preview"]])
+        return record
+    stem = record["name"]
+    record["status"] = "changed"
+    record["overview"] = marked_overview(layout, after, padded, f"{stem}-overview.jpg")
+    record["regions"] = [
+        {
+            "box": list(box),
+            "before": save_crop(layout, before, box, f"{stem}-r{index}-before.png"),
+            "after": save_crop(layout, after, box, f"{stem}-r{index}-after.png"),
+        }
+        for index, box in enumerate(padded, 1)
+    ]
+    return record
+
+
+def parse_shot(argument):
+    if Path(argument).is_file() or "=" not in argument:
+        return argument, Path(argument).stem
+    label, path = argument.split("=", 1)
+    return path, label
+
+
+def public(entry):
+    return {key: value for key, value in entry.items() if not key.startswith("_")}
+
+
+def finish(layout, manifest, entries, verdict_lines):
+    for entry in entries:
+        entry.pop("_preview_image", None)
+    bad = [entry for entry in entries if entry["status"] not in ("ok", "duplicate")]
+    manifest["status"] = "insufficient" if bad else "ok"
+    try:
+        save_manifest(layout, manifest)
+    except OSError as error:
+        print(f"shots: manifest not written: {error.strerror}", file=sys.stderr)
+        return EXIT_INSUFFICIENT
+    for line in verdict_lines:
+        print(line)
+    for entry in bad:
+        print(f"INSUFFICIENT {entry['label']}: {entry.get('reason', entry['status'])} (original kept: {entry.get('orig', 'no')})")
+    print(f"manifest: {layout.manifest}")
+    return EXIT_INSUFFICIENT if bad else EXIT_OK
+
+
+def preview_lines(entries):
+    return [
+        f"{entry['id']} {entry['label']}: {entry['preview']} {entry['preview_bytes']}B"
+        + (f" (duplicate of {entry['duplicate_of']})" if entry["status"] == "duplicate" else "")
+        + (f" [{entry['warning']}]" if entry.get("warning") else "")
+        for entry in entries
+        if entry["status"] in ("ok", "duplicate")
+    ]
+
+
+def run_add(arguments):
+    layout = Layout(arguments.out)
+    layout.make()
+    manifest = load_manifest(layout)
+    entries = [ingest(layout, manifest, *parse_shot(shot)) for shot in arguments.shots]
+    sheets = [] if arguments.no_sheet or PIL is None else make_sheets(layout, manifest, entries)
+    lines = preview_lines(entries) + [f"sheet: {sheet['path']} {sheet['bytes']}B" for sheet in sheets]
+    return finish(layout, manifest, entries, lines)
+
+
+def run_diff(arguments):
+    layout = Layout(arguments.out)
+    layout.make()
+    manifest = load_manifest(layout)
+    entries = [
+        ingest(layout, manifest, arguments.before, arguments.name + "-before"),
+        ingest(layout, manifest, arguments.after, arguments.name + "-after"),
+    ]
+    lines = preview_lines(entries)
+    if all(entry["status"] in ("ok", "duplicate") for entry in entries):
+        for entry in entries:
+            entry.pop("_preview_image", None)
+        try:
+            record = compare(layout, entries[0], entries[1], arguments.name, arguments.tolerance)
+        except Exception as error:
+            record = {"name": sanitize(arguments.name), "status": "insufficient", "reason": f"compare-failed: {type(error).__name__}"}
+            entries[1] = dict(entries[1], status="output-failed", reason=record["reason"])
+            manifest["images"][-1] = entries[1]
+        manifest["diffs"].append(record)
+        lines.append(diff_line(record))
+    return finish(layout, manifest, entries, lines)
+
+
+def diff_line(record):
+    if record["status"] == "changed":
+        return "diff: changed, overview " + record["overview"]["path"] + "; " + "; ".join(
+            f"region {r['box']} {r['before']['path']} -> {r['after']['path']}" for r in record["regions"]
+        )
+    if record["status"] == "fallback":
+        return f"diff: fallback ({record['reason']}); use full previews {record['full_previews']}"
+    return f"diff: {record['status']}" + (f" ({record['reason']})" if record.get("reason") else "")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="ai-setup-shots", description="Keep screenshot originals, give agents small previews, sheets and changed-region crops.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="keep originals, write previews, dedupe, build labeled sheets")
+    add.add_argument("out", help="proof folder (created private)")
+    add.add_argument("shots", nargs="+", help="PATH or LABEL=PATH")
+    add.add_argument("--no-sheet", action="store_true")
+    add.set_defaults(run=run_add)
+    diff = commands.add_parser("diff", help="compare two screenshots and crop changed regions")
+    diff.add_argument("out")
+    diff.add_argument("before")
+    diff.add_argument("after")
+    diff.add_argument("--name", default="diff")
+    diff.add_argument("--tolerance", type=int, default=0, help="per-channel difference ignored (default exact)")
+    diff.set_defaults(run=run_diff)
+    return parser
+
+
+def main(argv=None):
+    arguments = build_parser().parse_args(argv)
+    return arguments.run(arguments)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

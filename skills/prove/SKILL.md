@@ -72,11 +72,15 @@ Pick the first that is available:
 
 Check every variant the change actually affects: both themes when CSS, layout,
 or colors changed; both locales when copy, i18n, or text-width layout changed;
-key viewports and auth states when responsive/auth behavior changed. Downscale
-screenshots before reading (`≤1024px` JPEG, ~30KB instead of 600KB raw PNG) or
-inspect them in a disposable vision subagent so raw images never bloat the main
-context. Save screenshots under `$TMPDIR` and show them to the user by absolute
-path. Attach them to the PR when the harness can upload.
+key viewports and auth states when responsive/auth behavior changed.
+
+Never read a raw screenshot. Run `ai-setup-shots add <proof>/shots LABEL=PNG...`
+(originals kept, `≤1024px` previews, pixel dedupe, labeled sheet) and
+`ai-setup-shots diff <proof>/shots BEFORE AFTER` (changed-region crops, or full
+previews when sizes differ or most of the page changed). Read only the paths it
+prints. Exit 3 means evidence is insufficient (missing Pillow, unreadable file,
+failed write): fix it or report it, never call it a pass. Show screenshots to
+the user by absolute path and attach them to the PR when the harness can upload.
 
 ## 5. Running the stack
 

@@ -7,6 +7,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      shotsFor = pkgs: pkgs.callPackage ./nix/shots.nix { };
     in
     {
       homeManagerModules.default = ./nix/module.nix;
@@ -15,10 +16,12 @@
 
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { };
+        shots = (shotsFor pkgs).shots;
       });
 
       checks = forAllSystems (pkgs: {
         ai-setup = pkgs.callPackage ./nix/package.nix { };
+        shots = (shotsFor pkgs).tests;
       });
     };
 }
