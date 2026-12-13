@@ -52,6 +52,7 @@ Outside a git repo use `/tmp/claude/orch/<slug>.md`.
 ```
 Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
 Decisions: one line each, with who made it
+Blockers: <task> · <blocker> · since <time> · told user yes/no
 Found: one line each
 | Task | State | Owns | Needs | childThreadId | taskId | Branch | PR @ head |
 ```
@@ -69,9 +70,11 @@ most three children build at once, two if their gates are heavy. A scout uses
 the shared checkout.
 
 The worktree starts at your HEAD, which is rarely the right base, and leaves
-uncommitted edits out. So the brief names the base. Children get no history:
+uncommitted edits out. So the brief names the base. Children get no history.
+Keep the brief's first line exactly as written: it turns on the child hooks.
 
 ```
+[ai-setup:orch-child v1]
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
 Goal of the epic: <one sentence>
@@ -84,14 +87,20 @@ verification and pre-PR review. You may start the subagents that review needs.
 Stay on this task. Found something else? One line in your report, no edit.
 Unclear, or the plan turns out wrong? AskUserQuestion, with your recommendation
 first. It reaches your lead. Never guess a product decision.
+Blocked by something outside your code (access, auth, quota, a missing tool or
+service), or the same failure twice? AskUserQuestion at once, not at the end:
+BLOCKED <task>; last good step; blocker; attempts; impact; next step you
+recommend. Keep working on what it does not block. A red test you are fixing
+is not a blocker.
 Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
-GATE 1: read the code, then end your turn with a plan of 15 lines or fewer:
-approach, files, tests, how you will prove it, risks. Edit nothing yet.
+GATE 1: read the code, then end your turn with PLAN and a plan of 15 lines or
+fewer: approach, files, tests, how you will prove it, risks. Edit nothing yet.
 GATE 2: once approved, build it, prove it, get it reviewed, open the PR, tear
 down what you started, and end your turn with:
 DONE or BLOCKED; what changed (3 lines); proof: command and observed result;
 review outcome; deviations from the plan; found.
+Every turn ends with PLAN, DONE or BLOCKED. Your lead sees nothing else.
 Last line, if there is a PR: PR <url>, head <sha>, checks and reviews <state>
 Every report: 30 lines or fewer, no diffs, no logs.
 ```
@@ -108,7 +117,9 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | Plan from gate 1 | Check it against the goal, the criteria and the other tasks. Reply "approved", or say what to change. |
 | Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Otherwise ask the user first. Record the decision and send it to every child it affects. |
 | Child reports DONE | Verify, below. |
+| Child asks BLOCKED | Resolve it, re-scope, or ask the user. Add a `Blockers:` line keyed by task and blocker unless that key is already there. |
 | Child reports BLOCKED or fails | Clarify, re-scope or replace it. The same failure twice means the task is wrong: send a scout or ask the user. |
+| Child ends with no PLAN, DONE or BLOCKED, ends `interrupted` or `failed`, or its provider fails (quota, auth, outage, `model_unavailable` at dispatch) | Treat it as BLOCKED. Read its recent messages once, then resend once or replace it. A quota failure is a missing seat: report it, never substitute a model. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -123,6 +134,19 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
   have its work committed and pushed, remove its worktree so the branch is free,
   then dispatch a new child on that branch with what was tried.
 - Reviews and scouts are always a new `delegate_task`, never a send.
+
+### Blockers
+
+Tell the user about a blocker when it delays "Done when", drops planned
+coverage, or needs their decision, once per `Blockers:` key. The rest stays in
+the ledger. Delete the line when the child reports progress past it or DONE.
+
+What reaches you while a child runs is its AskUserQuestion. Anything else
+arrives only when its turn ends. In a Claude child the ai-setup plugin backs
+the brief: a second identical access, auth, quota, network or missing-tool
+failure prompts it to ask you, and a turn that ends without a status is sent
+back once. Codex, Antigravity and other children have only the brief, so the
+heartbeat is what catches them.
 
 ### Verify
 

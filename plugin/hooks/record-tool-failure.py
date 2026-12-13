@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import orch_child
 import otlp
 
 MAX_ERROR_CHARS = 1500
@@ -16,6 +17,7 @@ def main():
         payload = json.load(sys.stdin)
     except ValueError:
         return
+    orch_child.report_failure(payload)
     tool_input = payload.get("tool_input") or {}
     otlp.emit("tool_failure", {
         "session.id": payload.get("session_id", ""),
