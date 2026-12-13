@@ -268,9 +268,9 @@ programs.ai-setup.hub.url = "https://server.example-tailnet.ts.net:8317";
 ```
 
 `ai-setup hub` answers in a shell: health, accounts and their quota, usage,
-recent requests. `ai-setup hub-mcp` serves the same over MCP, but `sync` never
-registers it: add it to an agent by hand when a session needs it. Both are
-read-only and use the hub's observer key from `~/.config/ai-setup/hub-observer-key`. The management key
+recent requests. It is a CLI only: no MCP server is registered with any agent,
+and `sync` removes the old `ai-setup hub-mcp` entry if it finds one. It is
+read-only and uses the hub's observer key from `~/.config/ai-setup/hub-observer-key`. The management key
 never goes on an agent's host.
 
 ## Install

@@ -231,8 +231,26 @@ refresh_claude_plugin() {
   fi
 }
 
+remove_legacy_claude_hub_mcp() {
+  local config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  has claude || return 0
+  jq -e '.mcpServers["cliproxy-hub"] | .command == "ai-setup" and .args == ["hub-mcp"]' "$config" >/dev/null 2>&1 || return 0
+  claude mcp remove --scope user cliproxy-hub >/dev/null 2>&1 && say "removed the legacy hub MCP entry from claude"
+  return 0
+}
+
+remove_legacy_codex_hub_mcp() {
+  has codex || return 0
+  grep -qs 'cliproxy-hub' "$CODEX_CONFIG" || return 0
+  codex mcp get cliproxy-hub --json 2>/dev/null \
+    | jq -e '(.transport // .) | .command == "ai-setup" and .args == ["hub-mcp"]' >/dev/null 2>&1 || return 0
+  codex mcp remove cliproxy-hub >/dev/null 2>&1 && say "removed the legacy hub MCP entry from codex"
+  return 0
+}
+
 register_codex_mcp() {
   has codex || return 0
+  remove_legacy_codex_hub_mcp
   if [ -n "$AI_SETUP_TELEMETRY_QUERY_URL" ] && ! codex mcp get ai-setup-telemetry >/dev/null 2>&1; then
     codex mcp add ai-setup-telemetry -- ai-setup telemetry-mcp >/dev/null && say "registered telemetry MCP for codex"
   fi
@@ -243,6 +261,9 @@ register_antigravity_mcp() {
   has agy || return 0
   local registered
   registered="$(agy mcp list 2>/dev/null || true)"
+  if grep -Eq 'cliproxy-hub.*ai-setup hub-mcp' <<<"$registered"; then
+    agy mcp remove cliproxy-hub >/dev/null 2>&1 && say "removed the legacy hub MCP entry from antigravity"
+  fi
   if has playwright-mcp && ! grep -q 'playwright' <<<"$registered"; then
     agy mcp add playwright playwright-mcp --headless >/dev/null 2>&1 && say "registered playwright MCP for antigravity"
   fi
@@ -573,12 +594,9 @@ hub_client() {
 }
 
 cmd_hub() {
+  case "${1:-}" in -h | --help | help) hub_client --help; return ;; esac
   [ -n "$AI_SETUP_HUB_URL" ] || die "the proxy hub is not configured on this host"
   hub_client "$@"
-}
-
-cmd_hub_mcp() {
-  hub_client --mcp
 }
 
 claude_account_dir() {
@@ -628,6 +646,7 @@ sync_claude_account() {
   mkdir -p "$dir"
   link_shared_claude_entries "$dir"
   write_claude_account_settings "$dir" "$CLAUDE_ACCOUNTS_DIR/$name.json"
+  CLAUDE_CONFIG_DIR="$dir" remove_legacy_claude_hub_mcp
 }
 
 sync_claude_accounts() {
@@ -721,6 +740,7 @@ cmd_sync() {
   cmd_link
   refresh_claude_plugin
   configure_claude_settings
+  remove_legacy_claude_hub_mcp
   register_codex_mcp
   register_antigravity_mcp
   configure_claude_telemetry
@@ -914,7 +934,6 @@ main() {
     backfill) cmd_backfill "$@" ;;
     telemetry-mcp) cmd_telemetry_mcp ;;
     hub) cmd_hub "$@" ;;
-    hub-mcp) cmd_hub_mcp ;;
     claude-account) cmd_claude_account "$@" ;;
     prune-worktrees) cmd_prune_worktrees "$@" ;;
     project) cmd_project "$@" ;;
