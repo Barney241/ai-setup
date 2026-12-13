@@ -34,6 +34,20 @@ RUN_TIMEOUT = 240
 STDERR_LIMIT = 200
 
 
+REDACTIONS = (
+    (re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I), "<url>"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "<ip>"),
+    (re.compile(r"(?<![\w.<])[~/][^\s:'\"]*/[^\s:'\"]*"), "<path>"),
+    (re.compile(r"\b(?:[a-z0-9-]+\.){2,}[a-z]{2,}\b", re.I), "<host>"),
+)
+
+
+def redact(text):
+    for pattern, label in REDACTIONS:
+        text = pattern.sub(label, text)
+    return text.strip()[:STDERR_LIMIT]
+
+
 class CandidateError(Exception):
     pass
 
@@ -41,7 +55,7 @@ class CandidateError(Exception):
 def git(root, *args, check=True):
     result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if check and result.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
+        raise RuntimeError(f"git {' '.join(args)}: {redact(result.stderr)}")
     return result
 
 
@@ -166,6 +180,9 @@ def parse_context(text, root, config_dir):
     def sources(table):
         return [(row[0], row[1]) for row in tables.get(table, []) if len(row) >= 2]
 
+    def other_sources(table):
+        return sorted(source for _, source in sources(table) if source not in CANDIDATE_SOURCES)
+
     return {
         "categories": categories,
         "unreadable": sorted(k for k, v in categories.items() if v is None),
@@ -175,9 +192,8 @@ def parse_context(text, root, config_dir):
         "foreign_memory": foreign_memory,
         "user_skills": sorted(name for name, source in sources("Skills") if source == "User"),
         "user_agents": sorted(name for name, source in sources("Custom Agents") if source == "User"),
-        "other_skills": sorted(f"{name} ({source})" for name, source in sources("Skills") if source not in CANDIDATE_SOURCES),
-        "other_agents": sorted(f"{name} ({source})" for name, source in sources("Custom Agents")
-                               if source not in CANDIDATE_SOURCES),
+        "other_skills": other_sources("Skills"),
+        "other_agents": other_sources("Custom Agents"),
     }
 
 
@@ -226,7 +242,7 @@ def exit_problem(name, output):
     if code is None:
         return f"{name} timed out"
     first_line = next((line for line in stderr.splitlines() if line.strip()), "")
-    return f"{name} exited {code}" + (f": {first_line.strip()[:STDERR_LIMIT]}" if first_line else "")
+    return f"{name} exited {code}" + (f": {redact(first_line)}" if first_line else "")
 
 
 def stream_run(output):
@@ -255,8 +271,9 @@ def summarise_runs(record, runs, root):
     record["model"] = inits[0]["model"]
     record["tools"] = sorted(set.intersection(*(set(init["tools"]) for init in inits)))
     candidate = ("ai-setup", str((root / "plugin").resolve()))
-    record["candidate_plugin_loaded"] = all(candidate in init["plugins"] for init in inits)
-    record["foreign_plugins"] = max(sum(plugin != candidate for plugin in init["plugins"]) for init in inits)
+    plugins_per_run = [init.pop("plugins") for init in inits]
+    record["candidate_plugin_loaded"] = all(candidate in plugins for plugins in plugins_per_run)
+    record["foreign_plugins"] = max(sum(plugin != candidate for plugin in plugins) for plugins in plugins_per_run)
     with_init = [run for run in runs if run["init"]]
     record["session_start_hooks"] = {"seen": min(run["hooks"]["seen"] for run in with_init),
                                      "failed": sum(run["hooks"]["failed"] for run in with_init)}
@@ -317,11 +334,12 @@ def candidate_findings(record, runs_required):
         for kind in ("skills", "agents"):
             loaded = set(context[f"user_{kind}"])
             missing = sorted(set(expected[kind]) - loaded)
-            foreign = sorted(loaded - set(expected[kind])) + context.get(f"other_{kind}", [])
+            foreign = ["User"] * len(loaded - set(expected[kind])) + context.get(f"other_{kind}", [])
             if missing:
                 fails.append(f"{kind} not loaded: {', '.join(missing)}")
             if foreign:
-                unverified.append(f"{kind} came from outside the candidate: {', '.join(foreign)}")
+                by_source = ", ".join(f"{source} {foreign.count(source)}" for source in sorted(set(foreign)))
+                unverified.append(f"{len(foreign)} {kind} came from outside the candidate ({by_source})")
         if context["foreign_memory"]:
             unverified.append(f"{context['foreign_memory']} instruction files came from outside the candidate")
     if "tools" in record:
@@ -431,7 +449,7 @@ def write_overlay(root, config_dir):
     except ValueError:
         settings = None
     if not isinstance(settings, dict):
-        raise CandidateError(f"candidate settings did not merge: {merged.stderr.strip()[:200]}")
+        raise CandidateError(f"candidate settings did not merge: {redact(merged.stderr)}")
     enabled = sorted(name for name, on in (settings.get("enabledPlugins") or {}).items() if on)
     settings["enabledPlugins"] = {}
     settings["claudeMdExcludes"] = [*(settings.get("claudeMdExcludes") or []), str(Path.home() / ".claude" / "CLAUDE.md")]

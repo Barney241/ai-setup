@@ -110,7 +110,7 @@ memory), and checks one profile, an empty directory with Opus.
 | Verdict | Exit | Meaning |
 |---|---|---|
 | `FAIL` | 1 | an instruction, skill, agent, tool or hook went missing, settings were rejected or unreadable, or tokens grew past tolerance (2%, at least 500). Fix the candidate, or rebaseline when the removal is intended |
-| `UNVERIFIED` | 3 | something named in the output loaded from outside the candidate, or the change touches what the overlay cannot load (marketplace manifest, other enabled plugins). Check those by hand in a fresh session |
+| `UNVERIFIED` | 3 | something loaded from outside the candidate (counted by source; names, paths and hosts are kept out of the output), or the change touches what the overlay cannot load (marketplace manifest, other enabled plugins). Check those by hand in a fresh session |
 | `INSUFFICIENT_DATA` | 3 | no auth, fewer than three good runs (the exit and first stderr line are shown), missing usage, unreadable `/context`, or a different CLI version, model or account kind than the baseline. Fix access, or rebaseline on the base revision |
 | `PASS` / `SKIPPED` | 0 | every check held, or no harness path changed |
 

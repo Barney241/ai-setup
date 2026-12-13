@@ -242,10 +242,14 @@ class OverlayTest(ProbeCase):
 
     def test_extra_plugin_or_project_skill_is_unverified(self):
         baseline = self.baseline_from(self.live())
-        plugin = self.status(self.live(scenario={"extra_plugin": True}), baseline)
-        self.assertEqual(plugin["unverified"], ["1 plugins came from outside the candidate"])
-        project = self.status(self.live(scenario={"project_skill": True}), baseline)
-        self.assertEqual(project["unverified"], ["skills came from outside the candidate: repo-only (Project)"])
+        plugin_record = self.live(scenario={"extra_plugin": True})
+        self.assertEqual(self.status(plugin_record, baseline)["unverified"], ["1 plugins came from outside the candidate"])
+        project_record = self.live(scenario={"project_skill": True})
+        self.assertEqual(self.status(project_record, baseline)["unverified"],
+                         ["1 skills came from outside the candidate (Project 1)"])
+        published = json.dumps([plugin_record, project_record])
+        for private in ("/opt/elsewhere", "elsewhere", "repo-only", str(self.root)):
+            self.assertNotIn(private, published)
 
     def test_failed_run_shows_its_stderr_and_is_not_called_drift(self):
         baseline = self.baseline_from(self.live())
@@ -255,6 +259,15 @@ class OverlayTest(ProbeCase):
         self.assertIn("run 1: claude exited 1: API Error: 401 token expired", result["insufficient"])
         record["cli_version"] = record["model"] = None
         self.assertFalse(any("different" in line for line in self.status(record, baseline)["insufficient"]))
+
+    def test_failed_run_stderr_is_redacted(self):
+        baseline = self.baseline_from(self.live())
+        line = "connect https://box.tail0000.ts.net:8317/v1 from 100.64.0.9:22 via /home/someone/.claude/x on box.tail0000.ts.net"
+        record = self.live(scenario={"runs": {"1": {"exit": 1, "stderr": line}}})
+        self.assertIn("run 1: claude exited 1: connect <url> from <ip> via <path> on <host>",
+                      self.status(record, baseline)["insufficient"])
+        for private in ("tail0000", "100.64", "someone"):
+            self.assertNotIn(private, json.dumps(record))
 
     def test_null_stream_event_is_ignored(self):
         baseline = self.baseline_from(self.live())
