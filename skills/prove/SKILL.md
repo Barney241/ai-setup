@@ -72,11 +72,12 @@ Pick the first that is available:
 
 Check every variant the change actually affects: both themes when CSS, layout,
 or colors changed; both locales when copy, i18n, or text-width layout changed;
-key viewports and auth states when responsive/auth behavior changed. Downscale
-screenshots before reading (`≤1024px` JPEG, ~30KB instead of 600KB raw PNG) or
-inspect them in a disposable vision subagent so raw images never bloat the main
-context. Save screenshots under `$TMPDIR` and show them to the user by absolute
-path. Attach them to the PR when the harness can upload.
+key viewports and auth states when responsive/auth behavior changed.
+
+Run `ai-setup-shots add <proof>/shots LABEL=PNG...` or
+`ai-setup-shots diff <proof>/shots BEFORE AFTER --name VARIANT`.
+Inspect only previews, sheets and crops. Exit 3 means insufficient evidence.
+Fix or report it. Share absolute paths and attach images to the PR when possible.
 
 ## 5. Running the stack
 
