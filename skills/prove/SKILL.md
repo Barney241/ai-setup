@@ -29,22 +29,19 @@ full row before calling the work done.
   watch the same reproduction pass.
 - **A green task is not proof tests ran.** Read the counts: test result files,
   the `ok`/`PASS` lines, the number of tests executed. Zero tests is a failure.
-- **A new regression test must fail without the fix.** Prefer TDD order (write
-  the failing test before the fix) or an in-worktree revert/mutation check so
-  you prove failure without a cold build; use a disposable merge-base worktree
-  (`git worktree add <scratch> <merge-base>`) only when an in-worktree check is
-  unsafe. Skip merge-base worktree checks for pure greenfield symbols that do
-  not exist on base (use a mutation check on the new logic instead).
+- **A new regression test must fail without the fix.** Prefer TDD order or an
+  in-worktree revert/mutation check; use a disposable merge-base worktree
+  (`git worktree add <scratch> <merge-base>`) only when that is unsafe. For
+  greenfield symbols absent on base, mutate the new logic instead.
 - **Never weaken an expectation to make a test pass.** If the app is wrong,
   fix the app.
 - **Drive it live when it can be driven.** Real request, real rows, real logs,
   using the lightest way the repo has to run it. A change that cannot be
   driven live needs the reason written in the PR description.
 - **Skipping QA needs a real reason.** "Hard to set up" or "tests cover it" is
-  not one. A fake or mock standing in for the component the diff changes is
-  not proof of that component.
-- **A check you never saw fail proves nothing.** Break the fix once (revert
-  the line, flip the condition) and watch the check go red.
+  not one. A mock of the changed component is not proof of it.
+- **A check you never saw fail proves nothing.** Break the fix once and watch
+  it go red.
 - **Red is red.** Never mark a step passed when its output shows a timeout,
   zero tests or an error. A failure you call flaky needs 3 runs as evidence.
 - **A visible change is not done until you have looked at it** in the running
@@ -93,24 +90,23 @@ Fix or report it. Share absolute paths and attach images to the PR when possible
 
 ## 6. Keep the evidence
 
-Nobody reads the whole diff, so the saved proof stands in for it. Keep it in
-`/tmp/claude/<worktree>/proof/` (never committed), in the layout `proof-check`
-reads:
+Keep the proof in `/tmp/claude/<worktree>/proof/` (never committed), in the
+layout `proof-check` reads:
 
 - `request.md`: the user's request, verbatim.
-- `NN-<slug>.txt` per claim: the command, then its output on base (or with
-  the fix reverted) and on head.
+- `NN-<slug>.txt` per claim, first line `claim: <C-id> base: <sha> head: <sha>`
+  (full SHAs; re-run after every new commit), then the command and its output
+  on base (or with the fix reverted) and on head.
 - `qa.md`: each flow driven live with its result, and each flow skipped with
   its reason.
 
-For a task with more than one behaviour, write the claims first: one
-copy-paste runnable check per behaviour with its exact expected output, plus
-the negative cases.
+With several behaviours, write the claims first: one runnable check per
+behaviour with its exact expected output, plus negative cases.
 
 ## Report
 
-This block goes into the PR description and the final message as is. Keep
-each cell to a phrase. Put long output in the evidence folder, not here.
+This block goes into the PR description and final message as is. One phrase
+per cell; long output stays in the evidence folder.
 
 ```
 ### Proof

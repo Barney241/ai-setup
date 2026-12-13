@@ -19,8 +19,8 @@ ask before the first dispatch. Without T3's `delegate_task`, say so and stop.
 
 ## Stay small
 
-You do not edit project files, run gates, read diffs, read CI logs or explore
-code. Each of those is a child task. You may read:
+You do not edit project files, run gates, read diffs or CI logs, or explore
+code; those are child tasks. You may read:
 
 - the ledger, the ticket or spec, and child reports
 - `pull_request_read`, and `git log --oneline` or `git diff --stat` of a child
@@ -35,15 +35,16 @@ your questions in under 40 lines. The same goes for a failure you cannot place.
 ## 1. Plan
 
 Write the goal and what done means, in the user's terms. Split the work into
-tasks that each end in one PR or one answer. Give every task acceptance
-criteria, what is out of scope, the paths it owns, and what it depends on. Two
+tasks that each end in one PR or one answer. Give every task numbered
+acceptance criteria (C1, C2), what is out of scope, the paths it owns (exact
+files or `dir/`, no globs), and what it depends on. Two
 tasks that write the same paths, migrations or generated code run one after the
 other. Work that is one PR is one task: do not split it to look busy. If the
 whole request is one small task, say so and do it without children.
 
 Show the user the plan with `send_to_user`. Continue unless a choice changes the
-result or a repo step needs their approval, such as a new ticket. Settle those
-in one `AskUserQuestion` before you dispatch.
+result or a repo step needs approval (a new ticket): settle those in one
+`AskUserQuestion` before dispatch.
 
 Keep a ledger at `<git-dir>/orch/<slug>.md`, where `<git-dir>` is
 `git rev-parse --absolute-git-dir`. It is never committed and survives a reboot.
@@ -63,9 +64,9 @@ restart, read it first. It is the truth, not your memory.
 
 ## 2. Dispatch
 
-Use a command when it suffices. Otherwise call `orchestrator_capabilities` once.
-Use `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"` (shared for scouts)
-and explicit target ID/options. Limit builds to three, two with heavy gates.
+Use a command when it suffices. Otherwise call `orchestrator_capabilities` once,
+then `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"`
+(shared for scouts) and explicit target ID/options. Max three builds, two with heavy gates.
 
 Pick the smallest capable model. Use Haiku for scouts and simple tasks, Sonnet
 for builds, Opus only for demonstrated need at minimum sufficient effort.
@@ -80,7 +81,8 @@ and keep the exact first line below to activate child hooks.
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
 Goal of the epic: <one sentence>
-Your task: <task>. Done when: <criteria>.
+Your task: <task>. Done when: <C1.. criteria>. Keep proof per `prove`,
+one file per C-id; commit everything before DONE: your lead runs lead-check.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
 Already decided: <decisions>. Ticket: <id or none>.
 Start: git fetch origin && git switch -c <branch> <origin/base or sibling branch>
@@ -132,9 +134,9 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
 - A running child reads a steered message between tool calls. If the reply says
   `queued` and it cannot wait for the end of the turn, use `t3_queue` with
   `promote_to_steer`. `mode: "steer"` fails while a child is still starting.
-- Replace a child that went wrong twice or whose context is bloated. Cancel it,
-  have its work committed and pushed, remove its worktree so the branch is free,
-  then dispatch a new child on that branch with what was tried.
+- Replace a child that went wrong twice or is bloated: cancel it, have its work
+  pushed, remove its worktree, then dispatch a new child on that branch with
+  what was tried.
 - Reviews and scouts are always a new `delegate_task`, never a send.
 
 ### Blockers
@@ -143,17 +145,19 @@ Keep one `Blockers:` entry per task and blocker. Notify the user once for
 delays, lost coverage or decisions, then only if impact grows. Clear on
 recovery or DONE.
 
-Only AskUserQuestion reaches the lead mid-turn. Claude hooks prompt on
-repeated access, auth, quota, network or missing-tool failures for the same
-command and nudge once on missing status. Other providers and pre-tool
-denials rely on the brief and heartbeat.
+Only AskUserQuestion reaches the lead mid-turn. Claude hooks prompt on repeated
+access, auth, quota, network or missing-tool failures and nudge once on missing
+status. Other providers rely on the brief and heartbeat.
 
 ### Verify
 
 A report is a claim. Before a task counts as done:
 
-1. The PR is at the reported head, its files stay inside the task's paths, and
-   the proof covers each acceptance criterion.
+1. Run `skills/proof-check/scripts/lead-check --final --repo <worktree> --base
+   <sha> --head <PR head from pull_request_read> --owns <ledger Owns> --ids
+   <C-ids> --proof <child's proof folder>`. Input comes from your ledger, never
+   the child's report. FAILs go back to the child. Facts only, not intent. Skip
+   for research, mechanical and `noop` tasks.
 2. Unless the task is mechanical, a fresh read-only reviewer child checks the PR
    against the criteria under the `precision-review` contract, without seeing
    the builder's report. It returns APPROVE or numbered findings. Skip it if the
@@ -174,29 +178,26 @@ rebase, and dispatch what it unblocked.
 A hung child never wakes you. After the first dispatch, create one
 `schedule_task`: `interval` of 60 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
-On each one, read every building child's recent messages once (`limit: 5`,
-`maxCharsPerItem: 500`). Is it moving, on its task, and inside its paths? Steer
-it if not. If all is well, end the turn without a message. Delete the heartbeat
-with `delete_scheduled_task` while no child is running or you wait only on the
-user.
+Each time, read every building child's recent messages once (`limit: 5`,
+`maxCharsPerItem: 500`); steer one that is stuck, off task or outside its paths.
+All well: end the turn silently. `delete_scheduled_task` while no child runs or
+you wait only on the user.
 
 ## Stay on task
 
-The user's goal is fixed. A new idea or finding goes under `Found`, never into a
-brief. Change the plan only when the goal cannot be met without it, and tell the
-user. Work the user adds mid-run becomes a new task, unless it changes what a
-running child is building.
+The goal is fixed. New ideas go under `Found`, never into a brief. Change the
+plan only when the goal needs it, and tell the user. Work added mid-run becomes
+a new task unless it changes what a running child builds.
 
-Report when the plan changes, when you need a decision, and at the end. Asked
-for status, print the ledger table with each thread's `link`.
+Report plan changes, decisions needed, and the end. For status, print the ledger
+table with each thread's `link`.
 
 ## 4. Hand back
 
-1. Check the whole against "Done when", not only each task. If the PRs meet only
-   together, one child proves them integrated.
-2. Unwatch every PR, delete the heartbeat, and cancel anything still running.
-3. Remove the worktree of each merged or dropped task, once `git status` there
-   is clean and nothing is unpushed. Keep those with an open PR.
+1. Check the whole against "Done when". If PRs meet only together, one child
+   proves them integrated.
+2. Unwatch every PR, delete the heartbeat, cancel anything still running.
+3. Remove the worktree of each merged or dropped task once `git status` is clean
+   and nothing is unpushed. Keep those with an open PR.
 4. Report **Needs from you** (decisions, PRs in merge order), **Done** (task, PR,
-   proof in one line) and **Found**. Delete the ledger once every task is merged
-   or dropped.
+   proof in one line) and **Found**. Delete the ledger when all is merged or dropped.

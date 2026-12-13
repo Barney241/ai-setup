@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+HEADER = re.compile(r"^claim:\s*(\S+)\s+base:\s*([0-9a-f]{40})\s+head:\s*([0-9a-f]{40})\s*$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def git(repo, *args):
+    done = subprocess.run(
+        ["git", "-C", repo, *args], capture_output=True, check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    return done.returncode, done.stdout
+
+
+def changed_paths(repo, base, head):
+    target = [head] if head else []
+    code, out = git(repo, "diff", "-M", "--name-status", "-z", base, *target)
+    if code:
+        return None
+    tokens = out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    paths, i = [], 0
+    while i < len(tokens):
+        width = 3 if tokens[i][:1] in "RC" else 2
+        paths += tokens[i + 1:i + width]
+        i += width
+    if not head:
+        code, out = git(repo, "ls-files", "-o", "--exclude-standard", "-z")
+        paths += out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    return paths
+
+
+def in_scope(path, owns):
+    return any(path == o or (o.endswith("/") and path.startswith(o)) for o in owns)
+
+
+def check_git(args, failures):
+    repo = args.repo
+    code, out = git(repo, "rev-parse", "HEAD")
+    actual = out.decode().strip()
+    if code or not SHA.match(args.base) or git(repo, "cat-file", "-e", args.base + "^{commit}")[0]:
+        failures.append(f"base-unknown {args.base}: pass the full SHA of a commit that exists in the repo")
+        return None
+    if args.final and not args.head:
+        failures.append("head-missing: --final needs --head <PR head SHA>")
+        return None
+    if args.head and args.head != actual:
+        failures.append(f"head-stale {args.head[:12]}: checkout is at {actual[:12]}; push or reset, then rerun")
+        return None
+    if git(repo, "merge-base", "--is-ancestor", args.base, "HEAD")[0]:
+        failures.append(f"base-not-ancestor {args.base[:12]}: head does not descend from base; rebase or fix the base")
+        return None
+    paths = changed_paths(repo, args.base, actual if args.final else None)
+    if paths is None:
+        failures.append("diff-failed: git diff errored; check base and repo")
+        return None
+    if not paths:
+        failures.append("empty-diff: no change against base; this is not a proof task, skip the check or fix the base")
+    for path in sorted(set(paths)):
+        if not in_scope(path, args.owns):
+            failures.append(f"out-of-scope {path}: revert it or ask the lead to widen Owns")
+    if args.final:
+        code, out = git(repo, "status", "--porcelain", "-z", "--untracked-files=all")
+        if out.strip(b"\0"):
+            failures.append("dirty-tree: commit or remove every tracked and untracked change before DONE")
+    return actual
+
+
+def check_patch(args, proof, actual, failures):
+    patch = os.path.join(proof, "diff.patch")
+    code, out = git(args.repo, "diff", "--binary", "-M", args.base, actual)
+    if not os.path.isfile(patch):
+        failures.append("diff-missing diff.patch: write it with git diff --binary -M <base> <head>")
+    elif open(patch, "rb").read() != out:
+        failures.append("diff-stale diff.patch: does not match base..head; rerun proof on this head and rewrite it")
+
+
+def check_evidence(args, actual):
+    failures = []
+    proof = os.path.realpath(args.proof)
+    if not os.path.isdir(args.proof):
+        return [f"proof-missing {args.proof}: run prove first"]
+    for name in ("request.md", "qa.md"):
+        path = os.path.join(proof, name)
+        if os.path.islink(path) or not os.path.isfile(path) or not os.path.getsize(path):
+            failures.append(f"evidence-missing {name}: missing, empty or a symlink; write it")
+    claims = {}
+    for root, dirs, files in os.walk(proof):
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            if os.path.islink(full) or not os.path.realpath(full).startswith(proof + os.sep):
+                failures.append(f"symlink {os.path.relpath(full, proof)}: remove it, evidence must be plain files inside the proof folder")
+        if root == proof:
+            names = [n for n in files if re.fullmatch(r"\d\d-.+\.txt", n)]
+            for name in names:
+                full = os.path.join(root, name)
+                if os.path.islink(full):
+                    continue
+                lines = [l for l in open(full, errors="replace").read().splitlines() if l.strip()]
+                match = HEADER.match(lines[0]) if lines else None
+                if not match:
+                    failures.append(f"header-missing {name}: first line must be 'claim: <ID> base: <sha> head: <sha>'")
+                    continue
+                claim, base, head = match.groups()
+                if base != args.base or (actual and head != actual):
+                    failures.append(f"evidence-stale {name}: recorded for {base[:12]}..{head[:12]}; rerun the check on this revision")
+                    continue
+                if len(lines) < 3:
+                    failures.append(f"evidence-empty {name}: needs the command and its output after the header")
+                    continue
+                claims.setdefault(claim, []).append(name)
+    for claim in claims:
+        if claim not in args.ids:
+            failures.append(f"claim-unknown {claim} ({claims[claim][0]}): not a lead-supplied acceptance ID; rename or drop it")
+    for ident in args.ids:
+        if ident not in claims:
+            failures.append(f"claim-missing {ident}: no evidence file; add NN-<slug>.txt with that header")
+    if args.final and actual:
+        check_patch(args, proof, actual, failures)
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check facts about a builder's work against lead-supplied scope and IDs. Does not judge intent.")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--head")
+    parser.add_argument("--owns", nargs="+", required=True, help="exact file, or directory ending in /")
+    parser.add_argument("--ids", required=True, help="comma-separated acceptance IDs")
+    parser.add_argument("--proof", required=True)
+    parser.add_argument("--final", action="store_true", help="PR handoff: clean committed tree, evidence bound to head")
+    args = parser.parse_args()
+    args.ids = [i for i in args.ids.split(",") if i]
+    bad = [o for o in args.owns if o.startswith("/") or ".." in o.split("/") or "*" in o or not o]
+    if bad or not args.ids:
+        print(f"usage: bad --owns {bad} (exact paths or dir/, no globs or ..) or empty --ids", file=sys.stderr)
+        return 2
+    failures = []
+    actual = check_git(args, failures)
+    if actual is not None or not failures:
+        failures += check_evidence(args, actual if args.final else None)
+    for line in failures[:11]:
+        print("FAIL " + line)
+    if len(failures) > 11:
+        print(f"FAIL +{len(failures) - 11} more")
+    if failures:
+        return 1
+    print("EVIDENCE COMPLETE: scope, revision and evidence files check out. Facts only, not intent; the reviewer still decides.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

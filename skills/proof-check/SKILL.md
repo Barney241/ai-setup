@@ -18,8 +18,9 @@ assertions get deleted and gates get faked.
 `prove` leaves one folder, `/tmp/claude/<worktree>/proof/`:
 
 - `request.md`: the user's request, verbatim, with any ticket text.
-- One file per claim, `NN-<slug>.txt`: the command, then its output on base
-  (or with the fix reverted) and on head. A claim with no base run says why.
+- One file per claim, `NN-<slug>.txt`, headed `claim: <C-id> base: <sha> head:
+  <sha>` as in `prove`, then the command and its output on base (or with the fix
+  reverted) and on head. A claim with no base run says why.
 - `qa.md`: each flow driven live, with its result, and each flow not driven
   with its reason.
 - `diff.patch`: the whole change against base, written just before the check,
@@ -29,11 +30,11 @@ assertions get deleted and gates get faked.
 
 ## 2. Start the checker
 
-In T3, call `orchestrator_capabilities`, then `delegate_task` with
-`role: "review"`, `mode: "async"`. Use the Sol seat from the model roster. If
-the builder is Sol, use Neon. Never the builder's provider. If no other
-provider is available, report `Proof check: not run (<reason>)`. Do not
-substitute.
+Under `orch`, first run `skills/proof-check/scripts/lead-check` without
+`--final` (before commit, scope and base only). In T3, call
+`orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
+`mode: "async"`. Use the Sol seat; Neon if the builder is Sol. Never the
+builder's provider. No other provider: report `Proof check: not run (<reason>)`.
 
 Brief, and nothing more:
 
@@ -68,11 +69,10 @@ Wait for the notice. Do not poll. A timeout or error is not a pass.
 ## 3. Act on the verdict
 
 - **PROVEN:** go to review.
-- **GAPS / FAIL:** fix the code or add the missing proof. Then start a fresh
+- **GAPS / FAIL:** fix the code or add the missing proof, then start a fresh
   `delegate_task` with the same brief plus `Previous verdict:` and the open
-  ids. Two re-checks at most. After that, ask the user with both sides in
-  2-3 lines each.
-- Never argue a gap away in the PR. An item you accept as unproven goes under
+  ids. Two re-checks at most, then ask the user (2-3 lines per side).
+- Never argue a gap away in the PR. Accepted unproven items go under
   **Not proven**, with the reason.
 
 Record the result as one line for the report:
