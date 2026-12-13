@@ -83,7 +83,7 @@ class Telemetry:
             "origin": origin,
         })
 
-    def request(self, session, minutes, cost, *, source="sdk", tokens=100):
+    def request(self, session, minutes, cost, *, source="sdk", tokens=100, output_tokens=0, cache_read=0, cache_write=0):
         self.emit("claude-code", self.stamp(minutes), {
             "event.name": "claude_code.api_request",
             "session.id": session,
@@ -91,6 +91,9 @@ class Telemetry:
             "query_source": source,
             "cost_usd": str(cost),
             "input_tokens": str(tokens),
+            "output_tokens": str(output_tokens),
+            "cache_read_tokens": str(cache_read),
+            "cache_creation_tokens": str(cache_write),
         })
 
     def response(self, session, minutes, text):
@@ -121,7 +124,8 @@ def build_flow(t):
     t.request(s, 16.1, "0.10")
     t.tool(s, 17.0, "mcp__t3-code__watch_pull_request", {"url": "https://github.com/o/r/pull/41", "until": "checks"})
     t.request(s, 17.1, "0.10")
-    t.tool(s, 18.0, "mcp__t3-code__ci_logs", {"number": 41, "check": "test"})
+    t.tool(s, 18.0, "mcp__t3-code__ci_logs", {"number": 41, "check": "test"}, codex=True,
+           output="conclusion: failure\n2 tests failed")
     t.request(s, 18.1, "0.40")
     t.tool(s, 19.0, "Edit", {"file_path": "b.go"})
     t.request(s, 19.1, "0.60")
@@ -269,6 +273,9 @@ def build_flags(t):
     t.tool(s, 7.0, "exec_command", {"cmd": "gh pr view https://github.com/o/r/pull/10 --json headRefOid"}, codex=True,
            output='{"headRefOid":"' + "1" * 40 + '"}')
     t.request(s, 7.1, "16.00")
+    t.tool(s, 8.0, "exec_command", {"cmd": "gh pr view --json headRefOid https://github.com/o/r/pull/10"}, codex=True,
+           output='{"headRefOid":"' + "ab" * 20 + '"}')
+    t.request(s, 8.1, "32.00")
 
 
 def build_cited(t):
@@ -281,6 +288,16 @@ def build_cited(t):
            {"number": 61, "reviewThreadId": "C1", "body": "Round one was https://github.com/o/r/pull/61 head 5151515, now gone."})
     t.tool(s, 3.05, "Edit", {"file_path": "a.go"})
     t.request(s, 3.1, "1.00")
+    t.tool(s, 4.0, "exec_command", {"cmd": "gh pr view 61 --json headRefOid,body"}, codex=True,
+           output='{"body":"Earlier https://github.com/o/r/pull/61 head 5252525 was reverted","headRefOid":"' + "c" * 40 + '"}')
+    t.request(s, 4.1, "2.00")
+    t.tool(s, 5.0, "Edit", {"file_path": "docs.md", "new_string": "See https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8"})
+    t.request(s, 5.1, "4.00")
+    t.tool(s, 6.0, "mcp__t3-code__pull_request_respond",
+           {"number": 61, "reviewThreadId": "C2", "body": "Fixed; see https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8."})
+    t.request(s, 6.1, "8.00")
+    t.response(s, 7.0, "Merged https://github.com/o/r/pull/61 and later /pull/62 head 6262626.")
+    t.request(s, 7.1, "16.00")
 
 
 def build_mixed_ci(t):
@@ -360,9 +377,145 @@ def build_window(t):
     t.request(s, -8 * 24 * 60, "9.99")
     t.request(s, 60.0, "1.00")
 
+    t.tool(s, -10 * 24 * 60, "mcp__t3-code__pull_request_respond",
+           {"number": 77, "reviewThreadId": "W1", "body": "Fixed."})
+
     bare = "bare-session"
     t.context(bare, "bare")
-    t.request(bare, 1.0, "0.50")
+    t.request(bare, 1.0, "0.50", output_tokens=10, cache_read=20, cache_write=30)
+
+    ancient = "ancient-session"
+    t.context(ancient, "ancient")
+    t.tool(ancient, -20 * 24 * 60, "mcp__t3-code__pull_request_read", {"number": 78})
+    t.request(ancient, 60.0, "1.00")
+
+    t.request("", 1.0, "5.00")
+    t.request("orphan-session", 1.0, "1.00")
+
+
+def build_after(t):
+    s = "after-session"
+    t.context(s, "after")
+    t.tool(s, 1.0, "exec_command", {"cmd": "gh pr view 81 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "81" * 20 + '"}')
+    t.request(s, 1.1, "1.00")
+    t.tool(s, 2.0, "Bash", {"command": "git push"})
+    t.request(s, 2.1, "2.00")
+    t.tool(s, 3.0, "exec_command", {"cmd": "gh pr create --fill"}, codex=True, output="https://github.com/o/r/pull/82\n")
+    t.request(s, 3.1, "4.00")
+
+
+def build_failed(t):
+    s = "failed-session"
+    t.context(s, "failed")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 90})
+    t.tool(s, 2.0, "mcp__t3-code__pull_request_respond",
+           {"number": 91, "reviewThreadId": "X1", "body": "Fixed."}, success=False)
+    t.request(s, 2.1, "1.00")
+    t.tool(s, 3.0, "exec_command", {"cmd": "gh pr view 90 --json headRefOid"}, codex=True, success=False,
+           output='{"headRefOid":"' + "90" * 20 + '"}')
+    t.tool(s, 3.05, "Read", {"file_path": "a.go"})
+    t.request(s, 3.1, "2.00")
+    t.tool(s, 4.0, "exec_command", {"cmd": "./publish"}, codex=True, success=False,
+           output="https://github.com/o/r/pull/90 head 9191919")
+    t.tool(s, 4.05, "Read", {"file_path": "b.go"})
+    t.request(s, 4.1, "4.00")
+    t.tool(s, 5.0, "mcp__t3-code__ci_logs", {"number": 90, "check": "test"}, codex=True, success=False,
+           output="conclusion: failure")
+    t.tool(s, 5.05, "Read", {"file_path": "c.go"})
+    t.request(s, 5.1, "8.00")
+    t.tool(s, 6.0, "Bash", {"command": "gh pr checks 92"}, success=False)
+    t.request(s, 6.1, "16.00")
+
+    empty = "empty-ci-session"
+    t.context(empty, "emptyci")
+    t.tool(empty, 1.0, "mcp__t3-code__pull_request_read", {"number": 97})
+    t.tool(empty, 2.0, "mcp__t3-code__ci_logs", {"number": 97, "check": "test"})
+    t.request(empty, 2.1, "1.00")
+
+
+def build_repo(t):
+    s = "repo-session"
+    t.context(s, "repo")
+    t.tool(s, 1.0, "exec_command", {"cmd": "gh pr view --repo a/x 42 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "42" * 20 + '"}')
+    t.request(s, 1.1, "1.00")
+    t.tool(s, 2.0, "exec_command", {"cmd": "gh pr view --repo b/y 42"}, codex=True, output="title: other")
+    t.request(s, 2.1, "2.00")
+
+
+def build_carry(t):
+    s = "carry-session"
+    t.context(s, "carry")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 95})
+    t.tool(s, 2.0, "Bash", {"command": "go test ./..."})
+    t.response(s, 2.5, "Pushed https://github.com/o/r/pull/95 head 9595959abc.")
+    t.request(s, 2.6, "1.00")
+    t.request(s, 2.7, "0.50", source="compact")
+    t.tool(s, 3.0, "mcp__t3-code__watch_pull_request", {"url": "https://github.com/o/r/pull/95"})
+    t.response(s, 3.5, "PR https://github.com/o/r/pull/95 is ahead of main and the header is fine.")
+    t.request(s, 3.6, "2.00")
+
+    read = "read-head-session"
+    t.context(read, "readhead")
+    t.tool(read, 1.0, "pull_request_read", {"number": 96}, codex=True,
+           output='{"number": 96, "headSha": "' + "96" * 20 + '"}')
+    t.request(read, 1.1, "1.00")
+
+
+def build_ties(t):
+    s = "ties-session"
+    t.context(s, "ties")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 100}, tool_use_id="toolu_a")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 101}, tool_use_id="toolu_b")
+    t.request(s, 1.1, "1.00")
+
+
+def build_cover(t):
+    early = "cover-early"
+    t.context(early, "cover")
+    t.tool(early, 0.5, "Edit", {"file_path": "a.go"})
+    t.request(early, 2.0, "1.00")
+    t.tool(early, 4.0, "Read", {"file_path": "a.go"})
+    t.tool(early, 6.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=300000)
+    t.request(early, 6.1, "2.00")
+
+    nested = "cover-nested"
+    t.context(nested, "covernest")
+    t.tool(nested, 4.0, "Read", {"file_path": "a.go"})
+    t.tool(nested, 7.0, "Agent", {"description": "proof-check the claims", "prompt": "Re-run."}, duration_ms=300000)
+    t.tool(nested, 9.0, "Read", {"file_path": "b.go"})
+    t.tool(nested, 11.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=600000)
+
+    tie = "cover-tie"
+    t.context(tie, "covertie")
+    t.tool(tie, 4.0, "Read", {"file_path": "a.go"})
+    t.tool(tie, 7.0, "Agent", {"description": "proof-check the claims", "prompt": "Re-run."}, duration_ms=300000)
+    t.tool(tie, 9.0, "Read", {"file_path": "b.go"})
+    t.tool(tie, 12.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=600000)
+
+
+def build_exec_push(t):
+    s = "exec-push-session"
+    t.context(s, "execpush")
+    t.tool(s, 1.0, "exec_command", {"cmd": "git push"}, codex=True, output="ok")
+    t.tool(s, 2.0, "exec_command", {"cmd": "gh pr view 42 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "43" * 20 + '"}')
+    t.tool(s, 3.0, "exec", "await exec_command({cmd: 'git push'}); await exec_command({cmd: 'gh pr view 42 --json headRefOid'})",
+           codex=True, output="done", duration_ms=180000)
+    t.request(s, 3.1, "1.00")
+    t.tool(s, 5.0, "apply_patch", "*** Begin Patch", codex=True, output="ok")
+    t.tool(s, 6.0, "exec_command", {"cmd": "go test ./..."}, codex=True, output="ok")
+    t.tool(s, 7.0, "exec", "await apply_patch('...'); await exec_command({cmd: 'go test ./...'})",
+           codex=True, output="ok", duration_ms=180000)
+
+
+def build_threads(t):
+    s = "threads-session"
+    t.context(s, "threads")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_respond", {"number": 110, "reviewThreadId": "R1", "body": "Fixed in abc."})
+    t.tool(s, 2.0, "mcp__t3-code__pull_request_respond", {"number": 110, "reviewThreadId": "R1", "resolved": True})
+    t.tool(s, 3.0, "mcp__t3-code__pull_request_respond", {"number": 110, "body": "Agreed, fixed everything."})
 
 
 @unittest.skipUnless(clickhouse_local(), "clickhouse-local is not installed; the report SQL was not executed")
@@ -375,19 +528,23 @@ class PrActivityReportTest(unittest.TestCase):
         base = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3)
         telemetry = Telemetry(base)
         for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_flags, build_cited,
-                      build_mixed_ci, build_code_mode, build_deep_nesting, build_defect, build_window):
+                      build_mixed_ci, build_code_mode, build_deep_nesting, build_defect, build_window, build_after,
+                      build_failed, build_repo, build_carry, build_ties, build_cover, build_exec_push, build_threads):
             build(telemetry)
         payload = "\n".join(json.dumps(row) for row in telemetry.rows)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin=payload)
         cls.rows = cls.report("pr-activity")
+        cls.null_join_rows = cls.report("pr-activity", settings={"join_use_nulls": 1})
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.workdir, ignore_errors=True)
 
     @classmethod
-    def clickhouse(cls, query=None, *, stdin=None, multiquery=False, params=None):
+    def clickhouse(cls, query=None, *, stdin=None, multiquery=False, params=None, settings=None):
         command = [*clickhouse_local(), "--path", cls.workdir]
+        for name, value in (settings or {}).items():
+            command.append(f"--{name}={value}")
         if multiquery:
             command.append("--multiquery")
         if query is not None:
@@ -400,9 +557,9 @@ class PrActivityReportTest(unittest.TestCase):
         return result.stdout
 
     @classmethod
-    def report(cls, name):
+    def report(cls, name, settings=None):
         sql = (REPORTS / f"{name}.sql").read_text()
-        output = cls.clickhouse(sql + "\nFORMAT TSVWithNames", params={"days": DAYS})
+        output = cls.clickhouse(sql + "\nFORMAT TSVWithNames", params={"days": DAYS}, settings=settings)
         header, *lines = output.rstrip("\n").split("\n")
         columns = header.split("\t")
         return [dict(zip(columns, line.split("\t"))) for line in lines if line]
@@ -423,7 +580,8 @@ class PrActivityReportTest(unittest.TestCase):
         return sum(int(row[column]) for row in self.rows_for(project, **match))
 
     def test_requests_follow_the_activity_that_preceded_them(self):
-        self.assertEqual(self.spend("flow", pr="none", activity="new_work"), Decimal("2.10"))
+        self.assertEqual(self.spend("flow", pr="none", activity="new_work"), Decimal("2.00"))
+        self.assertEqual(self.spend("flow", pr="unknown", activity="unknown"), Decimal("0.10"))
         self.assertEqual(self.spend("flow", pr="none", activity="verification", gate="checks"), Decimal("0.50"))
         self.assertEqual(self.spend("flow", pr="none", activity="verification", gate="review"), Decimal("0.50"))
         self.assertEqual(self.spend("flow", pr="none", activity="reviewer_followup"), Decimal("2.00"))
@@ -446,6 +604,70 @@ class PrActivityReportTest(unittest.TestCase):
             f"SELECT count() FROM ai.requests WHERE ts >= now() - toIntervalDay({DAYS}) AND session_id != ''"
         ).strip())
         self.assertEqual(sum(int(row["requests"]) for row in self.rows), request_count)
+
+    def test_tokens_sessions_and_tool_only_rows_are_reported_as_measured(self):
+        self.assertEqual(int(self.one("bare")["tokens"]), 160)
+        self.assertEqual(self.one("flow", pr="none", activity="new_work")["sessions"], "1")
+        self.assertEqual(self.one("nested", activity="new_work")["api_usd"], "\\N")
+
+    def test_requests_without_a_session_are_left_out_and_missing_context_is_unattributed(self):
+        self.assertEqual(self.spend("unattributed"), Decimal("1.00"))
+        for rows in (self.rows, self.null_join_rows):
+            self.assertFalse([row for row in rows if row["project"] in ("", "\\N")])
+        self.assertEqual(sorted(map(str, self.null_join_rows)), sorted(map(str, self.rows)))
+
+    def test_the_request_after_a_push_or_create_sees_the_new_state(self):
+        self.assertEqual(self.spend("after", pr="81", head="8181818"), Decimal("1.00"))
+        self.assertEqual(self.spend("after", pr="81", head="unknown", activity="unknown"), Decimal("2.00"))
+        self.assertEqual(self.spend("after", pr="82", head="unknown", activity="unknown"), Decimal("4.00"))
+        self.assertEqual(int(self.one("after", pr="81", head="unknown")["tool_calls"]), 1)
+        self.assertEqual(self.rows_for("after", pr="82", head="unknown")[0]["tool_calls"], "0")
+
+    def test_failed_calls_change_no_pull_request_head_or_mode(self):
+        self.assertEqual(self.spend("failed", pr="90", head="unknown", activity="unknown"), Decimal("15.00"))
+        self.assertEqual(self.spend("failed", pr="92", head="unknown", activity="wait"), Decimal("16.00"))
+        self.assertEqual(self.rows_for("failed", pr="91"), [])
+        self.assertEqual(self.rows_for("failed", activity="reviewer_followup"), [])
+        self.assertEqual(self.rows_for("failed", activity="ci_repair"), [])
+        self.assertEqual(self.total("failed", "confirmed"), 0)
+
+    def test_a_ci_read_with_no_output_starts_no_repair(self):
+        self.assertEqual(self.spend("emptyci", pr="97", activity="unknown"), Decimal("1.00"))
+        self.assertEqual(self.rows_for("emptyci", activity="ci_repair"), [])
+
+    def test_switching_repositories_drops_the_head_for_the_same_number(self):
+        self.assertEqual(self.spend("repo", pr="42", head="4242424"), Decimal("1.00"))
+        self.assertEqual(self.spend("repo", pr="42", head="unknown"), Decimal("2.00"))
+
+    def test_an_assistant_head_report_keeps_the_preceding_activity(self):
+        self.assertEqual(self.spend("carry", pr="95", head="9595959", activity="verification", gate="checks"), Decimal("1.00"))
+        self.assertEqual(self.one("carry", activity="context_recovery")["gate"], "")
+        self.assertEqual(self.spend("carry", pr="95", activity="wait"), Decimal("2.00"))
+
+    def test_a_pr_read_that_returns_one_head_sets_it(self):
+        self.assertEqual(self.spend("readhead", pr="96", head="9696969"), Decimal("1.00"))
+
+    def test_events_at_the_same_instant_resolve_like_the_ordered_state(self):
+        self.assertEqual(self.spend("ties", pr="101"), Decimal("1.00"))
+
+    def test_a_request_inside_a_review_before_its_first_child_is_verification(self):
+        self.assertEqual(self.spend("cover", activity="verification", gate="review"), Decimal("3.00"))
+        self.assertEqual(self.spend("cover", activity="new_work"), Decimal("0"))
+
+    def test_a_nested_proof_check_keeps_its_own_gate(self):
+        self.assertEqual(int(self.one("covernest", gate="proof-check")["tool_calls"]), 2)
+        self.assertEqual(int(self.one("covernest", gate="review")["tool_calls"]), 2)
+        self.assertEqual(int(self.one("covertie", gate="proof-check")["tool_calls"]), 2)
+        self.assertEqual(int(self.one("covertie", gate="review")["tool_calls"]), 2)
+
+    def test_a_code_mode_wrapper_repeats_no_push_and_covers_nothing(self):
+        self.assertEqual(self.spend("execpush", pr="42", head="4343434"), Decimal("1.00"))
+        self.assertEqual(self.total("execpush", "tool_calls", activity="verification"), 1)
+
+    def test_only_thread_replies_with_a_body_decide_findings(self):
+        self.assertEqual(self.total("threads", "confirmed"), 1)
+        self.assertEqual(self.total("threads", "rejected"), 0)
+        self.assertEqual(self.total("threads", "unresolved"), 0)
 
     def test_reply_text_decides_findings_and_each_thread_counts_once(self):
         self.assertEqual(self.total("flow", "confirmed"), 1)
@@ -520,6 +742,7 @@ class PrActivityReportTest(unittest.TestCase):
         self.assertEqual(self.spend("flags", pr="10", head="unknown"), Decimal("8.00"))
         self.assertEqual(self.rows_for("flags", head="9999999"), [])
         self.assertEqual(self.spend("flags", pr="10", head="1111111"), Decimal("16.00"))
+        self.assertEqual(self.spend("flags", pr="10", head="abababa"), Decimal("32.00"))
 
     def test_ci_logs_with_passing_and_failing_words_are_neither(self):
         self.assertEqual(self.spend("mixedci", pr="71", activity="ci_repair"), Decimal("1.00"))
@@ -538,6 +761,10 @@ class PrActivityReportTest(unittest.TestCase):
     def test_a_reply_citing_an_old_head_keeps_the_current_one(self):
         self.assertEqual(self.spend("cited", pr="61", head="fffffff"), Decimal("1.00"))
         self.assertEqual(self.rows_for("cited", head="5151515"), [])
+        self.assertEqual(self.spend("cited", pr="61", head="ccccccc"), Decimal("30.00"))
+        self.assertEqual(self.rows_for("cited", head="5252525"), [])
+        self.assertEqual(self.rows_for("cited", head="6262626"), [])
+        self.assertEqual(self.rows_for("cited", pr="unknown"), [])
 
     def test_codex_code_mode_counts_only_child_minutes(self):
         row = self.one("codemode")
@@ -574,6 +801,36 @@ class PrActivityReportTest(unittest.TestCase):
         self.assertEqual(self.total("window", "tool_calls"), 0)
         self.assertEqual(self.spend("window"), Decimal("1.00"))
         self.assertEqual(self.spend("bare", pr="none", activity="new_work"), Decimal("0.50"))
+        self.assertEqual(self.total("window", "confirmed"), 0)
+        self.assertEqual(self.spend("ancient", pr="none", activity="new_work"), Decimal("1.00"))
+
+
+@unittest.skipUnless(clickhouse_local(), "clickhouse-local is not installed; the report SQL was not executed")
+class PrActivityRowCapTest(unittest.TestCase):
+    PULL_REQUESTS = 4010
+
+    def test_rows_past_the_cap_fold_into_other_and_totals_hold(self):
+        workdir = tempfile.mkdtemp(prefix="pr-activity-cap-")
+        self.addCleanup(shutil.rmtree, workdir, True)
+        PrActivityReportTest.workdir = workdir
+        PrActivityReportTest.environment = {**os.environ, "TZ": "UTC"}
+        PrActivityReportTest.clickhouse(stdin=OTEL_TABLES + SCHEMA.read_text(), multiquery=True)
+        telemetry = Telemetry(datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3))
+        telemetry.context("bulk-session", "bulk")
+        for index in range(self.PULL_REQUESTS):
+            telemetry.tool("bulk-session", index * 0.01, "mcp__t3-code__pull_request_read", {"number": 1000 + index})
+            telemetry.request("bulk-session", index * 0.01 + 0.005, "0.01")
+        PrActivityReportTest.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow",
+                                        stdin="\n".join(json.dumps(row) for row in telemetry.rows))
+        rows = PrActivityReportTest.report("pr-activity")
+        self.assertLessEqual(len(rows), 4007)
+        self.assertEqual(sum(int(row["requests"]) for row in rows), self.PULL_REQUESTS)
+        self.assertEqual(sum(int(row["tool_calls"]) for row in rows), self.PULL_REQUESTS)
+        self.assertEqual(sum(Decimal(row["api_usd"]) for row in rows), Decimal("40.10"))
+        other = [row for row in rows if row["project"] == "other"]
+        self.assertEqual(len(other), 1)
+        self.assertEqual(other[0]["pr"], "other")
+        self.assertEqual(int(other[0]["requests"]), self.PULL_REQUESTS - 4000)
 
 
 class PrActivityCommandTest(unittest.TestCase):
