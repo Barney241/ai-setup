@@ -15,7 +15,7 @@ WRAPPERS_WITH_ARGUMENT = {"timeout"}
 SEGMENT_BREAK = re.compile(r"\|\|?|&&|;|\n|\$\(|`|\(|\)")
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
-STATUS_LINE = re.compile(r"^[<*\s]*HTTP/[0-9.]+\s+(\d{3})\b", re.MULTILINE)
+STATUS_LINE = re.compile(r"^[<*\t\r\f\v ]*HTTP/[0-9.]+\s+(\d{3})\b", re.MULTILINE)
 WGET_STATUS = re.compile(r"awaiting response\.\.\.\s*(\d{3})\b")
 GRAPHQL_ERRORS = re.compile(r"\"errors\"\s*:\s*\[\s*\{")
 CONNECTION_REFUSED = re.compile(r"Connection refused|Failed to connect to|Could not connect to server|ECONNREFUSED")

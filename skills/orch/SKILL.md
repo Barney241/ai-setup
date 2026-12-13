@@ -29,8 +29,8 @@ code. Each of those is a child task. You may read:
   `maxCharsPerItem: 500`
 
 If you need to know how the code works before you can plan, send a scout: one
-`delegate_task` with `role: "research"` that answers your questions in under 40
-lines. The same goes for a failure you cannot place.
+`delegate_task` with `role: "research"`, sized as in Dispatch, that answers
+your questions in under 40 lines. The same goes for a failure you cannot place.
 
 ## 1. Plan
 
@@ -52,6 +52,7 @@ Outside a git repo use `/tmp/claude/orch/<slug>.md`.
 ```
 Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
 Decisions: one line each, with who made it
+Blockers: <task> · <blocker> · since <time> · told user yes/no
 Found: one line each
 | Task | State | Owns | Needs | childThreadId | taskId | Branch | PR @ head |
 ```
@@ -62,16 +63,20 @@ restart, read it first. It is the truth, not your memory.
 
 ## 2. Dispatch
 
-Call `orchestrator_capabilities` once, then one `delegate_task` per task:
-`isolation: "worktree"`, `mode: "async"`, a short `title`, and `target` omitted
-so the child inherits your model. Use another model only if the user asked. At
-most three children build at once, two if their gates are heavy. A scout uses
-the shared checkout.
+Use a command when it suffices. Otherwise call `orchestrator_capabilities` once.
+Use `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"` (shared for scouts)
+and explicit target ID/options. Limit builds to three, two with heavy gates.
 
-The worktree starts at your HEAD, which is rarely the right base, and leaves
-uncommitted edits out. So the brief names the base. Children get no history:
+Pick the smallest capable model. Use Haiku for scouts and simple tasks, Sonnet
+for builds, Opus only for demonstrated need at minimum sufficient effort.
+Honor user choices, required seats, fixed comparisons and provider limits.
+Report unavailable models or quota failures without retries or substitutions.
+
+Children inherit committed HEAD only, without chat history. Name the base
+and keep the exact first line below to activate child hooks.
 
 ```
+[ai-setup:orch-child v1]
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
 Goal of the epic: <one sentence>
@@ -84,14 +89,19 @@ verification and pre-PR review. You may start the subagents that review needs.
 Stay on this task. Found something else? One line in your report, no edit.
 Unclear, or the plan turns out wrong? AskUserQuestion, with your recommendation
 first. It reaches your lead. Never guess a product decision.
+On external blockers or two identical failures, immediately use AskUserQuestion:
+BLOCKED <task>; last good step; blocker; attempts; impact; recommended next step.
+Continue unaffected work after the reply. Exclude red tests you are fixing.
 Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
-GATE 1: read the code, then end your turn with a plan of 15 lines or fewer:
-approach, files, tests, how you will prove it, risks. Edit nothing yet.
+GATE 1: read the code, then end your turn with PLAN and a plan of 15 lines or
+fewer: approach, files, tests, how you will prove it, risks. Edit nothing yet.
 GATE 2: once approved, build it, prove it, get it reviewed, open the PR, tear
 down what you started, and end your turn with:
 DONE or BLOCKED; what changed (3 lines); proof: command and observed result;
 review outcome; deviations from the plan; found.
+Every turn ends with PLAN, DONE or BLOCKED, unless it only waits on your own
+delegates. Your lead sees nothing else.
 Last line, if there is a PR: PR <url>, head <sha>, checks and reviews <state>
 Every report: 30 lines or fewer, no diffs, no logs.
 ```
@@ -108,7 +118,10 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | Plan from gate 1 | Check it against the goal, the criteria and the other tasks. Reply "approved", or say what to change. |
 | Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Otherwise ask the user first. Record the decision and send it to every child it affects. |
 | Child reports DONE | Verify, below. |
-| Child reports BLOCKED or fails | Clarify, re-scope or replace it. The same failure twice means the task is wrong: send a scout or ask the user. |
+| BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
+| BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
+| Missing status, interrupted or failed | Read recent messages once. Resend once or replace. |
+| Quota, auth, outage or unavailable model | Report the missing seat. Never retry or substitute. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -123,6 +136,17 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
   have its work committed and pushed, remove its worktree so the branch is free,
   then dispatch a new child on that branch with what was tried.
 - Reviews and scouts are always a new `delegate_task`, never a send.
+
+### Blockers
+
+Keep one `Blockers:` entry per task and blocker. Notify the user once for
+delays, lost coverage or decisions, then only if impact grows. Clear on
+recovery or DONE.
+
+Only AskUserQuestion reaches the lead mid-turn. Claude hooks prompt on
+repeated access, auth, quota, network or missing-tool failures for the same
+command and nudge once on missing status. Other providers and pre-tool
+denials rely on the brief and heartbeat.
 
 ### Verify
 
