@@ -360,7 +360,7 @@ class SilentEnd(OrchChildHooks):
 
     def test_nested_session_ids_do_not_steer_the_gate(self):
         self.enlist()
-        started = {"tool_response": [{"type": "text", "text": json.dumps({"session_id": "other", "workState": "working"})}],
+        started = {"tool_response": {"session_id": "other", "workState": "working"},
                    "session_id": self.session, "tool_name": "mcp__t3-code__delegate_task", "tool_input": {"mode": "async"}}
         self.hook("PostToolUse", "orch-child.sh", json.dumps(started), tool="mcp__t3-code__delegate_task")
         self.assertIsNone(self.stop("Reviews running; T3 wakes me."))
