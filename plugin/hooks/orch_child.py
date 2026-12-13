@@ -9,10 +9,10 @@ import time
 
 MARKER = "[ai-setup:orch-child v1]"
 T3_ATTRIBUTION = re.compile(r"\[T3 Code: .*\]")
+T3_ROLE = re.compile(r"Act as the [a-z-]{1,20} sub-agent for this task\.")
 SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,80}")
 STATE_FILE = re.compile(r"([A-Za-z0-9_-]{1,80})\.json")
 PROMPT_HEAD_CHARS = 1024
-SCAN_EDGE_CHARS = 100_000
 MAX_BLOCKERS = 32
 MAX_COMMANDS_PER_BLOCKER = 8
 PRUNE_BUDGET = 64
@@ -22,6 +22,7 @@ STALE_SECONDS = 7 * 24 * 3600
 
 TRACKED_TOOL = re.compile(r"Bash|WebFetch|WebSearch|mcp__.+")
 WAITING_TOOL = re.compile(r"mcp__.+__(?:delegate_task|t3_background_wait)")
+OUTSTANDING_WORK = re.compile(r'"workState"\s*:\s*"(?:working|waiting_for_children)"')
 HTTP_STATUS = r"(?:returned error:?|status(?: code)?:?|http(?:/[\d.]+)?:?) ?"
 BLOCKERS = (
     ("access", re.compile(r"operation not permitted|permission denied|read-only file system|\beacces\b|sandbox(?:ed)? (?:denied|blocked|restriction)|blocked by (?:the )?sandbox|^bwrap:", re.I | re.M)),
@@ -30,7 +31,7 @@ BLOCKERS = (
     ("network", re.compile(r"could not resolve host|temporary failure in name resolution|connection refused|\beconnrefused\b|\benotfound\b|network is unreachable|connection timed out|failed to connect to", re.I)),
     ("missing-tool", re.compile(r"command not found|executable file not found|is not installed", re.I)),
 )
-SOFT_FAILURES = {"http_status 401": "auth", "http_status 403": "auth", "http_status 429": "quota", "connection_refused": "network"}
+SOFT_FAILURES = {"http_status 401": "auth", "http_status 403": "auth", "http_status 429": "quota"}
 RED_TESTS = re.compile(r"^(?:FAILED |FAIL:|--- FAIL|ERROR: test|not ok \d)|AssertionError|\b\d+ failed\b|failures=\d+|^Tests?:.*\bfailed\b", re.M)
 DATA_LINE = re.compile(r"^(?:[+<>@|-]|\S*\w\.[A-Za-z]\w*(?::\d+:|\(\d+,\d+\):))")
 EXIT_CODE = re.compile(r"\AExit code (\d+)")
@@ -92,7 +93,7 @@ def session_name(session_id):
 
 
 def open_private(path, flags):
-    descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
     info = os.fstat(descriptor)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
         os.close(descriptor)
@@ -107,6 +108,8 @@ def is_brief(prompt):
     lines = [line.removesuffix("\r") for line in lines]
     index = first_text_line(lines, 0)
     if index < len(lines) and T3_ATTRIBUTION.fullmatch(lines[index]):
+        index = first_text_line(lines, index + 1)
+    if index < len(lines) and T3_ROLE.fullmatch(lines[index]):
         index = first_text_line(lines, index + 1)
     return index < len(lines) and lines[index] == MARKER
 
@@ -187,7 +190,8 @@ class State:
 
     def save(self):
         draft = os.path.join(self.directory, self.name + ".tmp")
-        descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        remove(draft)
+        descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         with os.fdopen(descriptor, "w") as handle:
             json.dump(self.data, handle)
         os.replace(draft, self.path)
@@ -204,12 +208,23 @@ def prune_stale(directory):
                     continue
                 try:
                     if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
-                        for suffix in (".json", ".lock", ".tmp"):
-                            remove(os.path.join(directory, state_file.group(1) + suffix))
+                        remove_if_idle(directory, state_file.group(1), cutoff)
                 except OSError:
                     pass
     except OSError:
         return
+
+
+def remove_if_idle(directory, name, cutoff):
+    import fcntl
+    lock = open_private(os.path.join(directory, name + ".lock"), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.stat(os.path.join(directory, name + ".json"), follow_symlinks=False).st_mtime < cutoff:
+            for suffix in (".json", ".tmp", ".lock"):
+                remove(os.path.join(directory, name + suffix))
+    finally:
+        os.close(lock)
 
 
 def remove(path):
@@ -227,7 +242,7 @@ def on_prompt(payload):
     with State(session_id, create=brief) as state:
         if state.data is None:
             return
-        state.data = clean_state({})
+        state.data = clean_state({} if brief else {"blockers": state.data["blockers"]})
         state.save()
     if brief:
         prune_stale(state.directory)
@@ -259,12 +274,14 @@ def segment_executable(segment):
     return None
 
 
+def executables(command):
+    words = (segment_executable(segment) for segment in SEGMENT_BREAK.split(command))
+    return [word if EXECUTABLE_NAME.fullmatch(word) else "a command" for word in words if word and word not in SETUP_COMMANDS]
+
+
 def executable(command):
-    for segment in SEGMENT_BREAK.split(command):
-        word = segment_executable(segment)
-        if word and word not in SETUP_COMMANDS:
-            return word if EXECUTABLE_NAME.fullmatch(word) else "a command"
-    return "a command"
+    programs = executables(command) or ["a command"]
+    return next((program for program in programs if program not in EXIT_ONE_IS_AN_ANSWER), programs[0])
 
 
 def source_of(payload):
@@ -276,15 +293,19 @@ def source_of(payload):
     return tool, digest(tool + json.dumps(tool_input, sort_keys=True, default=str))
 
 
-def edges(text):
-    return text if len(text) <= 2 * SCAN_EDGE_CHARS else text[:SCAN_EDGE_CHARS] + "\n" + text[-SCAN_EDGE_CHARS:]
+def answering_program(payload):
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") != "Bash" or not isinstance(tool_input, dict):
+        return None
+    programs = executables(str(tool_input.get("command") or ""))
+    return programs[0] if len(programs) == 1 else ""
 
 
 def blocker_category(error, program):
     exit_code = EXIT_CODE.match(error)
     if program in EXIT_ONE_IS_AN_ANSWER and exit_code and exit_code.group(1) == "1":
         return None
-    text = edges(error)
+    text = error
     if RED_TESTS.search(text):
         return None
     if program is not None:
@@ -306,7 +327,7 @@ def tracked(payload):
 
 def count_blocker(data, category, source, command):
     blockers = data["blockers"]
-    key = digest(f"{category}|{source}")
+    key = digest(f"{category}|{command}")
     entry = blockers.pop(key, None) or {"count": 0, "warned": False, "commands": []}
     blockers[key] = entry
     for stale in list(blockers)[:-MAX_BLOCKERS]:
@@ -331,8 +352,7 @@ def on_failure(payload):
         if state.data is None:
             return None
         source, command = source_of(payload)
-        program = source if payload.get("tool_name") == "Bash" else None
-        category = blocker_category(str(payload.get("error") or ""), program)
+        category = blocker_category(str(payload.get("error") or ""), answering_program(payload))
         if not category:
             return None
         note = count_blocker(state.data, category, source, command)
@@ -352,17 +372,25 @@ def soft_failure_category(payload):
     return SOFT_FAILURES.get(module.soft_failure(command, stdout, stderr))
 
 
+def outstanding(payload):
+    tool_input = payload.get("tool_input")
+    if str(payload["tool_name"]).endswith("__t3_background_wait"):
+        return isinstance(tool_input, dict) and tool_input.get("waiting") is not False
+    return bool(OUTSTANDING_WORK.search(json.dumps(payload.get("tool_response"), default=str).replace('\\"', '"')))
+
+
 def on_tool(payload):
     if not tracked(payload):
         return None
     tool = str(payload["tool_name"])
+    category = soft_failure_category(payload) if tool == "Bash" else None
+    source, command = source_of(payload)
+    waiting = WAITING_TOOL.fullmatch(tool) and outstanding(payload)
     with State(str(payload["session_id"]), create=False) as state:
         if state.data is None:
             return None
-        if WAITING_TOOL.fullmatch(tool):
+        if waiting:
             state.data["waiting"] = True
-        source, command = source_of(payload)
-        category = soft_failure_category(payload) if tool == "Bash" else None
         note = None
         if category:
             note = count_blocker(state.data, category, source, command)
@@ -375,7 +403,7 @@ def on_tool(payload):
 
 
 def has_report(message):
-    return bool(REPORT_STATUS.search(edges(message)))
+    return bool(REPORT_STATUS.search(message))
 
 
 def on_stop(payload):
@@ -415,7 +443,7 @@ def report_failure(payload):
 
 def main():
     try:
-        output = run(sys.argv[1] if len(sys.argv) > 1 else "", json.load(sys.stdin))
+        output = run(sys.argv[1] if len(sys.argv) > 1 else "", json.loads(sys.stdin.buffer.read()))
     except Exception:
         return
     if output:

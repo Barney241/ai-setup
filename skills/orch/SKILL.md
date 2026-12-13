@@ -153,7 +153,7 @@ it or DONE.
 What reaches you while a child runs is its AskUserQuestion. Anything else
 arrives only when its turn ends. In a Claude child the ai-setup plugin backs
 the brief: a second access, auth, quota, network or missing-tool failure from
-the same tool prompts it to ask you, and a turn that ends without a status is
+the same command prompts it to ask you, and a turn that ends without a status is
 sent back once. A permission prompt denied before a tool runs, and Codex,
 Antigravity and other children, have only the brief, so the heartbeat is what
 catches them.

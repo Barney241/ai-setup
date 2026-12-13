@@ -51,7 +51,7 @@ class OrchChildHooks(unittest.TestCase):
     def hook(self, event, script, payload, tool=None, environment=None):
         registration = registered(event, tool, script)
         self.assertNotIn("async", registration)
-        body = payload if isinstance(payload, str) else json.dumps({"hook_event_name": event, **payload})
+        body = payload if isinstance(payload, (str, bytes)) else json.dumps({**({"session_id": None} if "session_id" in payload else {}), "hook_event_name": event, **payload})
         ours, theirs = socket.socketpair()
         with ours, theirs:
             process = subprocess.Popen(
@@ -59,7 +59,8 @@ class OrchChildHooks(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment or self.environment,
             )
             theirs.close()
-            writer = threading.Thread(target=lambda: (ours.sendall(body.encode()), ours.shutdown(socket.SHUT_WR)))
+            data = body if isinstance(body, bytes) else body.encode()
+            writer = threading.Thread(target=lambda: (ours.sendall(data), ours.shutdown(socket.SHUT_WR)))
             writer.start()
             stdout, stderr = process.communicate(timeout=20)
             writer.join()
@@ -116,6 +117,15 @@ class OptIn(OrchChildHooks):
         self.enlist('[T3 Code: the agent in T3 thread "abc" sent this message, not the user.]\n\n')
         self.assertEqual(len(self.state_files()), 1)
 
+    def test_marker_after_t3_attribution_and_role_enlists(self):
+        self.enlist('[T3 Code: the agent in T3 thread "abc" sent this message, not the user.]\n\nAct as the implementation sub-agent for this task.\n\n')
+        self.assertEqual(len(self.state_files()), 1)
+
+    def test_marker_after_a_lookalike_role_line_is_ignored(self):
+        self.prompt("Act as the implementation sub-agent for this task and more.\n" + MARKER)
+        self.prompt("Act as the test sub-agent for this task.\nAct as the test sub-agent for this task.\n" + MARKER)
+        self.assertEqual(self.state_files(), [])
+
     def test_marker_anywhere_else_is_ignored(self):
         self.prompt(f"Please review this brief:\n{MARKER}\nYou are a child session")
         self.prompt(f"> {MARKER}")
@@ -146,10 +156,14 @@ class RepeatedFailure(OrchChildHooks):
 
     def test_second_identical_blocker_prompts_escalation_once(self):
         self.assertIsNone(self.fail("git push origin a3", "fatal: Authentication failed for 'https://example.invalid/'"))
-        note = self.note(self.fail("git push -f origin a3", "remote: Permission to x denied\nfatal: Authentication failed"))
+        note = self.note(self.fail("git  push origin a3", "remote: Permission to x denied\nfatal: Authentication failed"))
         self.assertIn("auth failure from git, again", note)
         self.assertIn("Escalate to your lead now with AskUserQuestion", note)
         self.assertIsNone(self.fail("git push origin a3", "fatal: Authentication failed"))
+
+    def test_different_targets_of_one_tool_stay_apart(self):
+        self.assertIsNone(self.fail("git fetch origin", "fatal: Authentication failed"))
+        self.assertIsNone(self.fail("git push staging HEAD", "fatal: Authentication failed"))
 
     def test_quota_and_network_blockers_count(self):
         self.fail("gh api x", "HTTP 429: API rate limit exceeded")
@@ -227,13 +241,54 @@ class RepeatedFailure(OrchChildHooks):
         self.assertIsNone(self.succeed(command, stdout="200"))
         self.assertEqual(self.state()["blockers"], {})
 
-    def test_new_lead_message_resets_counts_and_warnings(self):
+    def test_successful_responses_that_mention_errors_stay_quiet(self):
+        command = "curl -sS https://status.invalid/incidents/42"
+        body = '{"resolved": true, "previous_error": "Connection refused"}'
+        self.assertIsNone(self.succeed(command, stdout=body))
+        self.assertIsNone(self.succeed(command, stdout=body))
+        self.assertEqual(self.state()["blockers"], {})
+
+    def test_lead_messages_keep_the_warning_until_recovery(self):
         self.fail("git push", "fatal: Authentication failed")
         self.assertIsNotNone(self.fail("git push", "fatal: Authentication failed"))
-        self.prompt("Lead: token fixed, retry the push.")
+        self.prompt("Lead: acknowledged, keep going on independent work.")
         self.assertIsNone(self.fail("git push", "fatal: Authentication failed"))
+        self.assertIsNone(self.fail("git push", "fatal: Authentication failed"))
+        self.succeed("git push")
+        self.fail("git push", "fatal: Authentication failed")
         self.assertIsNotNone(self.fail("git push", "fatal: Authentication failed"))
         self.assertEqual(len(self.state_files()), 1)
+
+    def test_a_new_brief_starts_clean(self):
+        self.fail("git push", "fatal: Authentication failed")
+        self.enlist()
+        self.assertIsNone(self.fail("git push", "fatal: Authentication failed"))
+
+    def test_same_failure_on_different_hosts_stays_apart(self):
+        for host in ("alpha", "beta"):
+            self.assertIsNone(self.fail(f"git push https://{host}.invalid/repo HEAD", f"fatal: Authentication failed for 'https://{host}.invalid/repo'"))
+        self.succeed("git push https://alpha.invalid/repo HEAD")
+        self.assertIsNotNone(self.fail("git push https://beta.invalid/repo HEAD", "fatal: Authentication failed"))
+
+    def test_decisive_lines_deep_inside_large_output_are_read(self):
+        red = "x\n" * 60000 + "FAILED tests/test_io.py::test_write\n" + "y\n" * 60000 + "PermissionError: permission denied"
+        for _ in range(2):
+            self.assertIsNone(self.fail("pytest tests/test_io.py", "Exit code 1\n" + red))
+
+    def test_large_whitespace_responses_classify_quickly(self):
+        started = time.monotonic()
+        for _ in range(2):
+            self.assertIsNone(self.succeed("curl -sS https://api.invalid/x", stdout="\n" * 120000))
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_concurrent_failures_are_all_counted(self):
+        commands = [f"tool{index} run" for index in range(12)]
+        workers = [threading.Thread(target=self.fail, args=(command, "fatal: Authentication failed")) for command in commands]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        self.assertEqual(len(self.state()["blockers"]), 12)
 
     def test_state_holds_no_raw_commands_or_errors(self):
         command = f"curl -H 'Authorization: Bearer {SECRET}' https://api.invalid/private-path"
@@ -244,10 +299,19 @@ class RepeatedFailure(OrchChildHooks):
             self.assertNotIn(leaked, stored)
 
     def test_wrappers_options_and_setup_resolve_the_executable(self):
-        self.fail("FOO=1 timeout -s KILL 30 env gh pr create", "gh: Bad credentials (HTTP 401)")
-        self.assertIn("from gh", self.note(self.fail("sudo -n gh pr create --fill", "gh: Bad credentials (HTTP 401)")))
-        self.fail("env -u GH_TOKEN -u GITHUB_TOKEN npm whoami", "npm error code E401\nnpm error 401 Unauthorized")
-        self.assertIn("from npm", self.note(self.fail("cd web && nice -n 5 npm whoami", "npm error code E401\nnpm error 401 Unauthorized")))
+        for command, program in (
+            ("FOO=1 timeout -s KILL 30 env gh pr create", "gh"),
+            ("sudo -n gh pr create --fill", "gh"),
+            ("env -u GH_TOKEN -u GITHUB_TOKEN npm whoami", "npm"),
+            ("cd web && nice -n 5 npm whoami", "npm"),
+        ):
+            self.fail(command, "Exit code 1\nnpm error 401 Unauthorized")
+            self.assertIn(f"from {program}", self.note(self.fail(command, "Exit code 1\nnpm error 401 Unauthorized")))
+
+    def test_exit_one_after_a_search_in_a_chain_still_counts(self):
+        command = "rg -q registry package.json && npm whoami"
+        self.assertIsNone(self.fail(command, "Exit code 1\nnpm error 401 Unauthorized"))
+        self.assertIn("auth failure from npm", self.note(self.fail(command, "Exit code 1\nnpm error 401 Unauthorized")))
 
     def test_distinct_blockers_are_capped(self):
         for index in range(40):
@@ -272,6 +336,7 @@ class SilentEnd(OrchChildHooks):
         self.enlist()
         self.assertIsNone(self.stop("x\n" * 5000 + "DONE; proof ok"))
         self.assertIsNone(self.stop("x\n" * 5000 + "DONE\n" + "y\n" * 5000))
+        self.assertIsNone(self.stop("x" * 110000 + "\nDONE\n" + "y" * 110000))
 
     def test_ambiguous_ends_are_left_alone(self):
         self.enlist()
@@ -287,10 +352,27 @@ class SilentEnd(OrchChildHooks):
 
     def test_turn_waiting_on_its_own_delegates_is_left_alone_until_woken(self):
         self.enlist()
-        self.assertIsNone(self.tool("mcp__t3-code__delegate_task", {"mode": "async"}, "started"))
+        started = [{"type": "text", "text": json.dumps({"status": "starting", "workState": "working"})}]
+        self.assertIsNone(self.tool("mcp__t3-code__delegate_task", {"mode": "async"}, started))
         self.assertIsNone(self.stop("Reviews running; T3 wakes me."))
         self.prompt("Delegated task completed: APPROVE")
         self.assertEqual(self.stop("Reviews running; T3 wakes me.")["decision"], "block")
+
+    def test_nested_session_ids_do_not_steer_the_gate(self):
+        self.enlist()
+        started = {"tool_response": [{"type": "text", "text": json.dumps({"session_id": "other", "workState": "working"})}],
+                   "session_id": self.session, "tool_name": "mcp__t3-code__delegate_task", "tool_input": {"mode": "async"}}
+        self.hook("PostToolUse", "orch-child.sh", json.dumps(started), tool="mcp__t3-code__delegate_task")
+        self.assertIsNone(self.stop("Reviews running; T3 wakes me."))
+
+    def test_finished_delegates_and_cleared_waits_do_not_excuse_a_silent_end(self):
+        self.enlist()
+        finished = [{"type": "text", "text": json.dumps({"status": "completed", "workState": "result_available"})}]
+        self.tool("mcp__t3-code__delegate_task", {"mode": "wait"}, finished)
+        self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"], "waiting": False}, "{}")
+        self.assertEqual(self.stop("Merged the review notes.")["decision"], "block")
+        self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"]}, "{}")
+        self.assertIsNone(self.stop("Tests running; I am woken when they end."))
 
 
 class NonChildSessions(OrchChildHooks):
@@ -330,6 +412,34 @@ class NonChildSessions(OrchChildHooks):
         for body in ("not json", "[1, 2]", json.dumps({"session_id": self.session, "tool_name": "Bash", "tool_input": "ls", "error": "x"})):
             self.assertIsNone(self.hook("PostToolUseFailure", "record-tool-failure.py", body, tool="Bash"))
         self.assertIsNone(self.hook("PostToolUse", "orch-child.sh", "[1, 2]", tool="Bash"))
+
+    def test_undecodable_or_null_input_exits_quietly(self):
+        self.enlist()
+        stop = json.dumps({"session_id": self.session, "last_assistant_message": "no status"})
+        self.assertIsNone(self.hook("Stop", "orch-child.sh", stop.encode().replace(b"no status", b"no \xff status")))
+        self.assertIsNone(self.hook("Stop", "orch-child.sh", stop.encode().replace(b"no status", b"DONE\x00")))
+
+    def test_marked_prompt_without_python_exits_quietly(self):
+        no_python = self.root / "no-python"
+        no_python.mkdir()
+        for program in ("bash", "cat"):
+            (no_python / program).symlink_to(shutil.which(program))
+        environment = {**self.environment, "PATH": str(no_python)}
+        self.assertIsNone(self.hook("UserPromptSubmit", "orch-child.sh", {"session_id": self.session, "prompt": MARKER}, environment=environment))
+
+    def test_special_files_at_state_paths_never_hang(self):
+        self.enlist()
+        for suffix in (".json", ".tmp", ".lock"):
+            path = self.state_directory / f"{self.session}{suffix}"
+            if path.exists():
+                path.unlink()
+            os.mkfifo(path)
+            started = time.monotonic()
+            self.assertIsNone(self.fail("git push", "fatal: Authentication failed"))
+            self.assertIsNone(self.stop("DONE"))
+            self.assertLess(time.monotonic() - started, 4)
+            path.unlink(missing_ok=True)
+            self.enlist()
 
     def test_state_directory_that_is_not_ours_is_refused(self):
         self.state_directory.write_text("")
@@ -391,6 +501,15 @@ class NonChildSessions(OrchChildHooks):
             os.utime(self.state_directory / f"{self.session}{suffix}", (stale, stale))
         self.enlist(session="fresh")
         self.assertEqual(sorted(path.name for path in self.state_directory.iterdir()), ["active.json", "active.lock", "fresh.json", "fresh.lock"])
+
+    def test_stale_state_in_use_is_kept(self):
+        self.enlist()
+        stale = time.time() - 8 * 24 * 3600
+        os.utime(self.state_directory / f"{self.session}.json", (stale, stale))
+        with open(self.state_directory / f"{self.session}.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.enlist(session="fresh")
+        self.assertIn(f"{self.session}.json", [path.name for path in self.state_directory.iterdir()])
 
 
 if __name__ == "__main__":
