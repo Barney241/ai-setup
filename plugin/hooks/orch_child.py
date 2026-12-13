@@ -21,7 +21,8 @@ LOCK_PAUSE_SECONDS = 0.025
 STALE_SECONDS = 7 * 24 * 3600
 
 TRACKED_TOOL = re.compile(r"Bash|WebFetch|WebSearch|mcp__.+")
-WAITING_TOOL = re.compile(r"mcp__.+__(?:delegate_task|t3_background_wait)")
+DELEGATE_TOOL = re.compile(r"mcp__.+__delegate_task")
+BACKGROUND_TOOL = re.compile(r"mcp__.+__t3_background_wait")
 OUTSTANDING_WORK = re.compile(r'"workState"\s*:\s*"(?:working|waiting_for_children)"')
 HTTP_STATUS = r"(?:returned error:?|status(?: code)?:?|http(?:/[\d.]+)?:?) ?"
 BLOCKERS = (
@@ -139,6 +140,7 @@ def clean_state(data):
     return {
         "blockers": {key: entry for key, entry in blockers.items() if valid_blocker(entry)},
         "waiting": data.get("waiting") is True,
+        "background": data.get("background") is True,
     }
 
 
@@ -289,7 +291,7 @@ def source_of(payload):
     tool_input = payload.get("tool_input")
     if tool == "Bash" and isinstance(tool_input, dict):
         command = str(tool_input.get("command") or "")
-        return executable(command), digest(" ".join(command.split()))
+        return executable(command), digest(str(payload.get("cwd") or "") + "\0" + " ".join(command.split()))
     return tool, digest(tool + json.dumps(tool_input, sort_keys=True, default=str))
 
 
@@ -372,10 +374,12 @@ def soft_failure_category(payload):
     return SOFT_FAILURES.get(module.soft_failure(command, stdout, stderr))
 
 
-def outstanding(payload):
+def background_waiting(payload):
     tool_input = payload.get("tool_input")
-    if str(payload["tool_name"]).endswith("__t3_background_wait"):
-        return isinstance(tool_input, dict) and tool_input.get("waiting") is not False
+    return isinstance(tool_input, dict) and tool_input.get("waiting") is not False
+
+
+def delegates_outstanding(payload):
     return bool(OUTSTANDING_WORK.search(json.dumps(payload.get("tool_response"), default=str).replace('\\"', '"')))
 
 
@@ -385,12 +389,15 @@ def on_tool(payload):
     tool = str(payload["tool_name"])
     category = soft_failure_category(payload) if tool == "Bash" else None
     source, command = source_of(payload)
-    waiting = WAITING_TOOL.fullmatch(tool) and outstanding(payload)
+    background = background_waiting(payload) if BACKGROUND_TOOL.fullmatch(tool) else None
+    waiting = DELEGATE_TOOL.fullmatch(tool) and delegates_outstanding(payload)
     with State(str(payload["session_id"]), create=False) as state:
         if state.data is None:
             return None
         if waiting:
             state.data["waiting"] = True
+        if background is not None:
+            state.data["background"] = background
         note = None
         if category:
             note = count_blocker(state.data, category, source, command)
@@ -414,7 +421,7 @@ def on_stop(payload):
     if not message.strip() or has_report(message):
         return None
     with State(session_id, create=False) as state:
-        if state.data is None or state.data["waiting"]:
+        if state.data is None or state.data["waiting"] or state.data["background"]:
             return None
     return {"decision": "block", "reason": SILENT_END_NOTE}
 

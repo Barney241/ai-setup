@@ -83,6 +83,12 @@ class OrchChildHooks(unittest.TestCase):
             "tool_input": tool_input, "tool_response": response,
         }, tool=tool_name)
 
+    def tool_in(self, cwd, command):
+        return self.hook("PostToolUse", "orch-child.sh", {
+            "session_id": self.session, "cwd": cwd, "tool_name": "Bash", "tool_use_id": "t",
+            "tool_input": {"command": command}, "tool_response": {"stdout": "ok", "stderr": ""},
+        }, tool="Bash")
+
     def succeed(self, command, stdout="ok", session=None):
         return self.tool("Bash", {"command": command}, {"stdout": stdout, "stderr": ""}, session=session)
 
@@ -264,6 +270,14 @@ class RepeatedFailure(OrchChildHooks):
         self.enlist()
         self.assertIsNone(self.fail("git push", "fatal: Authentication failed"))
 
+    def test_same_command_in_different_directories_stays_apart(self):
+        alpha = {"cwd": "/work/alpha"}
+        beta = {"cwd": "/work/beta"}
+        self.assertIsNone(self.fail("git push", "fatal: Authentication failed", **alpha))
+        self.assertIsNone(self.fail("git push", "fatal: Authentication failed", **beta))
+        self.tool_in("/work/alpha", "git push")
+        self.assertIsNotNone(self.fail("git push", "fatal: Authentication failed", **beta))
+
     def test_same_failure_on_different_hosts_stays_apart(self):
         for host in ("alpha", "beta"):
             self.assertIsNone(self.fail(f"git push https://{host}.invalid/repo HEAD", f"fatal: Authentication failed for 'https://{host}.invalid/repo'"))
@@ -372,6 +386,9 @@ class SilentEnd(OrchChildHooks):
         self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"], "waiting": False}, "{}")
         self.assertEqual(self.stop("Merged the review notes.")["decision"], "block")
         self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"]}, "{}")
+        self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"], "waiting": False}, "{}")
+        self.assertEqual(self.stop("Build finished.")["decision"], "block")
+        self.tool("mcp__t3-code__t3_background_wait", {"taskIds": ["x"]}, "{}")
         self.assertIsNone(self.stop("Tests running; I am woken when they end."))
 
 
@@ -385,11 +402,14 @@ class NonChildSessions(OrchChildHooks):
         self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_ordinary_prompts_stops_and_tools_never_start_python(self):
-        no_python = self.root / "no-python"
-        no_python.mkdir()
+        sentinel = self.root / "python-started"
+        fake = self.root / "fake-python"
+        fake.mkdir()
         for program in ("bash", "cat"):
-            (no_python / program).symlink_to(shutil.which(program))
-        environment = {**self.environment, "PATH": str(no_python)}
+            (fake / program).symlink_to(shutil.which(program))
+        (fake / "python3").write_text(f"#!{shutil.which('bash')}\n: > {sentinel}\n")
+        (fake / "python3").chmod(0o755)
+        environment = {**self.environment, "PATH": str(fake)}
         payloads = (
             ("UserPromptSubmit", None, {"session_id": self.session, "prompt": "hello"}),
             ("Stop", None, {"session_id": self.session, "last_assistant_message": "no status"}),
@@ -398,6 +418,9 @@ class NonChildSessions(OrchChildHooks):
         )
         for event, tool, payload in payloads:
             self.assertIsNone(self.hook(event, "orch-child.sh", payload, tool=tool, environment=environment))
+        self.assertFalse(sentinel.exists())
+        self.hook("UserPromptSubmit", "orch-child.sh", {"session_id": self.session, "prompt": MARKER}, environment=environment)
+        self.assertTrue(sentinel.exists())
 
     def test_sessions_are_isolated(self):
         self.enlist()

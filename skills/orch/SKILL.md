@@ -146,8 +146,9 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
 
 Every blocked wake above takes the same key, `<task> · <blocker>`. Add a
 `Blockers:` line unless the key is there. Tell the user once per key when the
-blocker delays "Done when", drops planned coverage, or needs their decision. The
-rest stays in the ledger. Delete the line when the child reports progress past
+blocker delays "Done when", drops planned coverage, or needs their decision. A
+key already in the ledger is not news: update its line, and tell the user
+again only if the impact grew. The rest stays in the ledger. Delete the line when the child reports progress past
 it or DONE.
 
 What reaches you while a child runs is its AskUserQuestion. Anything else
