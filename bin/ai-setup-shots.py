@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 try:
@@ -31,6 +34,11 @@ LARGE_CHANGE_RATIO = 0.6
 LABEL_LIMIT = 40
 PRIVATE_FILE = 0o600
 PRIVATE_DIR = 0o700
+EIGHT_BIT_MODES = ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "CMYK", "YCbCr", "LAB", "HSV")
+
+
+class UnsafeLayout(Exception):
+    pass
 
 
 class Layout:
@@ -45,6 +53,17 @@ class Layout:
     def make(self):
         for directory in (self.root, self.originals, self.previews, self.sheets, self.diffs):
             directory.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+            if directory.is_symlink() or not directory.is_dir():
+                raise UnsafeLayout(f"{directory.name} is not a plain folder")
+
+    @contextlib.contextmanager
+    def locked(self):
+        descriptor = os.open(self.root / ".lock", os.O_WRONLY | os.O_CREAT, PRIVATE_FILE)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
 
     def relative(self, path):
         return str(Path(path).relative_to(self.root))
@@ -101,21 +120,27 @@ def copy_original(layout, source):
     digest = file_sha256(source)
     suffix = sanitize(Path(source).suffix.lstrip(".")).lower()
     stem = f"{sanitize(Path(source).stem)}-{digest[:16]}"
-    counter = 0
-    while True:
-        name = f"{stem}{'' if counter == 0 else f'-{counter}'}.{suffix}"
-        destination = layout.originals / name
-        try:
-            descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
-        except FileExistsError:
-            if file_sha256(destination) == digest:
-                return destination, digest
-            counter += 1
-            continue
+    descriptor, temporary = tempfile.mkstemp(dir=layout.originals, prefix=".tmp-")
+    try:
+        copied = hashlib.sha256()
         with os.fdopen(descriptor, "wb") as target, open(source, "rb") as origin:
             for block in iter(lambda: origin.read(1 << 20), b""):
+                copied.update(block)
                 target.write(block)
-        return destination, digest
+        if copied.hexdigest() != digest:
+            raise OSError(0, "source changed while copying")
+        counter = 0
+        while True:
+            destination = layout.originals / f"{stem}{'' if counter == 0 else f'-{counter}'}.{suffix}"
+            try:
+                os.link(temporary, destination)
+                return destination, digest
+            except FileExistsError:
+                if not destination.is_symlink() and destination.is_file() and file_sha256(destination) == digest:
+                    return destination, digest
+                counter += 1
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def flatten(image):
@@ -128,16 +153,20 @@ def flatten(image):
 
 def decode(path):
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-    with Image.open(path) as opened:
-        frames = getattr(opened, "n_frames", 1)
-        opened.load()
-        image = ImageOps.exif_transpose(opened)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(path) as probe:
+            probe.verify()
+        with Image.open(path) as opened:
+            frames = getattr(opened, "n_frames", 1)
+            opened.load()
+            image = ImageOps.exif_transpose(opened)
     return image, frames
 
 
 def pixel_digest(image):
     digest = hashlib.sha256()
-    if image.mode in ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "CMYK", "YCbCr", "LAB", "HSV"):
+    if image.mode in EIGHT_BIT_MODES:
         normalized = image.convert("RGBA")
         digest.update(f"rgba:{normalized.width}x{normalized.height}:".encode())
         digest.update(normalized.tobytes())
@@ -181,7 +210,16 @@ def ingest(layout, manifest, source, label):
     entry.update(width=image.width, height=image.height, mode=image.mode, pixel_sha256=digest_of_pixels)
     if frames > 1:
         entry["warning"] = f"{frames} frames; only the first is used"
-    twin = next((other for other in manifest["images"][:-1] if other.get("pixel_sha256") == entry["pixel_sha256"] and other.get("preview")), None)
+    if image.mode not in EIGHT_BIT_MODES:
+        entry["warning"] = f"{image.mode} is previewed clipped to 8 bits"
+    twin = next(
+        (
+            other
+            for other in manifest["images"][:-1]
+            if other.get("pixel_sha256") == entry["pixel_sha256"] and other.get("preview") and (layout.root / other["preview"]).is_file()
+        ),
+        None,
+    )
     if twin:
         entry.update(status="duplicate", duplicate_of=twin["id"], preview=twin["preview"], preview_bytes=twin["preview_bytes"], scale=twin["scale"])
         return entry
@@ -276,7 +314,7 @@ def area(box):
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
-def save_crop(layout, image, box, name):
+def save_crop(layout, image, box, name, written):
     crop = image.crop(box).convert("RGBA")
     if crop.getextrema()[3][0] == 255:
         crop = crop.convert("RGB")
@@ -285,10 +323,11 @@ def save_crop(layout, image, box, name):
         crop.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
     destination = layout.diffs / name
     write_atomic(destination, lambda handle: crop.save(handle, "PNG"))
+    written.append(destination)
     return {"path": layout.relative(destination), "bytes": destination.stat().st_size, "scale": round(scale, 4)}
 
 
-def marked_overview(layout, after, boxes, name):
+def marked_overview(layout, after, boxes, name, written):
     overview = flatten(after)
     draw = ImageDraw.Draw(overview)
     for box in boxes:
@@ -298,13 +337,17 @@ def marked_overview(layout, after, boxes, name):
         overview.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
     destination = layout.diffs / name
     write_atomic(destination, lambda handle: overview.save(handle, "JPEG", quality=JPEG_QUALITY))
+    written.append(destination)
     return {"path": layout.relative(destination), "bytes": destination.stat().st_size}
 
 
-def compare(layout, before_entry, after_entry, name, tolerance):
+def compare(layout, before_entry, after_entry, name, tolerance, written, index):
     record = {"name": sanitize(name), "before": before_entry["id"], "after": after_entry["id"], "tolerance": tolerance}
     if before_entry.get("pixel_sha256") == after_entry.get("pixel_sha256"):
         record["status"] = "no-change"
+        return record
+    if before_entry["mode"] not in EIGHT_BIT_MODES or after_entry["mode"] not in EIGHT_BIT_MODES:
+        record.update(status="fallback", reason="unsupported-mode", modes=[before_entry["mode"], after_entry["mode"]], full_previews=[before_entry["preview"], after_entry["preview"]])
         return record
     before, _ = decode(layout.root / before_entry["orig"])
     after, _ = decode(layout.root / after_entry["orig"])
@@ -323,14 +366,14 @@ def compare(layout, before_entry, after_entry, name, tolerance):
     if sum(area(box) for box in padded) > LARGE_CHANGE_RATIO * after.width * after.height:
         record.update(status="fallback", reason="large-change", changed_ratio=round(changed_area / (after.width * after.height), 4), full_previews=[before_entry["preview"], after_entry["preview"]])
         return record
-    stem = record["name"]
+    stem = f"{free_diff_index(layout, index):02d}-{record['name']}"
     record["status"] = "changed"
-    record["overview"] = marked_overview(layout, after, padded, f"{stem}-overview.jpg")
+    record["overview"] = marked_overview(layout, after, padded, f"{stem}-overview.jpg", written)
     record["regions"] = [
         {
             "box": list(box),
-            "before": save_crop(layout, before, box, f"{stem}-r{index}-before.png"),
-            "after": save_crop(layout, after, box, f"{stem}-r{index}-after.png"),
+            "before": save_crop(layout, before, box, f"{stem}-r{index}-before.png", written),
+            "after": save_crop(layout, after, box, f"{stem}-r{index}-after.png", written),
         }
         for index, box in enumerate(padded, 1)
     ]
@@ -344,15 +387,17 @@ def parse_shot(argument):
     return path, label
 
 
-def public(entry):
-    return {key: value for key, value in entry.items() if not key.startswith("_")}
+def evidence_gaps(manifest):
+    gaps = [entry for entry in manifest["images"] if entry["status"] not in ("ok", "duplicate")]
+    gaps += [record for record in manifest["diffs"] if record["status"] == "insufficient"]
+    return gaps + manifest.get("errors", [])
 
 
-def finish(layout, manifest, entries, verdict_lines):
+def finish(layout, manifest, entries, verdict_lines, problems=()):
     for entry in entries:
         entry.pop("_preview_image", None)
     bad = [entry for entry in entries if entry["status"] not in ("ok", "duplicate")]
-    manifest["status"] = "insufficient" if bad else "ok"
+    manifest["status"] = "insufficient" if evidence_gaps(manifest) else "ok"
     try:
         save_manifest(layout, manifest)
     except OSError as error:
@@ -362,8 +407,12 @@ def finish(layout, manifest, entries, verdict_lines):
         print(line)
     for entry in bad:
         print(f"INSUFFICIENT {entry['label']}: {entry.get('reason', entry['status'])} (original kept: {entry.get('orig', 'no')})")
+    for problem in problems:
+        print(f"INSUFFICIENT {problem}")
+    if manifest["status"] == "insufficient" and not bad and not problems:
+        print("manifest still insufficient: earlier failures in this proof folder")
     print(f"manifest: {layout.manifest}")
-    return EXIT_INSUFFICIENT if bad else EXIT_OK
+    return EXIT_INSUFFICIENT if bad or problems else EXIT_OK
 
 
 def preview_lines(entries):
@@ -376,37 +425,52 @@ def preview_lines(entries):
     ]
 
 
-def run_add(arguments):
-    layout = Layout(arguments.out)
-    layout.make()
+def run_add(arguments, layout):
     manifest = load_manifest(layout)
     entries = [ingest(layout, manifest, *parse_shot(shot)) for shot in arguments.shots]
-    sheets = [] if arguments.no_sheet or PIL is None else make_sheets(layout, manifest, entries)
+    problems = []
+    sheets = []
+    if not arguments.no_sheet and PIL is not None:
+        try:
+            sheets = make_sheets(layout, manifest, entries)
+        except Exception as error:
+            reason = getattr(error, "strerror", None) or type(error).__name__
+            manifest.setdefault("errors", []).append({"step": "sheet", "reason": reason})
+            problems.append(f"sheet: {reason} (previews kept)")
     lines = preview_lines(entries) + [f"sheet: {sheet['path']} {sheet['bytes']}B" for sheet in sheets]
-    return finish(layout, manifest, entries, lines)
+    return finish(layout, manifest, entries, lines, problems)
 
 
-def run_diff(arguments):
-    layout = Layout(arguments.out)
-    layout.make()
+def run_diff(arguments, layout):
     manifest = load_manifest(layout)
     entries = [
         ingest(layout, manifest, arguments.before, arguments.name + "-before"),
         ingest(layout, manifest, arguments.after, arguments.name + "-after"),
     ]
     lines = preview_lines(entries)
+    problems = []
     if all(entry["status"] in ("ok", "duplicate") for entry in entries):
         for entry in entries:
             entry.pop("_preview_image", None)
+        written = []
         try:
-            record = compare(layout, entries[0], entries[1], arguments.name, arguments.tolerance)
+            record = compare(layout, entries[0], entries[1], arguments.name, arguments.tolerance, written, len(manifest["diffs"]) + 1)
         except Exception as error:
-            record = {"name": sanitize(arguments.name), "status": "insufficient", "reason": f"compare-failed: {type(error).__name__}"}
-            entries[1] = dict(entries[1], status="output-failed", reason=record["reason"])
-            manifest["images"][-1] = entries[1]
+            for path in written:
+                path.unlink(missing_ok=True)
+            reason = f"compare-failed: {getattr(error, 'strerror', None) or type(error).__name__}"
+            record = {"name": sanitize(arguments.name), "before": entries[0]["id"], "after": entries[1]["id"], "status": "insufficient", "reason": reason}
+            problems.append(f"diff {record['name']}: {reason}")
         manifest["diffs"].append(record)
         lines.append(diff_line(record))
-    return finish(layout, manifest, entries, lines)
+    return finish(layout, manifest, entries, lines, problems)
+
+
+def free_diff_index(layout, start):
+    index = start
+    while any(layout.diffs.glob(f"{index:02d}-*")):
+        index += 1
+    return index
 
 
 def diff_line(record):
@@ -439,7 +503,14 @@ def build_parser():
 
 def main(argv=None):
     arguments = build_parser().parse_args(argv)
-    return arguments.run(arguments)
+    layout = Layout(arguments.out)
+    try:
+        layout.make()
+        with layout.locked():
+            return arguments.run(arguments, layout)
+    except (UnsafeLayout, OSError) as error:
+        print(f"INSUFFICIENT proof folder unusable: {getattr(error, 'strerror', None) or error}", file=sys.stderr)
+        return EXIT_INSUFFICIENT
 
 
 if __name__ == "__main__":

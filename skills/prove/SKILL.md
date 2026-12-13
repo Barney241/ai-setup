@@ -76,9 +76,10 @@ key viewports and auth states when responsive/auth behavior changed.
 
 Never read a raw screenshot. Run `ai-setup-shots add <proof>/shots LABEL=PNG...`
 (originals kept, `≤1024px` previews, pixel dedupe, labeled sheet) and
-`ai-setup-shots diff <proof>/shots BEFORE AFTER` (changed-region crops, or full
-previews when sizes differ or most of the page changed). Read only the paths it
-prints. Exit 3 means evidence is insufficient (missing Pillow, unreadable file,
+`ai-setup-shots diff <proof>/shots BEFORE AFTER --name VARIANT` (changed-region
+crops, or full previews when sizes, modes or most of the page differ). Read only
+the previews, sheets and crops it prints (paths are inside the proof folder),
+never `orig/`. Exit 3 means evidence is insufficient (missing Pillow, unreadable file,
 failed write): fix it or report it, never call it a pass. Show screenshots to
 the user by absolute path and attach them to the PR when the harness can upload.
 
