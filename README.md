@@ -91,6 +91,36 @@ and every other key stays untouched. Nothing is ever removed. `ai-setup doctor`
 reports a host that has drifted. A project's own `.claude/settings.json` still
 wins over these defaults.
 
+## Context probe
+
+`bin/context-probe.py` measures what a fresh Claude Code session loads from this
+checkout's harness: global rules, skill and agent metadata, managed settings,
+plugin and hooks. It builds a throwaway config folder from the checkout, so the
+installed setup is never loaded or changed (only its auth keys are read, in
+memory), and checks one profile, an empty directory with Opus.
+
+- `bin/context-probe.py run --base origin/main` skips when no harness path changed.
+  Otherwise it runs `/context` and three one-turn "Reply with OK only." requests,
+  then compares the cache-inclusive first-request input median and the loaded
+  context with `tests/context-probe/baseline.json`.
+- `bin/context-probe.py changed` lists the harness paths that would trigger a run.
+- `bin/context-probe.py rebaseline` rewrites the baseline. Run it on the base
+  revision after a Claude Code upgrade, then commit it.
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `FAIL` | 1 | an instruction, skill (built-in ones too), agent, tool or SessionStart hook (by script name) went missing, settings were rejected or unreadable, or tokens grew past tolerance (2%, at least 500). Fix the candidate, or rebaseline when the removal is intended |
+| `UNVERIFIED` | 3 | something loaded from outside the candidate (counted by source; names, paths and hosts are kept out of the output), or the change touches what the overlay cannot load (marketplace manifest, other enabled plugins). Check those by hand in a fresh session |
+| `INSUFFICIENT_DATA` | 3 | no auth, fewer than three good runs (the exit and first stderr line are shown), missing usage, unreadable `/context`, or a different CLI version, model or account kind than the baseline. Fix access, or rebaseline on the base revision |
+| `PASS` / `SKIPPED` | 0 | every check held, or no harness path changed |
+
+Live runs need network access to the model endpoint, so run them outside the
+sandbox. Auth must be a token or API key in the environment or the installed
+`settings.json`; OAuth-only accounts report `INSUFFICIENT_DATA`. The candidate's
+hooks run with that auth, so probe only checkouts you trust. T3 sessions are
+not measured. `python3 -m unittest tests.test_context_probe` checks the same
+logic offline against a fake `claude`.
+
 ## More Claude accounts
 
 `ai-setup claude-account add work --email me@company.com` gives a second Claude

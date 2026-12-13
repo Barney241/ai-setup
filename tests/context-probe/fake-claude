@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+TOOLS = ["Bash", "Edit", "Read", "Skill", "Task", "Write"]
+BUILT_IN_SKILLS = ["simplify"]
+
+
+def option(name):
+    if name in sys.argv:
+        return sys.argv[sys.argv.index(name) + 1]
+    return None
+
+
+def scenario():
+    path = os.environ.get("FAKE_CLAUDE_SCENARIO")
+    if not path:
+        return {}, 0
+    if "/context" in sys.argv:
+        return json.loads(Path(path).read_text()), 0
+    counter = Path(path + ".count")
+    index = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(index))
+    return json.loads(Path(path).read_text()), index
+
+
+plan, run_index = scenario()
+this_run = plan.get("runs", {}).get(str(run_index), {})
+if "--no-session-persistence" not in sys.argv or "--plugin-dir" not in sys.argv:
+    print("fake claude: probe must pass --no-session-persistence and --plugin-dir", file=sys.stderr)
+    sys.exit(2)
+time.sleep(plan.get("context_sleep", 0) if "/context" in sys.argv else this_run.get("sleep", 0))
+config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+plugin = Path(option("--plugin-dir")).resolve()
+imported = [line[1:].strip() for line in (config / "CLAUDE.md").read_text().splitlines() if line.startswith("@")]
+memory = [str(config / "CLAUDE.md")] + [path for path in imported if Path(path).is_file()]
+skills = sorted(entry.name for entry in (config / "skills").iterdir() if (entry / "SKILL.md").is_file())
+agents = sorted(entry.stem for entry in (config / "agents").glob("*.md"))
+tools = [tool for tool in TOOLS if tool not in (option("--disallowedTools"), this_run.get("drop_tool"))]
+hooks_file = plugin / "hooks" / "hooks.json"
+hooks = json.loads(hooks_file.read_text())["hooks"].get("SessionStart", []) if hooks_file.exists() else []
+settings = json.loads((config / "settings.json").read_text())
+if any(key.startswith("ANTHROPIC_") for key in settings.get("env") or {}):
+    print("fake claude: overlay settings hold auth", file=sys.stderr)
+    sys.exit(9)
+manifest = plugin / ".claude-plugin" / "plugin.json"
+plugin_name = json.loads(manifest.read_text())["name"] if manifest.exists() else "ai-setup"
+settings_ok = "rejectedByFakeClaude" not in settings and settings.get("advisorModel", "") is not None
+skill_tokens = 40 * len(skills)
+memory_tokens = sum(len(Path(path).read_text()) // 4 for path in memory)
+
+if "/context" in sys.argv:
+    if not settings_ok:
+        print("These settings did not load, so nothing in them is in effect", file=sys.stderr)
+    rows = "\n".join(f"| User | {path} | 10 |" for path in memory)
+    skill_rows = "\n".join(f"| {name} | User | ~40 |" for name in skills)
+    skill_rows += "".join(f"\n| {name} | Built-in | ~60 |" for name in BUILT_IN_SKILLS if not plan.get("no_builtin"))
+    if plan.get("project_skill"):
+        skill_rows += "\n| repo-only | Project | ~40 |"
+    agent_rows = "\n".join(f"| {name} | User | 36 |" for name in agents)
+    system_tools = "unavailable" if plan.get("context_unreadable") else "16k"
+    print(f"""## Context Usage
+
+**Model:** claude-test-1
+
+### Estimated usage by category
+
+| Category | Tokens | Percentage |
+|----------|--------|------------|
+| System prompt | 1.5k | 0.8% |
+| System tools | {system_tools} | 8% |
+| System tools (deferred) | 13k | 6% |
+| Memory files | {memory_tokens} | 1% |
+| Skills | {skill_tokens} | 1% |
+| Free space | 150k | 75% |
+
+### Memory Files
+
+| Type | Path | Tokens |
+|------|------|--------|
+{rows}
+
+### Skills
+
+| Skill | Source | Tokens |
+|-------|--------|--------|
+{skill_rows}
+
+### Custom Agents
+
+| Agent Type | Source | Tokens |
+|------------|--------|--------|
+{agent_rows}
+""")
+    sys.exit(plan.get("context_exit", 0))
+
+total = 20000 + memory_tokens + skill_tokens + this_run.get("extra_tokens", 0)
+plugins = [{"name": "cc-plugin-verbs", "path": "builtin", "source": "cc-plugin-verbs@builtin"}]
+if not this_run.get("skip_plugin"):
+    plugins.append({"name": plugin_name, "path": str(plugin), "source": f"{plugin_name}@inline"})
+if plan.get("extra_plugin"):
+    plugins.append({"name": "elsewhere", "path": "/opt/elsewhere", "source": "elsewhere@market"})
+events = [
+    {"type": "system", "subtype": "init", "model": this_run.get("model", "claude-test-1"),
+     "claude_code_version": this_run.get("version", "9.9.9"), "tools": tools, "plugins": plugins},
+]
+events += [{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart",
+            "outcome": this_run.get("hook_outcome", "success")}
+           for entry in hooks for _ in entry.get("hooks", [])][:this_run.get("hooks_seen")]
+events += [
+    {"type": "assistant", "message": {"usage": {"input_tokens": 2, "cache_creation_input_tokens": total - 2,
+                                                  "cache_read_input_tokens": 0}}},
+    {"type": "result", "subtype": "success", "is_error": this_run.get("is_error", False), "result": "OK",
+     "usage": {"input_tokens": 2, "cache_creation_input_tokens": total - 2, "cache_read_input_tokens": 0}},
+]
+lines = [json.dumps(event) for event in events]
+if plan.get("null_event"):
+    lines.insert(0, "null")
+print("\n".join(lines))
+if this_run.get("stderr"):
+    print(this_run["stderr"], file=sys.stderr)
+sys.exit(this_run.get("exit", 0))

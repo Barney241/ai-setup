@@ -15,7 +15,7 @@ Run against the requested window (default 7d for weekly runs, 30d for full audit
 
 1. **Totals, weekly/daily trend & quota walls:** `ai.requests` grouped by week, day, `agent`, `model` (note `$0` Claude days where limits were hit) and Pareto session cost buckets (`>=100`, `50-100`, `10-50`, `2-10`, `<2`).
 2. **Project attribution check:** list top projects by `sum(cost_usd)` — flag worktree-basename misattributions (e.g. `t3-*`, branch names) where `session_context.project` failed to map to the git repo.
-3. **Turn-1 initial context regression check & context buckets:** run `ai-setup report initial-context 7` (compare `p50`/`p90` vs prior 7d per project against the **≤30k CLI / ≤35k T3** budget; also run a live probe `claude -p "reply with ok" --max-turns 1 --output-format json` in a fresh worktree and `claude -p "/context"` to catch `AGENTS.md`, skill, or MCP connector leaks). Split cost across buckets:
+3. **Turn-1 initial context regression check & context buckets:** run `ai-setup report initial-context 7` (compare `p50`/`p90` vs prior 7d per project against the **≤30k CLI / ≤35k T3** budget; in the candidate ai-setup checkout run `bin/context-probe.py run --base origin/main` outside the sandbox to catch lost instructions, skills, agents, tools or hooks; a bare `claude -p /context` sees only the installed harness, so it does not verify a candidate change). Split cost across buckets:
    - `source = 'compact'`
    - `source LIKE 'agent:custom%'` vs `agent:builtin%`
    - **Uncached `advisor` spikes:** `input_tokens >= 4 AND cached_tokens > 250000 AND cost_usd > 0.5`
