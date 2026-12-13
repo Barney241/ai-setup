@@ -40,6 +40,7 @@ Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill
 | Where the time goes | report `timings` |
 | Initial Turn-1 context by project | report `initial-context` |
 | Spend and tokens by workflow phase | report `phases` |
+| Spend by PR, revision and activity | report `pr-activity` |
 | Slow tests, builds, commands | report `slow-commands` |
 
 Custom SQL goes against these views. All carry `ts`, `host`, `agent`,
@@ -83,5 +84,14 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   dominate the `blockers` and `timings` totals.
 - `one_prompt_sessions` in the `skills` report is a proxy for needing no human
   help. It is not proof of a merged PR.
+- `pr-activity` groups spend by PR, head, activity and gate. Missing evidence
+  stays `unknown`. Pushes clear the head. Repo switches clear both PR and head.
+  PR numbers can overlap across repos.
+- Check `ambiguous_calls` for possible repeats. Overlapping calls can skew
+  `tool_minutes`. The innermost active review or proof sets the gate.
+- Finding labels use the latest successful `pull_request_respond` wording.
+  They can misclassify replies and miss `gh pr comment`. Missing CI output
+  gives no signal. Rows beyond the top 4,000 by cost roll into `other`.
+
 - Prompts and tool output are stored with common secret formats masked. The
   masking is best effort, so do not paste raw rows into PRs or public places.
