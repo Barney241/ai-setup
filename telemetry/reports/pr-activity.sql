@@ -88,10 +88,14 @@ signals AS
                 extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)(?:\\s+(?:-[\\w-]+(?:=\\S+)?|[^\\s\\d#;&|\\\\-][^\\s;&|\\\\]*))*\\s+#?(\\d+)(?:[\\s;&|)"\'\\\\]|$)'),
             ''
         ) AS pr_seen,
+        coalesce(
+            nullIf(extract(tool_input, 'gh\\s+pr\\s+view(?:\\s+(?:-[\\w-]+(?:=\\S+)?|[^\\s\\d#;&|\\\\-][^\\s;&|\\\\]*))*\\s+#?(\\d+)(?:[\\s;&|)"\'\\\\]|$)'), ''),
+            extract(tool_input, 'gh\\s+pr\\s+view\\s+(?:-[\\w-]+(?:=\\S+)?\\s+)*https?://github\\.com/[^/\\s"]+/[^/\\s"]+/pull/(\\d+)')
+        ) AS viewed_pr,
         if(countMatches(tool_input, 'gh\\s+pr\\s+view') = 1 AND countMatches(tool_output, '"headRefOid"') = 1,
             extract(tool_output, '"headRefOid"\\s*:\\s*"([0-9a-f]{40})"'), '') AS view_sha,
-        match(tool_output, '(?i)\\b(success|successful|passed|pass)\\b')
-            AND NOT match(tool_output, '(?i)\\b(fail|failed|failure|failing|error|errors|cancelled|timed out)\\b') AS shows_green,
+        match(tool_output, '(?i)\\b(success|successful|passed|pass)\\b') AS shows_pass,
+        match(tool_output, '(?i)\\b(fail|failed|failure|failing|error|errors|cancelled|timed out)\\b') AS shows_fail,
         skill IN ('sol-loop', 'council', 'precision-review', 'review-pr', 'review-checklist', 'proof-check')
             OR ((is_agent OR match(tool_name, '(delegate_task|spawn_agent)$'))
                 AND match(opening, '\\b(review|reviewer|sol-loop|council|precision-review|proof-check)\\b')) AS is_review_launch,
@@ -111,9 +115,11 @@ evidence AS
     SELECT
         *,
         tool_ok AND (match(tool_name, '(ci_logs|ci_rerun)$') OR (is_shell AND match(tool_input, 'gh\\s+run\\s+(view|rerun)'))) AS is_ci,
-        is_ci AND shows_green AND NOT match(tool_name, 'ci_rerun$') AND NOT match(tool_input, 'gh\\s+run\\s+rerun') AS is_green_ci,
+        is_ci AND NOT match(tool_name, 'ci_rerun$') AND NOT match(tool_input, 'gh\\s+run\\s+rerun') AS is_ci_read,
+        is_ci_read AND shows_pass AND NOT shows_fail AS is_green_ci,
+        is_ci_read AND shows_pass AND shows_fail AS is_mixed_ci,
         multiIf(
-            pr_seen NOT IN ('', 'pending') AND is_shell AND tool_ok AND match(tool_input, 'gh\\s+pr\\s+view') AND view_sha != '', pr_seen,
+            pr_seen NOT IN ('', 'pending') AND is_shell AND tool_ok AND viewed_pr = pr_seen AND view_sha != '', pr_seen,
             linked_sha != '', linked_pr,
             ''
         ) AS rev_pr,
@@ -124,6 +130,7 @@ evidence AS
                 OR (match(tool_name, 'pull_request_read$') AND match(tool_input, '(?i)thread|review|comment'))
                 OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+view[^|;&]*--comments|pulls/\\d+/(comments|reviews)')), 'review',
             is_green_ci, 'green',
+            is_mixed_ci, 'unclear',
             is_ci, 'ci',
             ''
         ) AS signal,
@@ -156,16 +163,21 @@ spans AS
 ),
 parents AS
 (
-    SELECT s.session_id AS session_id, s.wrapper_key AS call_key, true AS has_children
-    FROM spans AS s
-    ASOF JOIN
+    SELECT DISTINCT session_id, call_key, true AS has_children
+    FROM
     (
-        SELECT session_id, at, call_key, toInt128(toUnixTimestamp64Nano(at)) * 2 + is_wrapper AS position
-        FROM evidence
-        WHERE is_call
-    ) AS e
-        ON s.session_id = e.session_id AND toInt128(toUnixTimestamp64Nano(s.started)) * 2 <= e.position
-    WHERE e.call_key != s.wrapper_key AND e.at <= s.finished
+        SELECT s.session_id AS session_id, s.wrapper_key AS call_key
+        FROM spans AS s
+        ASOF JOIN (SELECT session_id, at, at - toIntervalMillisecond(tool_ms) AS child_start FROM evidence WHERE is_call AND NOT is_wrapper) AS e
+            ON s.session_id = e.session_id AND s.started <= e.child_start
+        WHERE e.at <= s.finished
+        UNION ALL
+        SELECT s.session_id, s.wrapper_key
+        FROM spans AS s
+        ASOF JOIN (SELECT session_id, at, at - toIntervalMillisecond(tool_ms) AS child_start FROM evidence WHERE is_wrapper) AS e
+            ON s.session_id = e.session_id AND s.started < e.child_start
+        WHERE e.at <= s.finished
+    )
 ),
 covered AS
 (
@@ -295,7 +307,7 @@ replies AS
         *,
         match(tool_input, '(?i)\\b(declin\\w*|won\'?t fix|wontfix|not a bug|not an issue|not applicable|false positive|by design|intentional(ly)?|disagree|no change (needed|made)|out of scope|works as intended|not changing)\\b') AS says_rejected,
         match(tool_input, '(?i)\\b(fixed|addressed|good catch|you\'re right|agreed|corrected)\\b')
-            AND NOT match(tool_input, '(?i)(\\b(not|never|isnt|wasnt|hasnt|havent|didnt|wont|will|to|needs?|yet)|n\'t)\\s+(?:(?:yet|be|been|get|got|being|it|this|that)\\s+)*(fixed|addressed|corrected)\\b') AS says_confirmed,
+            AND NOT match(tool_input, '(?i)(\\b(not|never|isnt|wasnt|hasnt|havent|didnt|wont|will|to|needs?|yet|should|would|could|must|can|may|might|shall)|n\'t)\\s+(?:(?:yet|be|been|get|got|being|it|this|that)\\s+)*(fixed|addressed|corrected)\\b') AS says_confirmed,
         row_number() OVER (
             PARTITION BY coalesce(nullIf(extract(tool_input, '"reviewThreadId"\\s*:\\s*"([^"]+)"'), ''), concat(session_id, call_key))
             ORDER BY at DESC, call_key DESC

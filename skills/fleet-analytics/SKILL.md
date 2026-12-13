@@ -89,11 +89,13 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   `context_recovery` or `unknown`. `unknown` is work on a PR with no review or
   CI signal since its last push. It is kept rather than guessed. CI logs that
   show only passing results count as `verification`, not `ci_repair`, and end
-  any earlier review or repair mode, so what follows is `unknown`.
+  any earlier review or repair mode, so what follows is `unknown`. Logs with
+  both passing and failing words, such as a passing job named `failure-tests`,
+  count as `unknown` and also end the mode.
 - `pr` is `none` before any PR. It is `unknown` after a PR is created, or
   after one command names several PRs, until a later call names one number.
-- `head` comes only from a `gh pr view` of that PR, when the command holds one
-  view and returns one `headRefOid`, or from an assistant message or tool
+- `head` comes only from a `gh pr view` that names that PR by number or link,
+  when the command holds one view and returns one `headRefOid`, or from an assistant message or tool
   output that pairs the PR link with a head SHA. What the agent writes into a
   reply or command never sets it, and neither does a cited commit. It is
   `unknown` after each successful push until new evidence appears.
@@ -102,15 +104,16 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   Codex calls without an id count separately unless timestamp, input, output
   and outcome all match. Merged replays and calls in the same second with the
   same input are counted in `ambiguous_calls`.
-- `tool_minutes` excludes a wrapper's own time when its children appear,
-  including a child that finishes with it. Wrappers are `Agent`, `Task` and
+- `tool_minutes` excludes a wrapper's own time when a call starts inside it
+  and finishes by its end, including one that finishes with it. Wrappers are `Agent`, `Task` and
   Codex code-mode `exec`. Everything inside a review or proof wrapper, at any
   depth, counts as `verification`. Parallel wrappers that overlap are each
   treated as having children.
 - `confirmed`, `rejected` and `unresolved` come from the text of the newest
   successful `pull_request_respond` reply in each thread, never from commits or
-  tool names. A negated or future fix ("not fixed yet", "will be addressed")
-  is not confirmed. `gh pr comment` replies are not read. Failed creates,
+  tool names. A negated or planned fix ("not fixed yet", "should be
+  addressed") is not confirmed. Matching is by wording, so an unusual phrasing
+  can still be misread. `gh pr comment` replies are not read. Failed creates,
   pushes and replies are ignored.
 - `pr-activity` returns thousands of rows over a month. The query user may cut
   results past 5000 rows without an error, so on long windows check that its

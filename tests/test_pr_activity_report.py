@@ -263,6 +263,12 @@ def build_flags(t):
     t.tool(s, 5.0, "exec_command", {"cmd": "gh pr view --repo o/r 9 --json headRefOid"}, codex=True,
            output='{"headRefOid":"' + "e" * 40 + '"}')
     t.request(s, 5.1, "4.00")
+    t.tool(s, 6.0, "exec_command", {"cmd": "gh pr view --json headRefOid; gh pr checks 10"}, codex=True,
+           output='{"headRefOid":"' + "9" * 40 + '"}\nall checks passing')
+    t.request(s, 6.1, "8.00")
+    t.tool(s, 7.0, "exec_command", {"cmd": "gh pr view https://github.com/o/r/pull/10 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "1" * 40 + '"}')
+    t.request(s, 7.1, "16.00")
 
 
 def build_cited(t):
@@ -275,6 +281,19 @@ def build_cited(t):
            {"number": 61, "reviewThreadId": "C1", "body": "Round one was https://github.com/o/r/pull/61 head 5151515, now gone."})
     t.tool(s, 3.05, "Edit", {"file_path": "a.go"})
     t.request(s, 3.1, "1.00")
+
+
+def build_mixed_ci(t):
+    s = "mixed-ci-session"
+    t.context(s, "mixedci")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 71})
+    t.tool(s, 2.0, "mcp__t3-code__ci_logs", {"number": 71, "check": "test"}, codex=True,
+           output="conclusion: failure\ntests failed")
+    t.request(s, 2.1, "1.00")
+    t.tool(s, 3.0, "mcp__t3-code__ci_logs", {"number": 71, "check": "failure-tests"}, codex=True,
+           output="job failure-tests\nconclusion: success")
+    t.tool(s, 3.05, "Read", {"file_path": "a.go"})
+    t.request(s, 3.1, "2.00")
 
 
 def build_code_mode(t):
@@ -290,6 +309,16 @@ def build_code_mode(t):
     t.tool(tie, 10.0, "Agent", {"description": "Explore the layout", "prompt": "Map it."}, duration_ms=120000)
     t.tool(tie, 20.0, "Read", {"file_path": "a.go"}, duration_ms=60000)
     t.tool(tie, 20.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=120000)
+
+    overlap = "overlap-session"
+    t.context(overlap, "overlap")
+    t.tool(overlap, 3.0, "Read", {"file_path": "big.log"}, duration_ms=120000)
+    t.tool(overlap, 3.5, "Agent", {"description": "Quick lookup", "prompt": "Answer."}, duration_ms=60000)
+
+    outer = "outer-only-session"
+    t.context(outer, "outeronly")
+    t.tool(outer, 5.0, "Agent", {"description": "Quick lookup", "prompt": "Answer."}, duration_ms=60000)
+    t.tool(outer, 6.0, "Agent", {"description": "Plan the change", "prompt": "Delegate a lookup."}, duration_ms=180000)
 
 
 def build_deep_nesting(t):
@@ -320,6 +349,8 @@ def build_defect(t):
            {"number": 5, "reviewThreadId": "D3", "body": "Agreed, but not fixed yet."})
     t.tool(s, 8.0, "mcp__t3-code__pull_request_respond",
            {"number": 5, "reviewThreadId": "D4", "body": "This hasn't been addressed yet."})
+    t.tool(s, 9.0, "mcp__t3-code__pull_request_respond",
+           {"number": 5, "reviewThreadId": "D5", "body": "Good catch, this should be fixed tomorrow."})
 
 
 def build_window(t):
@@ -344,7 +375,7 @@ class PrActivityReportTest(unittest.TestCase):
         base = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3)
         telemetry = Telemetry(base)
         for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_flags, build_cited,
-                      build_code_mode, build_deep_nesting, build_defect, build_window):
+                      build_mixed_ci, build_code_mode, build_deep_nesting, build_defect, build_window):
             build(telemetry)
         payload = "\n".join(json.dumps(row) for row in telemetry.rows)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin=payload)
@@ -424,7 +455,7 @@ class PrActivityReportTest(unittest.TestCase):
     def test_a_fix_commit_or_mixed_reply_does_not_confirm_a_defect(self):
         self.assertEqual(self.total("defect", "confirmed"), 0)
         self.assertEqual(self.total("defect", "rejected"), 0)
-        self.assertEqual(self.total("defect", "unresolved"), 4)
+        self.assertEqual(self.total("defect", "unresolved"), 5)
         self.assertEqual(self.rows_for("defect", head="4444444"), [])
 
     def test_unkeyed_repeats_stay_separate_and_only_exact_replays_collapse(self):
@@ -484,6 +515,25 @@ class PrActivityReportTest(unittest.TestCase):
         self.assertEqual(self.spend("flags", pr="9", head="unknown"), Decimal("2.00"))
         self.assertEqual(self.rows_for("flags", head="ccccccc"), [])
         self.assertEqual(self.rows_for("flags", head="ddddddd"), [])
+
+    def test_a_view_of_the_current_branch_never_sets_another_prs_head(self):
+        self.assertEqual(self.spend("flags", pr="10", head="unknown"), Decimal("8.00"))
+        self.assertEqual(self.rows_for("flags", head="9999999"), [])
+        self.assertEqual(self.spend("flags", pr="10", head="1111111"), Decimal("16.00"))
+
+    def test_ci_logs_with_passing_and_failing_words_are_neither(self):
+        self.assertEqual(self.spend("mixedci", pr="71", activity="ci_repair"), Decimal("1.00"))
+        self.assertEqual(self.spend("mixedci", pr="71", activity="unknown"), Decimal("2.00"))
+
+    def test_a_call_started_before_a_wrapper_is_not_its_child(self):
+        row = self.one("overlap")
+        self.assertEqual(int(row["tool_calls"]), 2)
+        self.assertEqual(row["tool_minutes"], "3")
+
+    def test_a_wrapper_whose_only_child_is_a_wrapper_counts_no_minutes(self):
+        row = self.one("outeronly")
+        self.assertEqual(int(row["tool_calls"]), 2)
+        self.assertEqual(row["tool_minutes"], "1")
 
     def test_a_reply_citing_an_old_head_keeps_the_current_one(self):
         self.assertEqual(self.spend("cited", pr="61", head="fffffff"), Decimal("1.00"))
