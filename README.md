@@ -105,18 +105,18 @@ directory with Opus.
   context with `tests/context-probe/baseline.json`.
 - `bin/context-probe.py rebaseline` rewrites the baseline. Run it on the base
   revision after a Claude Code upgrade, then commit it.
-- `--cwd <repo>` also requires that repo's `AGENTS.md` or `CLAUDE.md` to load.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
-| `FAIL` | 1 | an instruction, skill, agent, tool or hook went missing, settings were rejected, or tokens grew past tolerance (2%, at least 500) |
-| `UNVERIFIED` | 3 | something loaded from outside the candidate checkout |
-| `INSUFFICIENT_DATA` | 3 | no auth, fewer than three good runs, missing usage, unrecognised `/context`, or a different CLI version or model than the baseline |
+| `FAIL` | 1 | an instruction, skill, agent, tool or hook went missing, settings were rejected or unreadable, or tokens grew past tolerance (2%, at least 500) |
+| `UNVERIFIED` | 3 | something loaded from outside the candidate checkout, or the change touches what the overlay cannot load (marketplace manifest, other enabled plugins) |
+| `INSUFFICIENT_DATA` | 3 | no auth, fewer than three good runs, a non-zero exit, missing usage, unreadable `/context`, or a different CLI version, model or account kind than the baseline |
 | `PASS` / `SKIPPED` | 0 | every check held, or no harness path changed |
 
 Live runs need network access to the model endpoint, so run them outside the
 sandbox. Auth must be a token or API key in the environment or the installed
-`settings.json`; OAuth-only accounts report `INSUFFICIENT_DATA`. T3 sessions are
+`settings.json`; OAuth-only accounts report `INSUFFICIENT_DATA`. The candidate's
+hooks run with that auth, so probe only checkouts you trust. T3 sessions are
 not measured. `python3 -m unittest tests.test_context_probe` checks the same
 logic offline against a fake `claude`.
 

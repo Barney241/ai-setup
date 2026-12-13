@@ -14,17 +14,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "context-probe" / "baseline.json"
 PROMPT = "Reply with OK only."
-PROFILE_EMPTY = "cli/empty-dir"
+PROFILE = "cli/empty-dir"
+MIN_RUNS = 3
 HARNESS_PREFIXES = ("global/", "plugin/", ".claude-plugin/", "agents/")
 HARNESS_FILES = ("bin/context-probe.py", "tests/context-probe/baseline.json")
+MARKETPLACE_PREFIX = ".claude-plugin/"
 UNMEASURED_PROFILES = ("t3",)
 SKILL_METADATA = re.compile(r"^skills/[^/]+/SKILL\.md$")
 AUTH_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 SCRUBBED_PREFIXES = ("T3CODE_", "CLAUDE_CODE_")
 SCRUBBED_KEYS = ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_EFFORT")
 SETTINGS_REJECTED = "settings did not load"
+CANDIDATE_SOURCES = ("User", "Built-in")
+BUILT_IN_PLUGIN = "@builtin"
+EXPECTED_MEMORY = ["ai-setup:global/AGENTS.md", "user:CLAUDE.md"]
 EXIT = {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "UNVERIFIED": 3, "INSUFFICIENT_DATA": 3}
 RUN_TIMEOUT = 240
+
+
+class CandidateError(Exception):
+    pass
 
 
 def git(root, *args, check=True):
@@ -39,7 +48,7 @@ def git_paths(root, *args):
 
 
 def is_harness_path(path):
-    return path.startswith(HARNESS_PREFIXES) or path in HARNESS_FILES or bool(SKILL_METADATA.match(path))
+    return (path + "/").startswith(HARNESS_PREFIXES) or path in HARNESS_FILES or bool(SKILL_METADATA.match(path))
 
 
 def changed_paths(root, base):
@@ -77,16 +86,30 @@ def frontmatter_name(path):
     return match.group(1) if match else None
 
 
-def expected_identities(root, cwd):
+def read_json(path, what):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise CandidateError(f"{what} unreadable: {error}") from error
+
+
+def session_start_hooks(root):
+    path = root / "plugin" / "hooks" / "hooks.json"
+    if not path.exists():
+        return 0
+    events = read_json(path, "plugin/hooks/hooks.json").get("hooks")
+    if not isinstance(events, dict):
+        raise CandidateError("plugin/hooks/hooks.json has no hooks object")
+    return sum(len(entry.get("hooks", [])) for entry in events.get("SessionStart", []) if isinstance(entry, dict))
+
+
+def expected_identities(root):
     skills = sorted(
         frontmatter_name(skill) or skill.parent.name for skill in (root / "skills").glob("*/SKILL.md")
     )
     agents = sorted(frontmatter_name(agent) or agent.stem for agent in (root / "agents").glob("*.md"))
-    memory = ["user:CLAUDE.md", "ai-setup:global/AGENTS.md"]
-    memory += [f"repo:{name}" for name in ("AGENTS.md", "CLAUDE.md") if (cwd / name).is_file()]
-    hooks = json.loads((root / "plugin" / "hooks" / "hooks.json").read_text())["hooks"]
-    session_start = sum(len(entry.get("hooks", [])) for entry in hooks.get("SessionStart", []))
-    return {"skills": skills, "agents": agents, "memory": memory, "session_start_hooks": session_start}
+    return {"skills": skills, "agents": agents, "memory": EXPECTED_MEMORY,
+            "session_start_hooks": session_start_hooks(root)}
 
 
 def parse_tokens(text):
@@ -111,19 +134,17 @@ def markdown_tables(text):
     return {name: rows[1:] for name, rows in tables.items()}
 
 
-def memory_label(path, root, cwd, config_dir):
+def memory_label(path, root, config_dir):
     resolved = Path(path).resolve()
     if resolved == (config_dir / "CLAUDE.md").resolve():
         return "user:CLAUDE.md"
-    for prefix, base in (("ai-setup", root), ("repo", cwd)):
-        try:
-            return f"{prefix}:{resolved.relative_to(base.resolve()).as_posix()}"
-        except ValueError:
-            continue
-    return None
+    try:
+        return f"ai-setup:{resolved.relative_to(root.resolve()).as_posix()}"
+    except ValueError:
+        return None
 
 
-def parse_context(text, root, cwd, config_dir):
+def parse_context(text, root, config_dir):
     tables = markdown_tables(text)
     categories = {row[0]: parse_tokens(row[1]) for row in tables.get("Estimated usage by category", []) if len(row) >= 2}
     if not categories:
@@ -133,21 +154,26 @@ def parse_context(text, root, cwd, config_dir):
     loaded = sum(v or 0 for k, v in categories.items() if "deferred" not in k.lower() and k not in ignored)
     memory, foreign_memory = [], 0
     for row in tables.get("Memory Files", []):
-        label = memory_label(row[1], root, cwd, config_dir) if len(row) >= 2 else None
+        label = memory_label(row[1], root, config_dir) if len(row) >= 2 else None
         if label:
             memory.append(label)
         else:
             foreign_memory += 1
-    def by_source(table):
-        return {row[0]: row[1] for row in tables.get(table, []) if len(row) >= 2}
+
+    def sources(table):
+        return [(row[0], row[1]) for row in tables.get(table, []) if len(row) >= 2]
+
     return {
         "categories": categories,
+        "unreadable": sorted(k for k, v in categories.items() if v is None),
         "loaded_estimate": loaded,
         "deferred_estimate": deferred,
         "memory": sorted(memory),
         "foreign_memory": foreign_memory,
-        "user_skills": sorted(name for name, source in by_source("Skills").items() if source == "User"),
-        "user_agents": sorted(name for name, source in by_source("Custom Agents").items() if source == "User"),
+        "user_skills": sorted(name for name, source in sources("Skills") if source == "User"),
+        "user_agents": sorted(name for name, source in sources("Custom Agents") if source == "User"),
+        "other_skills": sum(source not in CANDIDATE_SOURCES for _, source in sources("Skills")),
+        "other_agents": sum(source not in CANDIDATE_SOURCES for _, source in sources("Custom Agents")),
     }
 
 
@@ -155,18 +181,30 @@ def parse_stream(text):
     events = []
     for line in text.splitlines():
         try:
-            events.append(json.loads(line))
+            event = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(event, dict):
+            events.append(event)
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
     assistant = next((e for e in events if e.get("type") == "assistant"), None)
     result = next((e for e in events if e.get("type") == "result"), None)
-    hooks = [e for e in events if e.get("subtype") == "hook_response" and e.get("hook_event") == "SessionStart"]
-    run = {"ok": False, "input_total": None, "problems": []}
+    hooks = [e.get("outcome") for e in events
+             if e.get("subtype") == "hook_response" and e.get("hook_event") == "SessionStart"]
+    run = {"ok": False, "input_total": None, "problems": [], "init": None,
+           "hooks": {"seen": len(hooks), "failed": sum(outcome != "success" for outcome in hooks)}}
     if init is None or result is None:
         run["problems"].append("stream missing init or result event")
-        return init, hooks, run
-    usage = (assistant or {}).get("message", {}).get("usage") or result.get("usage") or {}
+        return run
+    run["init"] = {
+        "model": init.get("model"),
+        "cli_version": init.get("claude_code_version"),
+        "tools": sorted(init.get("tools") or []),
+        "plugins": [(p.get("name"), p.get("path")) for p in init.get("plugins") or []
+                    if isinstance(p, dict) and not str(p.get("source", "")).endswith(BUILT_IN_PLUGIN)],
+    }
+    message = (assistant or {}).get("message")
+    usage = (message.get("usage") if isinstance(message, dict) else None) or result.get("usage") or {}
     parts = [usage.get(key) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
     if any(not isinstance(part, int) for part in parts):
         run["problems"].append("usage lacks uncached, cache creation or cache read input")
@@ -176,51 +214,75 @@ def parse_stream(text):
     if result.get("is_error") or reply != "OK":
         run["problems"].append("reply was not OK")
     run["ok"] = not run["problems"]
-    return init, hooks, run
+    return run
 
 
-def plugin_from(init, root):
-    plugin_dir = str((root / "plugin").resolve())
-    return any(p.get("name") == "ai-setup" and p.get("path") == plugin_dir for p in init.get("plugins", []))
+def stream_run(output):
+    stdout, _, code = output
+    run = parse_stream(stdout)
+    if code != 0:
+        run["problems"].append("timed out" if code is None else f"claude exited {code}")
+        run["ok"] = False
+    return run
 
 
-def build_record(context_text, context_err, streams, root, cwd, config_dir, profile):
+def account_label(environment):
+    return {
+        "auth": "auth-token" if environment.get("ANTHROPIC_AUTH_TOKEN") else "api-key",
+        "endpoint": "custom" if environment.get("ANTHROPIC_BASE_URL") else "default",
+    }
+
+
+def summarise_runs(record, runs, root):
+    inits = [run["init"] for run in runs if run["init"]]
+    if not inits:
+        record["unavailable"].append("no init event from any run")
+        return
+    if len({(init["model"], init["cli_version"]) for init in inits}) > 1:
+        record["unavailable"].append("runs disagree on model or CLI version")
+    record["cli_version"] = inits[0]["cli_version"]
+    record["model"] = inits[0]["model"]
+    record["tools"] = sorted(set.intersection(*(set(init["tools"]) for init in inits)))
+    candidate = ("ai-setup", str((root / "plugin").resolve()))
+    record["candidate_plugin_loaded"] = all(candidate in init["plugins"] for init in inits)
+    record["foreign_plugins"] = max(sum(plugin != candidate for plugin in init["plugins"]) for init in inits)
+    with_init = [run for run in runs if run["init"]]
+    record["session_start_hooks"] = {"seen": min(run["hooks"]["seen"] for run in with_init),
+                                     "failed": sum(run["hooks"]["failed"] for run in with_init)}
+
+
+def build_record(context_output, stream_outputs, root, config_dir, account, unverified_inputs=()):
+    context_text, context_err, context_code = context_output
     record = {
         "schema": 1,
-        "profile": profile,
+        "profile": PROFILE,
+        "account": account,
         "source": {"kind": "candidate-overlay", **candidate_identity(root)},
-        "expected": expected_identities(root, cwd),
+        "expected": expected_identities(root),
         "problems": [],
         "unavailable": [],
+        "unverified_inputs": list(unverified_inputs),
         "unmeasured_profiles": list(UNMEASURED_PROFILES),
     }
-    if SETTINGS_REJECTED in (context_err + context_text).lower():
+    diagnostics = context_text + context_err + "".join(err for _, err, _ in stream_outputs)
+    if SETTINGS_REJECTED in diagnostics.lower():
         record["problems"].append("candidate settings rejected by the CLI")
-    context = parse_context(context_text, root, cwd, config_dir)
-    if context is None:
+    context = parse_context(context_text, root, config_dir) if context_code == 0 else None
+    if context_code != 0:
+        record["unavailable"].append("/context timed out" if context_code is None else f"/context exited {context_code}")
+    elif context is None:
         record["unavailable"].append("/context output not recognised")
+    elif context["unreadable"]:
+        record["unavailable"].append(f"/context token counts unreadable: {', '.join(context['unreadable'])}")
     record["context"] = context
-    runs, first_init, hook_outcomes = [], None, []
-    for text in streams:
-        init, hooks, run = parse_stream(text)
-        runs.append(run)
-        if init and first_init is None:
-            first_init = init
-            hook_outcomes = [h.get("outcome") for h in hooks]
+    runs = [stream_run(output) for output in stream_outputs]
     record["runs"] = runs
     good = [run["input_total"] for run in runs if run["ok"]]
     record["input_total_median"] = statistics.median(good) if good else None
     for index, run in enumerate(runs, 1):
         for problem in run["problems"]:
             record["unavailable"].append(f"run {index}: {problem}")
-    if first_init:
-        record["cli_version"] = first_init.get("claude_code_version")
-        record["model"] = first_init.get("model")
-        record["tools"] = sorted(first_init.get("tools", []))
-        record["candidate_plugin_loaded"] = plugin_from(first_init, root)
-        record["session_start_hooks"] = {"seen": len(hook_outcomes), "failed": sum(o != "success" for o in hook_outcomes)}
-    else:
-        record["unavailable"].append("no init event from any run")
+    summarise_runs(record, runs, root)
     return record
 
 
@@ -228,8 +290,14 @@ def within(value, reference, tolerance):
     return value <= reference + max(tolerance["min_tokens"], reference * tolerance["ratio"])
 
 
+def context_measured(record):
+    context = record.get("context")
+    return bool(context) and not context.get("unreadable")
+
+
 def candidate_findings(record, runs_required):
-    fails, unverified, insufficient = list(record["problems"]), [], list(record["unavailable"])
+    fails, insufficient = list(record["problems"]), list(record["unavailable"])
+    unverified = list(record.get("unverified_inputs", []))
     expected, context = record["expected"], record.get("context")
     if context:
         missing_memory = sorted(set(expected["memory"]) - set(context["memory"]))
@@ -238,16 +306,18 @@ def candidate_findings(record, runs_required):
         for kind in ("skills", "agents"):
             loaded = set(context[f"user_{kind}"])
             missing = sorted(set(expected[kind]) - loaded)
-            foreign = sorted(loaded - set(expected[kind]))
+            foreign = len(loaded - set(expected[kind])) + context.get(f"other_{kind}", 0)
             if missing:
                 fails.append(f"{kind} not loaded: {', '.join(missing)}")
             if foreign:
-                unverified.append(f"{len(foreign)} {kind} came from outside the candidate")
+                unverified.append(f"{foreign} {kind} came from outside the candidate")
         if context["foreign_memory"]:
             unverified.append(f"{context['foreign_memory']} instruction files came from outside the candidate")
     if "tools" in record:
         if not record["candidate_plugin_loaded"]:
             unverified.append("ai-setup plugin did not load from the candidate checkout")
+        if record.get("foreign_plugins"):
+            unverified.append(f"{record['foreign_plugins']} plugins came from outside the candidate")
         hooks = record["session_start_hooks"]
         if hooks["failed"]:
             fails.append(f"{hooks['failed']} SessionStart hooks failed")
@@ -267,14 +337,18 @@ def baseline_findings(record, baseline, runs_required):
     missing_tools = sorted(set(reference["tools"]) - set(record.get("tools", reference["tools"])))
     if missing_tools:
         fails.append(f"tools missing: {', '.join(missing_tools)}")
+    required_hooks = reference.get("session_start_hooks", 0)
+    if "session_start_hooks" in record and record["session_start_hooks"]["seen"] < required_hooks:
+        fails.append(f"SessionStart hooks ran {record['session_start_hooks']['seen']}, baseline "
+                     f"{required_hooks}; rebaseline if intended")
     context = record.get("context")
     if context:
         for kind, loaded in (("memory", "memory"), ("skills", "user_skills"), ("agents", "user_agents")):
             dropped = sorted(set(reference[kind]) - set(context[loaded]))
             if dropped:
                 fails.append(f"{kind} in the baseline but not loaded: {', '.join(dropped)}; rebaseline if intended")
-    drift = [key for key in ("cli_version", "model") if record.get(key) != reference[key]]
-    measured = sum(run["ok"] for run in record["runs"]) >= runs_required and context
+    drift = [key for key in ("cli_version", "model", "account") if record.get(key) != reference.get(key)]
+    measured = sum(run["ok"] for run in record["runs"]) >= runs_required and context_measured(record)
     if drift:
         insufficient.append("baseline taken with a different " + " and ".join(drift) + "; rebaseline on the base revision")
     elif measured:
@@ -312,7 +386,7 @@ def probe_environment(config_dir):
     installed = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
     try:
         installed_env = json.loads(installed.read_text()).get("env", {})
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         installed_env = {}
     for key in AUTH_KEYS:
         if key not in environment and installed_env.get(key):
@@ -338,11 +412,18 @@ def write_overlay(root, config_dir):
          "-f", str(root / "global" / "merge-settings.jq")],
         input="{}", capture_output=True, text=True,
     )
-    if merged.returncode != 0:
-        raise RuntimeError(f"merging candidate settings failed: {merged.stderr.strip()[:200]}")
-    settings = json.loads(merged.stdout)
+    try:
+        settings = json.loads(merged.stdout) if merged.returncode == 0 else None
+    except ValueError:
+        settings = None
+    if not isinstance(settings, dict):
+        raise CandidateError(f"candidate settings did not merge: {merged.stderr.strip()[:200]}")
+    enabled = sorted(name for name, on in (settings.get("enabledPlugins") or {}).items() if on)
     settings["enabledPlugins"] = {}
     (config_dir / "settings.json").write_text(json.dumps(settings, indent=2))
+    if enabled:
+        return [f"candidate enables plugins the overlay does not install: {', '.join(enabled)}"]
+    return []
 
 
 def claude(arguments, cwd, environment, model, root, extra):
@@ -351,31 +432,31 @@ def claude(arguments, cwd, environment, model, root, extra):
     try:
         result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return "", "timed out"
-    return result.stdout, result.stderr
+        return "", "", None
+    return result.stdout, result.stderr, result.returncode
 
 
-def live(root, cwd, runs, model, extra):
+def live(root, runs, model, extra, unverified_inputs=()):
     if not shutil.which("claude"):
         return None, "claude CLI not found"
     with tempfile.TemporaryDirectory(prefix="context-probe-") as scratch:
         scratch = Path(scratch)
         config_dir = scratch / "config"
-        write_overlay(root, config_dir)
-        empty = scratch / "cwd"
-        empty.mkdir()
-        target = cwd or empty
+        overlay_notes = write_overlay(root, config_dir)
+        cwd = scratch / "cwd"
+        cwd.mkdir()
         environment = probe_environment(config_dir)
         if not has_auth(environment):
             return None, "no token or API key in the environment or installed settings; OAuth-only profiles are not supported"
-        context_text, context_err = claude(["/context"], target, environment, model, root, extra)
-        streams = [
+        context_output = claude(["/context"], cwd, environment, model, root, extra)
+        stream_outputs = [
             claude([PROMPT, "--output-format", "stream-json", "--verbose", "--max-turns", "1"],
-                   target, environment, model, root, extra)[0]
+                   cwd, environment, model, root, extra)
             for _ in range(runs)
         ]
-        profile = f"cli/repo:{target.name}" if cwd else PROFILE_EMPTY
-        return build_record(context_text, context_err, streams, root, target, config_dir, profile), None
+        record = build_record(context_output, stream_outputs, root, config_dir, account_label(environment),
+                              [*unverified_inputs, *overlay_notes])
+        return record, None
 
 
 def load_baseline(path):
@@ -389,10 +470,12 @@ def baseline_entry(record):
     return {
         "cli_version": record.get("cli_version"),
         "model": record.get("model"),
+        "account": record["account"],
         "input_total_median": record["input_total_median"],
         "loaded_estimate": record["context"]["loaded_estimate"],
         "deferred_estimate": record["context"]["deferred_estimate"],
         "tools": record.get("tools", []),
+        "session_start_hooks": record["session_start_hooks"]["seen"],
         "memory": record["context"]["memory"],
         "skills": record["context"]["user_skills"],
         "agents": record["context"]["user_agents"],
@@ -400,15 +483,17 @@ def baseline_entry(record):
     }
 
 
-def report(record, result, as_json):
+def report(record, result, as_json, outcome=None):
     if as_json:
-        print(json.dumps({"verdict": result, "record": record}, indent=2))
+        print(json.dumps({"verdict": result, "record": record, **({"outcome": outcome} if outcome else {})}, indent=2))
         return
     context = record.get("context") or {}
     source = record["source"]
     print(f"context-probe: {result['status']} · {record['profile']} · candidate {source['head']}"
           + (f"+dirty {source['dirty_digest']}" if source["dirty_digest"] else ""))
-    print(f"  cli {record.get('cli_version', 'unavailable')} · model {record.get('model', 'unavailable')}")
+    account = record.get("account") or {}
+    print(f"  cli {record.get('cli_version', 'unavailable')} · model {record.get('model', 'unavailable')}"
+          f" · account {account.get('auth', 'unavailable')}@{account.get('endpoint', 'unavailable')}")
     median = record["input_total_median"]
     print(f"  first-request input median: {median if median is not None else 'unavailable'}"
           f" · runs ok {sum(r['ok'] for r in record['runs'])}/{len(record['runs'])}")
@@ -419,6 +504,8 @@ def report(record, result, as_json):
     for key in ("fail", "unverified", "insufficient"):
         for line in result[key]:
             print(f"  {key}: {line}")
+    if outcome:
+        print(f"  {outcome}")
 
 
 def finish(status, message, as_json):
@@ -427,6 +514,16 @@ def finish(status, message, as_json):
     else:
         print(f"context-probe: {status} · {message}")
     return EXIT[status]
+
+
+def probe_or_finish(args, unverified_inputs=()):
+    try:
+        record, error = live(args.root, args.runs, args.model, args.claude_arg, unverified_inputs)
+    except CandidateError as error:
+        return None, finish("FAIL", str(error), args.json)
+    if record is None:
+        return None, finish("INSUFFICIENT_DATA", error, args.json)
+    return record, None
 
 
 def command_changed(args):
@@ -439,45 +536,58 @@ def command_changed(args):
 
 
 def command_run(args):
+    unverified_inputs = []
     if args.base:
         paths = harness_changes(args.root, args.base)
         if paths == []:
             return finish("SKIPPED", f"no harness paths changed since {args.base}", args.json)
-    record, error = live(args.root, args.cwd, args.runs, args.model, args.claude_arg)
+        if any(path.startswith(MARKETPLACE_PREFIX) for path in paths or []):
+            unverified_inputs.append("marketplace manifest changed; the overlay loads plugin/ directly")
+    record, code = probe_or_finish(args, unverified_inputs)
     if record is None:
-        return finish("INSUFFICIENT_DATA", error, args.json)
+        return code
     result = verdict(record, load_baseline(args.baseline), args.runs)
     report(record, result, args.json)
     return EXIT[result["status"]]
 
 
 def command_rebaseline(args):
-    record, error = live(args.root, None, args.runs, args.model, args.claude_arg)
+    record, code = probe_or_finish(args)
     if record is None:
-        return finish("INSUFFICIENT_DATA", error, args.json)
+        return code
     baseline = load_baseline(args.baseline) or {"schema": 1, "tolerance": {"ratio": 0.02, "min_tokens": 500}, "profiles": {}}
     result = verdict(record, None, args.runs, compare=False)
     if result["status"] != "PASS":
-        report(record, result, args.json)
-        return finish(result["status"], "baseline not written; fix the problems above first", args.json)
+        report(record, result, args.json, "baseline not written; fix the problems above first")
+        return EXIT[result["status"]]
     baseline["profiles"][record["profile"]] = baseline_entry(record)
     Path(args.baseline).write_text(json.dumps(baseline, indent=2) + "\n")
     return finish("PASS", f"baseline written for {record['profile']}", args.json)
 
 
 def command_check(args):
-    saved = json.loads(Path(args.record).read_text())
-    record = saved.get("record", saved)
-    result = verdict(record, load_baseline(args.baseline), args.runs)
+    try:
+        saved = json.loads(Path(args.record).read_text())
+        record = saved.get("record", saved)
+        result = verdict(record, load_baseline(args.baseline), args.runs)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return finish("INSUFFICIENT_DATA", f"record unreadable: {error!r}", args.json)
     report(record, result, args.json)
     return EXIT[result["status"]]
+
+
+def run_count(text):
+    value = int(text)
+    if value < MIN_RUNS:
+        raise argparse.ArgumentTypeError(f"needs at least {MIN_RUNS} runs to take a median")
+    return value
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Measure the first-request context the candidate ai-setup harness costs.")
     parser.add_argument("--root", type=Path, default=ROOT, help="candidate ai-setup checkout (default: this one)")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=run_count, default=MIN_RUNS)
     parser.add_argument("--json", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     changed = commands.add_parser("changed", help="list harness paths changed since a base")
@@ -488,13 +598,10 @@ def parse_args(argv):
         sub.add_argument("--claude-arg", action="append", default=[], help="extra claude flag, repeatable")
         if name == "run":
             sub.add_argument("--base", help="skip unless harness paths changed since this ref")
-            sub.add_argument("--cwd", type=Path, help="probe from this repository instead of an empty directory")
     check = commands.add_parser("check", help="check a saved --json record offline")
     check.add_argument("record", type=Path)
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
-    if getattr(args, "cwd", None):
-        args.cwd = args.cwd.resolve()
     return args
 
 
