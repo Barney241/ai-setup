@@ -11,7 +11,11 @@ CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 KEY_FILE = Path(os.environ.get("AI_SETUP_HUB_KEY_FILE") or CONFIG_HOME / "ai-setup" / "hub-observer-key")
 TOOL_PREFIX = "hub_"
 REQUEST_TIMEOUT_SECONDS = 30
-JSON_RPC_INTERNAL_ERROR = -32603
+USAGE = """usage: ai-setup hub [tool] [name=value ...]
+
+With no tool, lists the hub's tools. Otherwise calls one with name=value arguments.
+Reads AI_SETUP_HUB_URL and the observer key at ~/.config/ai-setup/hub-observer-key.
+"""
 
 
 class HubUnreachable(Exception):
@@ -88,23 +92,9 @@ def print_tool_result(short_name, pairs):
     return 1 if result.get("isError") else 0
 
 
-def relay_stdio_to_hub():
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        message = json.loads(line)
-        try:
-            reply = send(message)
-        except HubUnreachable as error:
-            reply = {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": JSON_RPC_INTERNAL_ERROR, "message": str(error)}}
-        expects_reply = "id" in message
-        if reply is not None and expects_reply:
-            print(json.dumps(reply), flush=True)
-
-
 def main(arguments):
-    if arguments[:1] == ["--mcp"]:
-        relay_stdio_to_hub()
+    if arguments[:1] in (["-h"], ["--help"], ["help"]):
+        print(USAGE, end="")
         return 0
     try:
         if not arguments:

@@ -267,10 +267,10 @@ sets the URL:
 programs.ai-setup.hub.url = "https://server.example-tailnet.ts.net:8317";
 ```
 
-`ai-setup sync` then registers the `cliproxy-hub` MCP server for Claude, Codex
-and Antigravity, and `ai-setup hub` answers in a shell: health, accounts and
-their quota, usage, recent requests. Both are read-only and use the hub's
-observer key from `~/.config/ai-setup/hub-observer-key`. The management key
+`ai-setup hub` answers in a shell: health, accounts and their quota, usage,
+recent requests. It is a CLI only: no MCP server is registered with any agent,
+and `sync` removes the old `ai-setup hub-mcp` entry if it finds one. It is
+read-only and uses the hub's observer key from `~/.config/ai-setup/hub-observer-key`. The management key
 never goes on an agent's host.
 
 ## Install

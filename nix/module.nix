@@ -133,7 +133,7 @@ in
         type = lib.types.nullOr lib.types.str;
         default = null;
         example = "https://server.example-tailnet.ts.net:8317";
-        description = "Base URL of CLIProxy Hub. Turns on `ai-setup hub` and the hub MCP server. Null leaves both off.";
+        description = "Base URL of CLIProxy Hub. Turns on the `ai-setup hub` CLI. No MCP server is registered. Null leaves it off.";
       };
 
       observerKeyFile = lib.mkOption {
