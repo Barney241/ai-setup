@@ -311,6 +311,14 @@ class InputDigestTests(VerifyCase):
         (outside / "x.txt").write_text("v2\n")
         self.assertEqual(self.digest(), before)
 
+    def test_evidence_directory_inside_the_checkout_stays_out_of_the_digest(self):
+        target = self.repo / "ev"
+        before = self.explain("full", "--evidence", str(target))["inputs"]["digest"]
+        code, evidence = self.run_json("full", "--evidence", str(target))
+        self.assertEqual(code, 0)
+        self.assertEqual(evidence["inputs"]["after"], before)
+        self.assertEqual(self.explain("full", "--evidence", str(target))["inputs"]["digest"], before)
+
     def test_clean_filters_from_repo_config_are_not_run(self):
         marker = self.work / "filter-ran"
         self.write(".gitattributes", "keep.txt filter=evil\n")

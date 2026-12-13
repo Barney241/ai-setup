@@ -503,7 +503,8 @@ def run_mode(root, mode, args, checks, rules):
 
 def explain_mode(root, args, checks, rules):
     target = args.target or "fast"
-    plan = build_plan(root, target, args.base, checks, rules)
+    skip = evidence_folder(root, args.evidence) if args.evidence else None
+    plan = build_plan(root, target, args.base, checks, rules, skip)
     document = {
         "schema": SCHEMA,
         "repo": root.name,

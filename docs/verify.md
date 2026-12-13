@@ -10,7 +10,7 @@ logic. Exit 3 if the repo has none.
 
 ```
 ./verify [fast|full] [--json] [--base REF] [--evidence DIR]
-./verify explain [fast|full] [--json] [--base REF]
+./verify explain [fast|full] [--json] [--base REF] [--evidence DIR]
 ```
 
 | Mode | Runs | Best verdict |
@@ -88,12 +88,13 @@ discovery_ms}`. `command` carries no flags or paths.
 
 Discovery runs git with `core.fsmonitor`, `core.hooksPath` and every
 `filter.*` clean/smudge/process driver neutralised. An `--evidence` directory
-inside the checkout is left out of the digest. It must be empty or hold only
+inside the checkout is left out of the digest; pass the same `--evidence` to
+`explain` so it is left out there too (it is only read, never created). It must be empty or hold only
 earlier verify evidence, and a held `.verify.lock` makes a second run exit 3.
 Infrastructure-outage text turns a failure into `INSUFFICIENT_DATA` only for
 the `nix-flake` check. When `refs/remotes/origin/HEAD` exists it is the only
 default base candidate. Limits: git does not report `assume-unchanged` files or
-permission-bit changes on untracked files, so neither enters the digest.
+permission-bit changes other than the owner execute bit, so neither enters the digest.
 
 ## Skips
 
