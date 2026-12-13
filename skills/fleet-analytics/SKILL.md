@@ -40,6 +40,7 @@ Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill
 | Where the time goes | report `timings` |
 | Initial Turn-1 context by project | report `initial-context` |
 | Spend and tokens by workflow phase | report `phases` |
+| Spend by PR, revision and activity | report `pr-activity` |
 | Slow tests, builds, commands | report `slow-commands` |
 
 Custom SQL goes against these views. All carry `ts`, `host`, `agent`,
@@ -83,5 +84,22 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   dominate the `blockers` and `timings` totals.
 - `one_prompt_sessions` in the `skills` report is a proxy for needing no human
   help. It is not proof of a merged PR.
+- `pr-activity` puts each request and tool call into one `activity`:
+  `new_work`, `reviewer_followup`, `ci_repair`, `verification`, `wait`,
+  `context_recovery` or `unknown`. `unknown` is work on a PR with no review or
+  CI signal since its last push. It is kept rather than guessed.
+- `pr` is `none` before any PR, and `unknown` after a PR is created until a
+  later call names its number.
+  `head` is set only from evidence that names that PR, and is `unknown` after
+  each push until such evidence appears.
+- Each request joins one tool event, so `api_usd` and `requests` add up to the
+  `phases` totals, apart from rounding. A replayed Claude tool id counts once.
+  Codex calls without an id count separately, and calls in the same second with
+  the same input are listed in `ambiguous_calls`.
+- `tool_minutes` excludes a subagent wrapper's own time when its children
+  appear. Children of a review or proof wrapper count as `verification`.
+- `confirmed`, `rejected` and `unresolved` come from the text of the newest
+  `pull_request_respond` reply in each thread, never from commits or tool
+  names. `gh pr comment` replies are not read.
 - Prompts and tool output are stored with common secret formats masked. The
   masking is best effort, so do not paste raw rows into PRs or public places.
