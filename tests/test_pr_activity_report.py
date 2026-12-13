@@ -320,6 +320,14 @@ def build_code_mode(t):
     t.tool(s, 3.0, "exec", "await exec_command({cmd: 'cat a.go'})", codex=True, output="package a", duration_ms=120000)
     t.tool(s, 10.0, "exec", "await view_image({path: 'shot.png'})", codex=True, output="ok", duration_ms=60000)
 
+    named = "code-mode-pr-session"
+    t.context(named, "codemodepr")
+    t.tool(named, 2.5, "exec_command", {"cmd": "gh pr view 78 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "78" * 20 + '"}', duration_ms=1000)
+    t.tool(named, 3.0, "exec", "await exec_command({cmd: 'gh pr view 77 --json headRefOid'})", codex=True,
+           output='{"headRefOid":"' + "77" * 20 + '"}', duration_ms=120000)
+    t.request(named, 3.1, "1.00")
+
     tie = "tie-session"
     t.context(tie, "tie")
     t.tool(tie, 10.0, "Bash", {"command": "ls"}, duration_ms=60000)
@@ -426,6 +434,16 @@ def build_failed(t):
     t.request(s, 5.1, "8.00")
     t.tool(s, 6.0, "Bash", {"command": "gh pr checks 92"}, success=False)
     t.request(s, 6.1, "16.00")
+    t.tool(s, 7.0, "exec_command", {"cmd": "gh pr view 93 --json headRefOid && gh pr checks 93"}, codex=True,
+           success=False, output='{"headRefOid":"' + "93" * 20 + '"}\nsome checks were not successful')
+    t.request(s, 7.1, "32.00")
+
+    red = "empty-after-red-session"
+    t.context(red, "emptyafterred")
+    t.tool(red, 1.0, "mcp__t3-code__ci_logs", {"number": 98, "check": "test"}, codex=True,
+           output="conclusion: failure\ntests failed")
+    t.tool(red, 2.0, "mcp__t3-code__ci_logs", {"number": 98, "check": "test"}, codex=True)
+    t.request(red, 2.1, "1.00")
 
     empty = "empty-ci-session"
     t.context(empty, "emptyci")
@@ -442,6 +460,26 @@ def build_repo(t):
     t.request(s, 1.1, "1.00")
     t.tool(s, 2.0, "exec_command", {"cmd": "gh pr view --repo b/y 42"}, codex=True, output="title: other")
     t.request(s, 2.1, "2.00")
+    t.tool(s, 3.0, "exec_command", {"cmd": "gh pr list --repo c/z"}, codex=True, output="no open pull requests")
+    t.request(s, 3.1, "4.00")
+
+    first = "repo-first-session"
+    t.context(first, "repofirst")
+    t.tool(first, 1.0, "exec_command", {"cmd": "gh pr view 43 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "43" * 20 + '"}')
+    t.request(first, 1.1, "1.00")
+    t.tool(first, 2.0, "exec_command", {"cmd": "gh pr view --repo a/x 43"}, codex=True, output="title: scoped")
+    t.request(first, 2.1, "2.00")
+
+    linked = "repo-linked-session"
+    t.context(linked, "repolinked")
+    t.tool(linked, 1.0, "exec_command", {"cmd": "gh pr view --repo a/x 44 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "44" * 20 + '"}')
+    t.tool(linked, 2.0, "exec_command", {"cmd": "./status"}, codex=True,
+           output="https://github.com/b/y/pull/44 head 5656565abc")
+    t.request(linked, 2.1, "1.00")
+    t.response(linked, 3.0, "Linked https://github.com/a/x/pull/44 and then PR 45 head 5757575abc.")
+    t.request(linked, 3.1, "2.00")
 
 
 def build_carry(t):
@@ -461,6 +499,12 @@ def build_carry(t):
     t.tool(read, 1.0, "pull_request_read", {"number": 96}, codex=True,
            output='{"number": 96, "headSha": "' + "96" * 20 + '"}')
     t.request(read, 1.1, "1.00")
+
+    two = "read-two-heads-session"
+    t.context(two, "readtwo")
+    t.tool(two, 1.0, "pull_request_read", {"number": 94}, codex=True,
+           output='{"number": 94, "headSha": "' + "94" * 20 + '", "base": {"headSha": "' + "e4" * 20 + '"}}')
+    t.request(two, 1.1, "1.00")
 
 
 def build_ties(t):
@@ -494,6 +538,20 @@ def build_cover(t):
     t.tool(tie, 9.0, "Read", {"file_path": "b.go"})
     t.tool(tie, 12.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=600000)
 
+    deep = "cover-deep"
+    t.context(deep, "coverdeep")
+    t.tool(deep, 8.0, "Agent", {"description": "proof-check the claims", "prompt": "Re-run."}, duration_ms=240000)
+    t.request(deep, 10.0, "1.00")
+    t.tool(deep, 15.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=780000)
+    t.request(deep, 15.0, "4.00")
+    t.request(deep, 17.0, "2.00")
+    t.tool(deep, 20.0, "Agent", {"description": "proof-check the claims", "prompt": "Re-run."}, duration_ms=1200000)
+
+    task = "cover-task"
+    t.context(task, "covertask")
+    t.request(task, 3.0, "1.00")
+    t.tool(task, 5.0, "Task", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=240000)
+
 
 def build_exec_push(t):
     s = "exec-push-session"
@@ -508,6 +566,14 @@ def build_exec_push(t):
     t.tool(s, 6.0, "exec_command", {"cmd": "go test ./..."}, codex=True, output="ok")
     t.tool(s, 7.0, "exec", "await apply_patch('...'); await exec_command({cmd: 'go test ./...'})",
            codex=True, output="ok", duration_ms=180000)
+    t.request(s, 7.1, "2.00")
+
+
+def build_same_start(t):
+    s = "same-start-session"
+    t.context(s, "samestart")
+    t.tool(s, 6.0, "Task", {"description": "Look up callers", "prompt": "Map it."}, duration_ms=240000)
+    t.tool(s, 10.0, "Agent", {"description": "Plan the change", "prompt": "Delegate a lookup."}, duration_ms=480000)
 
 
 def build_threads(t):
@@ -529,7 +595,8 @@ class PrActivityReportTest(unittest.TestCase):
         telemetry = Telemetry(base)
         for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_flags, build_cited,
                       build_mixed_ci, build_code_mode, build_deep_nesting, build_defect, build_window, build_after,
-                      build_failed, build_repo, build_carry, build_ties, build_cover, build_exec_push, build_threads):
+                      build_failed, build_repo, build_carry, build_ties, build_cover, build_exec_push, build_threads,
+                      build_same_start):
             build(telemetry)
         payload = "\n".join(json.dumps(row) for row in telemetry.rows)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin=payload)
@@ -620,7 +687,7 @@ class PrActivityReportTest(unittest.TestCase):
         self.assertEqual(self.spend("after", pr="81", head="8181818"), Decimal("1.00"))
         self.assertEqual(self.spend("after", pr="81", head="unknown", activity="unknown"), Decimal("2.00"))
         self.assertEqual(self.spend("after", pr="82", head="unknown", activity="unknown"), Decimal("4.00"))
-        self.assertEqual(int(self.one("after", pr="81", head="unknown")["tool_calls"]), 1)
+        self.assertEqual(int(self.one("after", pr="none", activity="new_work")["tool_calls"]), 1)
         self.assertEqual(self.rows_for("after", pr="82", head="unknown")[0]["tool_calls"], "0")
 
     def test_failed_calls_change_no_pull_request_head_or_mode(self):
@@ -638,6 +705,42 @@ class PrActivityReportTest(unittest.TestCase):
     def test_switching_repositories_drops_the_head_for_the_same_number(self):
         self.assertEqual(self.spend("repo", pr="42", head="4242424"), Decimal("1.00"))
         self.assertEqual(self.spend("repo", pr="42", head="unknown"), Decimal("2.00"))
+
+    def test_switching_repositories_without_a_number_drops_the_pull_request(self):
+        self.assertEqual(self.spend("repo", pr="none"), Decimal("4.00"))
+
+    def test_naming_the_repository_first_time_drops_an_unscoped_head(self):
+        self.assertEqual(self.spend("repofirst", pr="43", head="4343434"), Decimal("1.00"))
+        self.assertEqual(self.spend("repofirst", pr="43", head="unknown"), Decimal("2.00"))
+
+    def test_a_linked_head_from_another_repository_or_past_another_pr_is_ignored(self):
+        self.assertEqual(self.spend("repolinked", pr="44", head="4444444"), Decimal("3.00"))
+        self.assertEqual(self.rows_for("repolinked", head="5656565"), [])
+        self.assertEqual(self.rows_for("repolinked", head="5757575"), [])
+
+    def test_a_code_mode_exec_takes_the_state_its_child_left(self):
+        self.assertEqual(self.spend("codemodepr", pr="78", head="7878787"), Decimal("1.00"))
+        self.assertEqual(self.rows_for("codemodepr", pr="77"), [])
+
+    def test_a_wrapper_starting_with_its_only_child_counts_no_minutes(self):
+        row = self.one("samestart")
+        self.assertEqual(int(row["tool_calls"]), 2)
+        self.assertEqual(row["tool_minutes"], "4")
+
+    def test_a_request_takes_the_gate_of_the_innermost_open_verification(self):
+        self.assertEqual(self.spend("coverdeep", activity="verification", gate="review"), Decimal("5.00"))
+        self.assertEqual(self.spend("coverdeep", activity="verification", gate="proof-check"), Decimal("2.00"))
+        self.assertEqual(self.spend("covertask", activity="verification", gate="review"), Decimal("1.00"))
+
+    def test_a_failed_view_with_checks_moves_the_pull_request_but_not_the_head(self):
+        self.assertEqual(self.spend("failed", pr="93", head="unknown"), Decimal("32.00"))
+        self.assertEqual(self.rows_for("failed", head="9393939"), [])
+
+    def test_a_ci_read_with_no_output_keeps_the_repair_mode(self):
+        self.assertEqual(self.spend("emptyafterred", pr="98", activity="ci_repair"), Decimal("1.00"))
+
+    def test_a_pr_read_that_returns_two_heads_sets_none(self):
+        self.assertEqual(self.spend("readtwo", pr="94", head="unknown"), Decimal("1.00"))
 
     def test_an_assistant_head_report_keeps_the_preceding_activity(self):
         self.assertEqual(self.spend("carry", pr="95", head="9595959", activity="verification", gate="checks"), Decimal("1.00"))
@@ -661,8 +764,9 @@ class PrActivityReportTest(unittest.TestCase):
         self.assertEqual(int(self.one("covertie", gate="review")["tool_calls"]), 2)
 
     def test_a_code_mode_wrapper_repeats_no_push_and_covers_nothing(self):
-        self.assertEqual(self.spend("execpush", pr="42", head="4343434"), Decimal("1.00"))
+        self.assertEqual(self.spend("execpush", pr="42", head="4343434"), Decimal("3.00"))
         self.assertEqual(self.total("execpush", "tool_calls", activity="verification"), 1)
+        self.assertEqual(self.spend("execpush", activity="verification", gate="checks"), Decimal("2.00"))
 
     def test_only_thread_replies_with_a_body_decide_findings(self):
         self.assertEqual(self.total("threads", "confirmed"), 1)
@@ -812,6 +916,11 @@ class PrActivityRowCapTest(unittest.TestCase):
     def test_rows_past_the_cap_fold_into_other_and_totals_hold(self):
         workdir = tempfile.mkdtemp(prefix="pr-activity-cap-")
         self.addCleanup(shutil.rmtree, workdir, True)
+        for name in ("workdir", "environment"):
+            if name in vars(PrActivityReportTest):
+                self.addCleanup(setattr, PrActivityReportTest, name, getattr(PrActivityReportTest, name))
+            else:
+                self.addCleanup(delattr, PrActivityReportTest, name)
         PrActivityReportTest.workdir = workdir
         PrActivityReportTest.environment = {**os.environ, "TZ": "UTC"}
         PrActivityReportTest.clickhouse(stdin=OTEL_TABLES + SCHEMA.read_text(), multiquery=True)

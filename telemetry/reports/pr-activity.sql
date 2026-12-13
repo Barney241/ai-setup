@@ -63,9 +63,10 @@ shaped AS
         )), []) AS prs_named,
         extract(tool_input, '"number"\\s*:\\s*(\\d+)') AS json_number,
         if(is_call, tool_output, tool_input) AS reported_text,
-        regexpExtract(reported_text, '(?i)(?:github\\.com/([^/\\s"]+/[^/\\s"]+))?/pull/(\\d+)\\b[^\\n/#]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 1) AS linked_repo,
-        regexpExtract(reported_text, '(?i)(?:github\\.com/([^/\\s"]+/[^/\\s"]+))?/pull/(\\d+)\\b[^\\n/#]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 2) AS linked_pr,
-        regexpExtract(reported_text, '(?i)(?:github\\.com/([^/\\s"]+/[^/\\s"]+))?/pull/(\\d+)\\b[^\\n/#]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 3) AS linked_sha
+        extractGroups(reported_text, '(?i)(?:github\\.com/([^/\\s"]+/[^/\\s"]+))?/pull/(\\d+)\\b([^\\n/#]{0,120}?)\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b') AS linked,
+        lower(linked[1]) AS linked_repo,
+        linked[2] AS linked_pr,
+        if(match(linked[3], '(?i)\\b(?:pr|pull(?:\\s+request)?)\\W{0,3}\\d'), '', linked[4]) AS linked_sha
     FROM
     (
         SELECT * FROM tool_calls
@@ -89,11 +90,11 @@ signals AS
             ''
         ) AS pr_seen,
         lower(multiIf(
-            NOT is_call, linked_repo,
             is_create, extract(tool_output, 'github\\.com/([^/\\s"]+/[^/\\s"]+)/pull/\\d+'),
             NOT (names_pr_state AND names_prs), '',
             extract(tool_input, '"repository"\\s*:\\s*"(?:\\\\")?([\\w.-]+/[\\w.-]+)') != '',
                 extract(tool_input, '"repository"\\s*:\\s*"(?:\\\\")?([\\w.-]+/[\\w.-]+)'),
+            match(tool_name, 'pull_request|ci_logs|ci_rerun') AND json_number != '', '',
             extract(tool_input, 'github\\.com/([^/\\s"]+/[^/\\s"]+)/pull/\\d+') != '',
                 extract(tool_input, 'github\\.com/([^/\\s"]+/[^/\\s"]+)/pull/\\d+'),
             extract(tool_input, 'repos/([^/\\s"]+/[^/\\s"]+)/pulls/\\d+') != '',
@@ -135,9 +136,10 @@ evidence AS MATERIALIZED
         is_ci_read AND shows_pass AND NOT shows_fail AS is_green_ci,
         is_ci_read AND shows_pass AND shows_fail AS is_mixed_ci,
         is_ci_read AND shows_fail AND NOT shows_pass AS is_red_ci,
-        view_sha != '' AND pr_seen NOT IN ('', 'pending')
+        tool_ok AND view_sha != '' AND pr_seen NOT IN ('', 'pending')
             AND (match(tool_name, 'pull_request_read$') OR (is_shell AND viewed_pr = pr_seen)) AS by_view,
         multiIf(by_view, pr_seen, tool_ok AND linked_sha != '', linked_pr, '') AS rev_pr,
+        if(by_view, '', linked_repo) AS rev_repo,
         left(lower(if(by_view, view_sha, linked_sha)), 7) AS rev_sha,
         multiIf(
             NOT tool_ok, '',
@@ -194,29 +196,50 @@ parents AS
         ASOF JOIN (SELECT session_id, at, at - toIntervalMillisecond(tool_ms) AS child_start FROM evidence WHERE is_wrapper) AS e
             ON s.session_id = e.session_id AND s.started < e.child_start
         WHERE e.at <= s.finished
+        UNION ALL
+        SELECT session_id, wrapper_key
+        FROM
+        (
+            SELECT
+                session_id,
+                wrapper_key,
+                row_number() OVER same_start AS position,
+                count() OVER (PARTITION BY session_id, started) AS peers
+            FROM spans
+            WINDOW same_start AS (PARTITION BY session_id, started ORDER BY finished DESC, wrapper_key)
+        )
+        WHERE position < peers
     )
+),
+verification_spans AS
+(
+    SELECT
+        session_id,
+        started + toIntervalNanosecond(row_number() OVER same_start - 1) AS opened,
+        finished AS closed,
+        wrapper_gate AS gate
+    FROM spans
+    WHERE wrapper_is_agent AND wrapper_class = 'verification'
+    WINDOW same_start AS (PARTITION BY session_id, started ORDER BY finished DESC, wrapper_key)
 ),
 marks AS
 (
     SELECT
         session_id,
-        opened AS started,
-        closed AS finished,
-        gate AS inner_gate,
-        max(closed) OVER upto AS until,
-        argMax(gate, closed) OVER upto AS outer_gate
+        point AS started,
+        arrayFilter(span -> span.1 <= point AND span.2 >= point, spans_of_session) AS open_spans,
+        notEmpty(open_spans) AS active,
+        if(active, arrayReverseSort(span -> span.1, open_spans)[1].3, '') AS gate
     FROM
     (
-        SELECT
-            session_id,
-            started + toIntervalNanosecond(row_number() OVER same_start - 1) AS opened,
-            finished AS closed,
-            wrapper_gate AS gate
-        FROM spans
-        WHERE wrapper_is_agent AND wrapper_class = 'verification'
-        WINDOW same_start AS (PARTITION BY session_id, started ORDER BY finished DESC, wrapper_key)
+        SELECT session_id, groupArray((opened, closed, gate)) AS spans_of_session
+        FROM verification_spans
+        GROUP BY session_id
     )
-    WINDOW upto AS (PARTITION BY session_id ORDER BY opened ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    ARRAY JOIN arrayDistinct(arrayConcat(
+        arrayMap(span -> span.1, spans_of_session),
+        arrayMap(span -> span.2 + toIntervalNanosecond(1), spans_of_session)
+    )) AS point
 ),
 covered AS
 (
@@ -236,13 +259,14 @@ covered AS
         n.repo_seen AS repo_seen,
         n.rev_pr AS rev_pr,
         n.rev_sha AS rev_sha,
+        n.rev_repo AS rev_repo,
         n.signal AS signal,
         n.own_class AS own_class,
         n.own_gate AS own_gate,
         if(n.is_reply, extract(n.tool_input, '"(?:reviewThreadId|threadId)"\\s*:\\s*"([^"]+)"'), '') AS thread,
         if(n.is_reply, JSONExtractString(n.tool_input, 'body'), '') AS body,
-        coalesce(m.until >= n.at, false) AS in_verification,
-        if(m.finished >= n.at, m.inner_gate, m.outer_gate) AS cover_gate
+        coalesce(m.active, false) AS in_verification,
+        coalesce(m.gate, '') AS cover_gate
     FROM evidence AS n
     ASOF LEFT JOIN marks AS m ON n.session_id = m.session_id AND n.at >= m.started
 ),
@@ -274,34 +298,39 @@ ordered AS
 (
     SELECT
         *,
-        coalesce(anyLast(nullIf(pr_seen, '')) OVER upto_self, '') AS pr_with_self,
-        coalesce(anyLast(nullIf(pr_seen, '')) OVER before_self, '') AS pr_before_self,
         coalesce(anyLast(nullIf(repo_seen, '')) OVER before_self, '') AS repo_before_self
     FROM muted
-    WINDOW
-        upto_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-        before_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+    WINDOW before_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+),
+scoped AS
+(
+    SELECT
+        *,
+        sum(toUInt32(repo_seen != '' AND repo_seen != repo_before_self)) OVER upto_self AS repo_epoch,
+        if(repo_seen != '', repo_seen, repo_before_self) AS repo
+    FROM ordered
+    WINDOW upto_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ),
 attributed AS
 (
     SELECT
         *,
-        if(is_create, pr_before_self, pr_with_self) AS pr,
-        sum(toUInt32(is_push)) OVER before_self
-            + sum(toUInt32(repo_seen != '' AND repo_before_self != '' AND repo_seen != repo_before_self)) OVER upto_self AS epoch
-    FROM ordered
+        coalesce(anyLast(nullIf(pr_seen, '')) OVER upto_self, '') AS pr_with_self,
+        coalesce(anyLast(nullIf(pr_seen, '')) OVER before_self, '') AS pr_before_self,
+        sum(toUInt32(is_push)) OVER before_self AS pushes
+    FROM scoped
     WINDOW
-        upto_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-        before_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+        upto_self AS (PARTITION BY session_id, repo_epoch ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+        before_self AS (PARTITION BY session_id, repo_epoch ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
 ),
 stated AS
 (
     SELECT
         *,
-        coalesce(anyLast(nullIf(if(rev_pr != '' AND rev_pr = pr, rev_sha, ''), '')) OVER revision, '') AS head,
+        coalesce(anyLast(nullIf(if(rev_pr != '' AND rev_pr = pr AND (rev_repo = '' OR repo = '' OR rev_repo = repo), rev_sha, ''), '')) OVER revision, '') AS head,
         coalesce(anyLast(nullIf(signal, '')) OVER revision, '') AS mode
-    FROM attributed
-    WINDOW revision AS (PARTITION BY session_id, pr, epoch ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    FROM (SELECT *, if(is_create, pr_before_self, pr_with_self) AS pr FROM attributed)
+    WINDOW revision AS (PARTITION BY session_id, repo_epoch, pr, pushes ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ),
 classified AS MATERIALIZED
 (
@@ -310,6 +339,7 @@ classified AS MATERIALIZED
         call_key,
         at,
         is_call,
+        code_mode_parent,
         thread,
         body,
         multiIf(pr = '', 'none', pr = 'pending', 'unknown', pr) AS pr_label,
@@ -356,6 +386,7 @@ states AS
             if(is_call, after_activity, coalesce(anyLast(if(is_call, after_activity, NULL)) OVER before_self, after_activity)) AS carried_activity,
             if(is_call, after_gate, coalesce(anyLast(if(is_call, after_gate, NULL)) OVER before_self, after_gate)) AS carried_gate
         FROM classified
+        WHERE NOT code_mode_parent
         WINDOW before_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
     )
     GROUP BY session_id, at
@@ -372,8 +403,8 @@ requests AS
         r.head_label AS head_label,
         r.activity AS activity,
         r.gate AS gate,
-        coalesce(m.until >= r.ts, false) AS in_verification,
-        if(m.finished >= r.ts, m.inner_gate, m.outer_gate) AS cover_gate
+        coalesce(m.active, false) AS in_verification,
+        coalesce(m.gate, '') AS cover_gate
     FROM
     (
         SELECT

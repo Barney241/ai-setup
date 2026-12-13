@@ -96,18 +96,21 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
 - `pr` is `none` before any PR. A create moves it to the new PR, or to
   `unknown` when the output holds no link. One command that names several PRs
   also makes it `unknown` until a later call names one number. A
-  `pull_request_*` call's own `number` wins over links in its body. The PR
-  number is not tied to a repository, so the same number in two repositories
-  shares one label.
+  `pull_request_*` call's own `number` wins over links in its body, and only
+  its `repository` field names a repository. A call that names a different
+  repository, including the first one named after unscoped calls, drops the PR
+  and head. The `pr` label holds only the number, so the same number in two
+  repositories shares one label.
 - `head` comes only from a `gh pr view` that names that PR by number or link,
   when the command holds one view and returns one `headRefOid`, from a
   `pull_request_read` that returns one `headSha`, or from an assistant message
-  or tool output that pairs the PR link with a head SHA and names no other PR
-  between them. What the agent writes into a reply or command never sets it,
-  and neither does a cited commit. It is `unknown` after each successful push,
-  and after a call that names another repository, until new evidence appears.
-- A failed call never moves the PR, head or mode. A failed `gh pr checks N`
-  still moves the PR to N, since it shows the agent turned to it.
+  or tool output that pairs the PR link with a head SHA and names no other PR,
+  by link or as "PR N", between them. A link to another repository than the
+  current one is ignored. What the agent writes into a reply or command never
+  sets it, and neither does a cited commit. It is `unknown` after each
+  successful push until new evidence appears.
+- A failed call never moves the head or mode. It moves the PR only when it
+  runs `gh pr checks N`, since that shows the agent turned to N.
 - Each request takes the state the last call before it left: after a push its
   head is `unknown`, after a create its PR is the new one. An assistant message
   that reports a head keeps the activity of the call before it.
@@ -117,14 +120,17 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   and outcome all match. Merged replays and calls in the same second with the
   same input are counted in `ambiguous_calls`.
 - `tool_minutes` excludes a wrapper's own time when a call starts inside it
-  and finishes by its end, including one that finishes with it. Wrappers are
-  `Agent`, `Task` and Codex code-mode `exec`. Two wrappers that only partly
-  overlap keep both their minutes. A code-mode `exec` with children leaves PR,
-  push and mode evidence to them, so its wrapped `git push` counts once.
+  and finishes by its end, including one that finishes with it or starts with
+  it. Wrappers are `Agent`, `Task` and Codex code-mode `exec`. Two calls that
+  only partly overlap keep both their minutes, and such a call can hide a
+  wrapper's real children. A code-mode `exec` with children leaves PR, push
+  and mode evidence to them, so its wrapped `git push` counts once and the
+  next request takes the state its last child left.
 - Everything inside a review or proof `Agent` or `Task`, at any depth, counts
   as `verification`, including requests made before its first child. The
-  innermost one sets the `gate`, also when two start at the same instant. A
-  code-mode `exec` never marks verification on its own.
+  innermost one still open sets the `gate`, also when two start at the same
+  instant. A code-mode `exec` never covers other calls or requests; a childless
+  one that runs a check is `verification` itself, like any shell check.
 - `confirmed`, `rejected` and `unresolved` come from the text of the newest
   successful `pull_request_respond` reply in each thread, never from commits or
   tool names. Only replies with a thread id and a body count, so resolving a
