@@ -30,7 +30,9 @@ A project whose keys live in agent-vault has a `[vault]` table pointing at its
 repo refs file. `up` asks `agent-vault agent status` which of those refs the
 vault lists and stops reporting them as missing. A missing key that the refs
 file maps is one the user still has to add in the vault UI; never ask for its
-value or put it in a file.
+value or put it in a file. Token files under `~/.config/agent-vault` are
+hidden from agents; in a sandboxed session the check reports no token, so
+leave the vault check to the user's own shell.
 
 ## Capture local changes
 

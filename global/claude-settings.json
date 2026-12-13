@@ -29,12 +29,18 @@
       "Bash(ai-setup query*)",
       "Bash(ai-setup status)",
       "Bash(ai-setup hub*)"
+    ],
+    "deny": [
+      "Read(~/.config/agent-vault/**)"
     ]
   },
   "sandbox": {
     "filesystem": {
       "allowWrite": [
         "~/Projects/papercuts"
+      ],
+      "denyRead": [
+        "~/.config/agent-vault"
       ]
     },
     "excludedCommands": [
@@ -45,7 +51,8 @@
       "env -u GH_TOKEN*",
       "gh pr *",
       "gh api *",
-      "agent-vault agent *"
+      "agent-vault agent status",
+      "agent-vault agent status --json"
     ]
   },
   "deniedMcpServers": [
