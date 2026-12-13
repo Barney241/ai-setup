@@ -74,14 +74,10 @@ Check every variant the change actually affects: both themes when CSS, layout,
 or colors changed; both locales when copy, i18n, or text-width layout changed;
 key viewports and auth states when responsive/auth behavior changed.
 
-Never read a raw screenshot. Run `ai-setup-shots add <proof>/shots LABEL=PNG...`
-(originals kept, `≤1024px` previews, pixel dedupe, labeled sheet) and
-`ai-setup-shots diff <proof>/shots BEFORE AFTER --name VARIANT` (changed-region
-crops, or full previews when sizes, modes or most of the page differ). Read only
-the previews, sheets and crops it prints (paths are inside the proof folder),
-never `orig/`. Exit 3 means evidence is insufficient (missing Pillow, unreadable file,
-failed write): fix it or report it, never call it a pass. Show screenshots to
-the user by absolute path and attach them to the PR when the harness can upload.
+Run `ai-setup-shots add <proof>/shots LABEL=PNG...` or
+`ai-setup-shots diff <proof>/shots BEFORE AFTER --name VARIANT`.
+Inspect only previews, sheets and crops. Exit 3 means insufficient evidence.
+Fix or report it. Share absolute paths and attach images to the PR when possible.
 
 ## 5. Running the stack
 
