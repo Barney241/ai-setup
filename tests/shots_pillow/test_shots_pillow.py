@@ -920,5 +920,85 @@ class OrientedSixteenBitTest(ShotsTest):
         self.assertNotEqual(manifest["diffs"][0]["status"], "no-change")
 
 
+def la16(rows, extra=b""):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    lines = b"".join(b"\x00" + b"".join(struct.pack(">HH", *pixel) for pixel in row) for row in rows)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), 16, 4, 0, 0, 0))
+        + extra
+        + chunk(b"IDAT", zlib.compress(lines))
+        + chunk(b"IEND", b"")
+    )
+
+
+class GrayAlphaAndTailTest(ShotsTest):
+    def snapshot(self):
+        return {str(p.relative_to(self.out)): p.read_bytes() for p in sorted(self.out.rglob("*")) if p.is_file() and p.name != ".lock"}
+
+    def files(self, *payloads):
+        paths = []
+        for index, payload in enumerate(payloads):
+            path = self.root / f"g{index}.png"
+            path.write_bytes(payload)
+            paths.append(path)
+        return paths
+
+    def rows(self, gray=0x1234, alpha=0xF0F0):
+        return [[(gray + x * 11 + y, alpha - x) for x in range(12)] for y in range(8)]
+
+    def test_gray_alpha_metadata_twins_dedupe(self):
+        tagged = b"\x00\x00\x00\x0atEXtModel\x00test" + struct.pack(">I", zlib.crc32(b"tEXtModel\x00test"))
+        paths = self.files(la16(self.rows()), la16(self.rows(), extra=tagged))
+        self.assertEqual(self.shots("add", self.out, *paths).returncode, 0)
+        images = self.manifest()["images"]
+        self.assertEqual([e["status"] for e in images], ["ok", "duplicate"])
+        self.assertFalse(images[0]["pixel_sha256"].startswith("file:"))
+
+    def test_low_byte_and_alpha_changes_are_distinct(self):
+        paths = self.files(la16(self.rows()), la16(self.rows(gray=0x1235)), la16(self.rows(alpha=0xF0F1)))
+        self.assertEqual(self.shots("add", self.out, *paths).returncode, 0)
+        images = self.manifest()["images"]
+        self.assertEqual([e["status"] for e in images], ["ok", "ok", "ok"])
+        self.assertEqual(len({e["pixel_sha256"] for e in images}), 3)
+
+    def test_gray_alpha_orientation_is_part_of_identity(self):
+        paths = self.files(la16(self.rows()), la16(self.rows(), extra=exif_chunk(6)))
+        result = self.shots("diff", self.out, *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = self.manifest()
+        self.assertEqual([(e["width"], e["height"]) for e in manifest["images"]], [(12, 8), (8, 12)])
+        self.assertNotEqual(manifest["diffs"][0]["status"], "no-change")
+
+    def test_errors_null_is_refused_before_any_write(self):
+        self.seed()
+        data = self.manifest()
+        data["errors"] = None
+        (self.out / "manifest.json").write_text(json.dumps(data))
+        before = self.snapshot()
+        extra = self.save("n.png", page((310, 200)))
+        for command in (("add", self.out, extra), ("diff", self.out, extra, extra)):
+            result = self.shots(*command)
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_lost_tail_record_with_surviving_evidence_is_refused(self):
+        a, b = self.save("a.png", page((300, 200))), self.save("b.png", page((300, 201)))
+        self.assertEqual(self.shots("add", self.out, f"home={a}", f"form={b}").returncode, 0)
+        data = self.manifest()
+        data["images"].pop()
+        (self.out / "manifest.json").write_text(json.dumps(data))
+        before = self.snapshot()
+        extra = self.save("n.png", page((310, 200)))
+        for command in (("add", self.out, extra), ("diff", self.out, extra, extra)):
+            result = self.shots(*command)
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

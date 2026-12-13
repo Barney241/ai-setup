@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import stat
 import sys
 import tempfile
 import warnings
+import zlib
 from pathlib import Path
 
 try:
@@ -178,6 +180,13 @@ def manifest_problem(layout, loaded):
         return "manifest.json is malformed"
     if not images and existing_evidence(layout):
         return "evidence exists but manifest.json records none of it"
+    errors = loaded.get("errors", [])
+    if not isinstance(errors, list) or not all(isinstance(item, dict) for item in errors):
+        return "manifest.json is malformed"
+    kept = {entry.get("orig") for entry in images}
+    for path in layout.originals.iterdir():
+        if not path.name.startswith(".tmp-") and stat.S_ISREG(os.lstat(path).st_mode) and layout.relative(path) not in kept:
+            return "an original is not recorded in manifest.json"
     for entry in images:
         problem = image_problem(layout, images, entry)
         if problem:
@@ -289,19 +298,58 @@ def low_byte_plane(path):
         return ImageOps.exif_transpose(opened)
 
 
+ORIENTATION_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT if PIL else None,
+    3: Image.Transpose.ROTATE_180 if PIL else None,
+    4: Image.Transpose.FLIP_TOP_BOTTOM if PIL else None,
+    5: Image.Transpose.TRANSPOSE if PIL else None,
+    6: Image.Transpose.ROTATE_270 if PIL else None,
+    7: Image.Transpose.TRANSVERSE if PIL else None,
+    8: Image.Transpose.ROTATE_90 if PIL else None,
+}
+
+
+def png_chunk(kind, body):
+    return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+
+def gray_alpha_plane(path):
+    with Image.open(path) as opened:
+        orientation = opened.getexif().get(274)
+    data = Path(path).read_bytes()
+    position, header, pixels = len(PNG_SIGNATURE), None, []
+    while position + 8 <= len(data):
+        length, kind = int.from_bytes(data[position:position + 4], "big"), data[position + 4:position + 8]
+        body = data[position + 8:position + 8 + length]
+        position += 12 + length
+        if kind == b"IHDR":
+            header = body
+        elif kind == b"IDAT":
+            pixels.append(png_chunk(kind, body))
+    if header is None or header[8:10] != b"\x10\x04":
+        raise ValueError("not 16-bit gray+alpha")
+    rewritten = PNG_SIGNATURE + png_chunk(b"IHDR", header[:8] + b"\x08\x06" + header[10:]) + b"".join(pixels) + png_chunk(b"IEND", b"")
+    with Image.open(io.BytesIO(rewritten)) as plane:
+        plane.load()
+        plane = plane.copy()
+    return plane.transpose(ORIENTATION_TRANSPOSE[orientation]) if orientation in ORIENTATION_TRANSPOSE else plane
+
+
 def sixteen_bit_digest(path, image, default, file_digest):
     if image.mode.startswith("I"):
         return default
     if image.mode not in ("RGB", "RGBA") or image.width * image.height > LOSSLESS_MAX_PIXELS:
         return "file:" + file_digest
     try:
-        low = low_byte_plane(path)
+        gray_alpha = image.mode == "RGBA" and Path(path).read_bytes()[:26][25] == 4
+        low = gray_alpha_plane(path) if gray_alpha else low_byte_plane(path)
     except Exception:
         return "file:" + file_digest
     if low.size != image.size or low.mode != image.mode:
         return "file:" + file_digest
-    digest = hashlib.sha256(f"png16:{image.mode}:{image.width}x{image.height}:".encode())
-    digest.update(image.tobytes())
+    digest = hashlib.sha256(f"png16:{'LA' if gray_alpha else image.mode}:{image.width}x{image.height}:".encode())
+    if not gray_alpha:
+        digest.update(image.tobytes())
     digest.update(low.tobytes())
     return digest.hexdigest()
 
