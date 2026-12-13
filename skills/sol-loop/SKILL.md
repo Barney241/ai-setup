@@ -5,12 +5,8 @@ description: Use when the user says "sol loop" or "soul loop".
 
 # sol-loop
 
-This is a workflow for making your code changes more correct before (or
-sometimes after) filing a pull request. tl;dr - use OpenAI's GPT Sol to review
-your code in a loop.
-
-Make the most minimal possible changes to appease the Sol reviewers. Be careful
-of scope creep and don't be scared to push back.
+Review your change with GPT Sol in a loop, before or after filing the PR. Make
+the smallest changes that satisfy Sol, avoid scope creep, and push back.
 
 ## Budget
 
@@ -92,9 +88,9 @@ decline. Log each round's score in the ledger.
 Check each finding and severity yourself. Another path, rare case, or
 small cost is a nit, whatever label it came with.
 
-- Agree: smallest fix. Prefer delete or narrow over new lock, cache,
-  helper, or option. Fix the case that happened. Add one focused test
-  that fails without the fix, if intent needs it.
+- Agree: smallest fix; delete or narrow over a new lock, cache, helper or
+  option. Fix the case that happened. Add one focused test that fails without
+  the fix, if intent needs it.
 - Disagree: say why, with evidence (file:line, test, output).
 - Out of scope or nit: decline in one line. List as follow-up.
 

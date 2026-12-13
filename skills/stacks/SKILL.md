@@ -5,11 +5,10 @@ description: Use when you need a project's dev stack or a shared service (databa
 
 # Shared dev stacks
 
-A dev stack may be in use by other sessions, and a service such as a model
-server by other projects. `ai-setup stack` starts each one as a `systemd
---user` unit, so it outlives the session that started it, and keeps leases
-so nobody stops what someone else still uses. It wraps the repo's own tool;
-it does not replace it.
+Other sessions may use a dev stack, and other projects a shared service (model
+server). `ai-setup stack` runs each as a `systemd --user` unit that outlives
+the starting session, and keeps leases so nobody stops what another still
+uses. It wraps the repo's own tool.
 
 All `ai-setup stack` commands talk to the systemd user manager: run them
 with the sandbox bypassed.
@@ -50,46 +49,8 @@ Manifests live in the private projects repo,
 `${AI_SETUP_PROJECTS_DIR:-~/.local/state/ai-setup/projects}`:
 `projects/<name>.toml` for a project, `services/<name>.toml` for a service
 several projects share. A name is either a project or a service, never both.
-
-```toml
-name = "example-app"
-path = "~/Projects/example-app"
-
-[stack]
-up = "tilt up --port 10399 --stream"
-down = ""
-ready = "http://localhost:10399"
-uses = ["example-vectordb"]
-ports = [10399]
-idle_stop = "2h"
-ready_timeout = 300
-env = { EXAMPLE_MODE = "dev" }
-```
-
-```toml
-name = "example-vectordb"
-path = "~/Projects/example-app"
-
-[stack]
-up = "docker compose -f docker-compose.infra.yml up vectordb"
-down = "docker compose -f docker-compose.infra.yml stop vectordb"
-ready = "localhost:6399"
-ports = [6399]
-idle_stop = "never"
-```
-
-| Key | Meaning |
-|---|---|
-| `up` | Command that runs the stack. Prefer one that stays in the foreground. One that detaches (`compose up -d`) needs `ready`, since nothing is left to watch once it exits. Runs in `path` through `direnv exec` when `path` has an `.envrc`. |
-| `down` | Optional. Runs before the unit is stopped, for what lives outside its processes (containers). Stopping the unit already kills every process `up` started. |
-| `ready` | `http(s)://…` (any status below 500), `host:port` or `tcp://host:port`, or a shell command that exits 0. Without it, the stack is ready while `up` is still running. |
-| `ready_timeout` | Seconds `up`/`use` wait for `ready` (default 180). |
-| `uses` | Service names started first and leased with this stack. |
-| `ports` | Checked before start; a taken port aborts with who holds it. |
-| `idle_stop` | `90s`, `30m`, `2h` (default), `1d`, or `never`. |
-| `env` | Non-secret environment for the unit. Secrets belong in the repo's `.envrc`. |
-
-A service file may put these keys at the top level instead of under `[stack]`.
+To draft or edit one, load [references/manifest.md](references/manifest.md)
+(examples and every key). Only that file documents the keys.
 
 ## State
 

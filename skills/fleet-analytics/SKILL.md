@@ -23,43 +23,13 @@ Start with `ai-setup report`, inspect columns with `ai-setup schema`, then drill
 
 ## What to read
 
-| Question | Use |
-|---|---|
-| Tokens, cost, cache by model | report `overview` |
-| Trend over time | report `daily` |
-| Which host or account | report `hosts` |
-| Slow or failing tools | report `tools` |
-| Skill use and outcomes | report `skills` |
-| Most expensive sessions | report `sessions` |
-| What went wrong | report `failures` |
-| This period against the last | report `kpis` |
-| Daily tokens and cost | report `trend` |
-| Spending by project | report `projects` |
-| Biggest tasks | report `tasks` |
-| Biggest blockers | report `blockers` |
-| Where the time goes | report `timings` |
-| Initial Turn-1 context by project | report `initial-context` |
-| Spend and tokens by workflow phase | report `phases` |
-| Spend by PR, revision and activity | report `pr-activity` |
-| Slow tests, builds, commands | report `slow-commands` |
+`ai-setup report` lists the canned reports (overview, daily, hosts, tools, skills, sessions, failures, kpis, trend, projects, tasks, blockers, timings, initial-context, phases, pr-activity, slow-commands); the names say what each answers. `ai-setup schema` lists every `ai.*` view with columns and types. `report --help` is not supported: use the bare listing.
 
-Custom SQL goes against these views. All carry `ts`, `host`, `agent`,
-`session_id` and `account`, except `sessions`, which has one row per session.
+Custom SQL goes against the `ai.*` views. All carry `ts`, `host`, `agent`, `session_id` and `account`, except `sessions`, which has one row per session. Row grain, where the name does not say it:
 
-| View | Row | Extra columns |
-|---|---|---|
-| `ai.requests` | one model request | `model`, `source`, `input_tokens`, `cached_tokens`, `cache_write_tokens`, `output_tokens`, `cost_usd`, `ttft_ms`, `duration_ms` |
-| `ai.prompts` | one user prompt | `prompt`, `prompt_length` |
-| `ai.responses` | one Claude response | `model`, `response` |
-| `ai.tools` | one tool result | `tool`, `success`, `duration_ms`, `input`, `output` |
-| `ai.soft_failures` | one Claude HTTP-client command that exited 0 but got a 4xx/5xx, GraphQL `errors` or a refused connection | `command` (credentials redacted), `error` (the signal, such as `http_status 500`), `project`, `t3_title` |
-| `ai.skills` | one Claude skill activation | `skill`, `source`, `trigger` |
-| `ai.api_errors` | one Claude API error | `model`, `detail` |
-| `ai.sessions` | one session | `started`, `ended`, `prompts`, `tool_calls`, `tool_failures` |
-| `ai.timings` | one wait | `phase`, `name`, `detail`, `duration_ms` |
-| `ai.session_context` | one session | `project`, `branch` |
-| `ai.tasks` | one session | `project`, `branch`, `task`, `total_tokens`, `api_usd`, `tool_minutes`, `prompts`, `tool_calls`, `tool_failures`, `started`, `ended` |
-| `ai.events` | any agent event | `event`, `attrs` map |
+- `ai.requests`: one model request (tokens, `cost_usd`, `ttft_ms`). `ai.tools`: one tool result. `ai.skills`: one Claude skill activation.
+- `ai.soft_failures`: a Claude HTTP-client command that exited 0 but got a 4xx/5xx, GraphQL `errors` or a refused connection (`command` has credentials redacted; `error` is the signal, such as `http_status 500`).
+- `ai.sessions`, `ai.session_context`, `ai.tasks`: one row per session. `ai.timings`: one wait. `ai.events`: any agent event, with an `attrs` map.
 
 Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
 

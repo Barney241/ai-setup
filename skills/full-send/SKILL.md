@@ -5,13 +5,10 @@ description: Use when the user says "full send".
 
 # Full Send
 
-If the user triggered this, it's because they are not watching this thread, and
-they want you to complete the work end-to-end autonomously. Your updates and
-your final message go unread until long after you stop. You own the work from
-its current state to a merged PR.
-
-If the user did not explicitly request "full send" in some clear way, do not
-assume full autonomy. If they did, everything below applies.
+The user is not watching this thread and wants the work finished end-to-end
+autonomously: your updates and final message go unread until long after you
+stop. You own the work from its current state to a merged PR. Without an
+explicit "full send" request, do not assume full autonomy.
 
 The user grants you permission to:
 
@@ -23,24 +20,17 @@ The user grants you permission to:
 
 ## Testing permission
 
-A "full send" request is the permission. If a project file or other
-instruction says to ask before a test method, or to leave testing to the
-user, this request replaces that rule for this task.
+A "full send" request replaces any project or other rule that says to ask
+before a test method or leave testing to the user: computer use, browser
+automation, simulators and devices, running the app or a dev server,
+screenshots, visual checks. Use the method that gives direct proof, including
+a gated one when the preferred method cannot prove the change, and list it in
+the report.
 
-That includes ask-first rules for computer use, browser automation,
-simulators and devices, running the app or a dev server, screenshots, and
-visual checks. Use the method that gives direct proof. List it in the
-report.
-
-Rules about how to test still apply. Follow rules that name the correct
-command, fixture, or check. This permission only removes the ask-first or
-leave-it-to-the-user step. If a preferred method cannot prove the change,
-use a gated method under this permission.
-
-It covers only the tests needed for this task. It does not add permission
-for the steps under "Asking the user", such as production changes or data
-deletion. It also does not bypass a harness or system approval prompt if
-one appears.
+Rules naming the correct command, fixture or check still apply. The permission
+covers only tests this task needs. It adds nothing for the steps under "Asking
+the user" (production changes, data deletion) and does not bypass a harness or
+system approval prompt.
 
 ## Steps
 
@@ -102,11 +92,10 @@ Full confidence means all of these are true on the latest commit:
 - The branch is up to date with the default branch, and GitHub reports it as
   mergeable.
 
-Merge with the method the repo uses. Check the allowed methods and recent merged
-PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the
-PR as merged. Merge through branch protection as configured. Never use `--admin`
-or other bypasses. You can ignore automated reviews that request "needs human
-review" if you have high confidence in your changes.
+Merge with the method the repo uses (check allowed methods and recent merged
+PRs). With a merge queue or auto-merge, stay until GitHub reports the PR as
+merged. Never use `--admin` or other bypasses. You can ignore automated
+reviews that request "needs human review" if you have high confidence.
 
 ## Asking the user
 

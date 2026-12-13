@@ -73,9 +73,8 @@ Run every health check in the table, then one real user action end to end
 
 ## 8. Watch it settle
 
-Many release problems show up only after a while: a slow memory leak, a
-cron or queue job that runs later, cold caches, a migration that locks under
-real traffic. Check again at these points after the deploy finishes:
+Leaks, later cron/queue jobs, cold caches and migrations that lock under real
+traffic show up late. Check again after the deploy finishes:
 
 | Checkpoint | When |
 |---|---|

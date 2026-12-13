@@ -23,35 +23,29 @@ PR still belongs in the product.
 
 ## Establish the PR's intent
 
-Resolve the PR and record its URL, state, base, head repository and branch,
-current head SHA, author, checks, and review state. Start with the title, body,
-linked issues, commit list, review threads, and `git diff --stat` — inspect full
-file diffs selectively for touched paths instead of dumping large diffs wholesale
-into context. State the smallest coherent goal the PR was trying to accomplish
-before judging its implementation.
+Record the PR's URL, state, base, head repo and branch, head SHA, author,
+checks and review state. Start with title, body, linked issues, commits, review
+threads and `git diff --stat`; read full diffs only for touched paths. State
+the smallest coherent goal the PR was after before judging its implementation.
 
-Fetch the latest remote base and PR head. Use the PR's actual base branch,
-usually `main`, rather than assuming the local branch is current. Record the
-merge base so the original PR and subsequent base-branch changes can be
-compared separately.
+Fetch the latest remote base and PR head, using the PR's actual base branch.
+Record the merge base so the original PR and later base changes can be compared
+separately.
 
 ## Check what changed around it
 
-Inspect commits and diffs added to the base branch since the PR diverged. Search
-merged and open PRs when titles, code paths, or behavior suggest a replacement
-or competing implementation.
+Inspect base-branch commits since the PR diverged, and search merged and open
+PRs for a replacement or competing implementation. Look beyond overlapping
+lines:
 
-Look beyond overlapping lines:
+- Is the same user-facing problem already solved?
+- Did APIs, types, schemas, dependencies or architectural boundaries change?
+- Do both sides now claim the same behavior or invariant?
+- Was the changed code deleted, moved or simplified?
+- Would landing restore old behavior or create two ways to do the same thing?
+- Is the benefit still worth the maintenance cost?
 
-- Has the same user-facing problem already been solved?
-- Did APIs, types, schemas, dependencies, or architectural boundaries change?
-- Do both sides now claim ownership of the same behavior or invariant?
-- Was the code being changed deleted, moved, or intentionally simplified?
-- Would landing the PR restore an old behavior or create two ways to do the
-  same thing?
-- Is the original benefit still large enough to justify the maintenance cost?
-
-Do not describe a PR as current merely because Git reports no conflicts.
+No conflicts does not mean the PR is current.
 
 ## Choose a disposition before pushing
 

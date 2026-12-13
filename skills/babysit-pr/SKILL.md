@@ -5,13 +5,11 @@ description: Use when asked to monitor, watch, or babysit a PR through review an
 
 # Babysit PR
 
-Many repos have AI review bots. They're helpful, even if they are not always
-right.
-
 ## Waiting
 
-If the repo ships its own PR-watch skill (such as `watch-pr`), follow that
-instead of this skill. When handing off from a heavy implementation session
+If the repo ships its own PR-watch skill (such as `watch-pr`) or documents its
+flow in `.agents/ai-setup.md`, follow that instead of this skill: it knows the
+repo's gating bots, draft policy and gate commands. When handing off from a heavy implementation session
 (>120k context) in T3, launch a fresh lightweight thread on the same worktree
 to own watching and fixes, and settle the implementation thread.
 
@@ -75,10 +73,6 @@ If check reads come back FORBIDDEN, the token cannot read Checks. Run
 `pr-wait` and `gh pr checks` the way the machine quirks in the global rules
 say.
 
-If the repo ships its own PR-watch skill or documents its flow in
-`.agents/ai-setup.md`, follow that. It knows the repo's gating bots, draft
-policy, and gate commands.
-
 ## GitHub rate limits
 
 `gh pr create`, `gh pr view`, and `gh pr checks` use GraphQL. When GraphQL is
@@ -99,11 +93,9 @@ reply to a Macroscope finding. Its findings cite them.
 CodeRabbit is advisory. Treat its findings like any other finding, but never
 wait for it and never hold a merge for it.
 
-If a review bot leaves feedback you believe is not worth addressing, reply with
-a written reason and resolve the comment. Use the `leaving-pr-comments` skill
-for every comment posted on the user's behalf.
-
-Screenshots and videos help as well, when you have a way to upload them.
+Reply to a bot finding you decline with a written reason and resolve the
+comment. Use `leaving-pr-comments` for every comment posted on the user's
+behalf.
 
 ## CI failures
 
@@ -120,8 +112,6 @@ Screenshots and videos help as well, when you have a way to upload them.
   proves nothing.
 - **One push per fix round.** Batch every fix from a round into one push. A
   push cancels the running CI.
-- Silence by default. When nothing changed, say nothing.
-
 Keep the PR at the size the user's goal needs. Review loops tend to grow a
 PR one cheap-looking fix at a time. Fix real bugs in the intended case.
 Decline the rest with a written reason, and list them as follow-ups:
@@ -138,8 +128,7 @@ before you call the PR ready.
 If an overlapping PR makes this one obsolete, stop monitoring, report it to the
 user, and ask before closing the PR unless closure was explicitly authorized.
 
-If nothing has changed, stay quiet rather than posting filler comments. Stop
-when `pr-wait` exits 0, or in T3 Code when the merge gate passes on the latest
+Stop when `pr-wait` exits 0, or in T3 Code when the merge gate passes on the latest
 head. Merge only when the user explicitly requested it;
 otherwise report that the PR is ready. Right before a merge, run `git fetch` and
 check the PR again. Never merge when it is BEHIND or DIRTY, or when base commits

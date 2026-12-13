@@ -5,10 +5,9 @@ description: Use when asked for a retro/lessons ("retro", "what did you learn") 
 
 # Retro
 
-Skills are code. When an agent does the wrong thing, find out why, then patch
-the instruction that let it happen. Two payoffs: a better next prompt for the
-user, and durable fixes. Evidence-driven, terse, no praise, no recap of what
-went fine. Skip it when the task landed first try.
+Skills are code: when an agent does the wrong thing, find why and patch the
+instruction that let it. Yield a better next prompt and durable fixes.
+Evidence-driven, terse, no praise or recap. Skip when the task landed first try.
 
 ## Phase 1: how to ask next time
 

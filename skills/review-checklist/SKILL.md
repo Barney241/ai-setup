@@ -9,12 +9,10 @@ description: Use when reviewing code or briefing a reviewer and you need what to
 where defects hide. Repo rules (`.agents/ai-setup.md`, `.agents/review-rules/`,
 `REVIEW.md`, repo skills) beat it wherever they speak.
 
-Pick the areas the diff touches. Each item is a question to ask, not a
-finding: a finding still needs the evidence `precision-review` asks for.
-
-This file stays language-neutral. Idioms, design patterns and test style
-that only hold in one language or engine live under `lang/`: load the ones
-the diff touches ([Go](lang/go.md), [PostgreSQL](lang/postgres.md)).
+Pick the areas the diff touches. Each item is a question, not a finding: a
+finding still needs `precision-review` evidence. Language- or engine-specific
+idioms live under `lang/`; load those the diff touches ([Go](lang/go.md),
+[PostgreSQL](lang/postgres.md)).
 
 ## How to look
 

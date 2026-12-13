@@ -5,9 +5,8 @@ description: Use when the user says "review inbox", asks to review every PR wait
 
 # Review inbox
 
-Keep every PR that waits on the user's review moving: review what is new or
-changed, post the actionable findings, tell xtad authors on Slack, and hand
-the user a short list of PRs that are clean and ready to approve.
+Review what is new or changed on every PR waiting on the user, post actionable
+findings, tell xtad authors on Slack, and list PRs clean and ready to approve.
 
 ## 1. Triage in code
 

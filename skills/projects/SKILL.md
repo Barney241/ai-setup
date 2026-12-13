@@ -87,6 +87,6 @@ asked for that repo. Never make a repo public.
 
 ## Stacks
 
-`ai-setup stack use` / `ai-setup stack done` is the only way to start or stop a
-shared stack. Never `tilt down`, `docker stop` or `docker compose down` a stack
-you did not start.
+Start and stop shared stacks only through `ai-setup stack use` / `done` (see
+`stacks`); never `tilt down`, `docker stop` or `docker compose down` one you did
+not start.
