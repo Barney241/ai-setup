@@ -34,6 +34,10 @@ value or put it in a file. Token files under `~/.config/agent-vault` are
 hidden from agents; in a sandboxed session the check reports no token, so
 leave the vault check to the user's own shell.
 
+`up` also runs `host-config/<name>/install.sh` from the private repo. It
+writes `~/.config/<name>`, which agents cannot write, so in a sandboxed
+session it warns; tell the user to run the printed command themselves.
+
 ## Capture local changes
 
 `ai-setup project capture <name>` shows which overlay files differ from the

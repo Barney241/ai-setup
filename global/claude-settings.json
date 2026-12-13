@@ -41,6 +41,9 @@
       ],
       "denyRead": [
         "~/.config/agent-vault"
+      ],
+      "denyWrite": [
+        "~/.config/agent-vault"
       ]
     },
     "excludedCommands": [

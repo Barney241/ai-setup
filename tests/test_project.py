@@ -318,6 +318,24 @@ class UpTest(Fixture):
         self.assertIn("differs from the private overlay", result.stderr)
         self.assertEqual((self.dest / ".claude/settings.local.json").read_text(), '{"mine": 1}')
 
+    def test_host_config_install_runs_on_every_up_and_failures_only_warn(self):
+        self.cli("up", "app", check=0)
+        script_dir = self.data / "host-config/app"
+        script_dir.mkdir(parents=True)
+        (script_dir / "token-refs.env").write_text("APP_TOKEN=vault://app/app-token\n")
+        marker = self.tmp / "installed"
+        (script_dir / "install.sh").write_text(f'cp token-refs.env "{marker}"\n')
+        first = self.cli("up", "app", check=0)
+        self.assertIn("host-config: installed (app)", first.stdout)
+        self.assertEqual(marker.read_text(), "APP_TOKEN=vault://app/app-token\n")
+        marker.unlink()
+        self.cli("up", "app", check=0)
+        self.assertTrue(marker.exists())
+        (script_dir / "install.sh").write_text('echo "target is a symlink; refusing" >&2\nexit 3\n')
+        failed = self.cli("up", "app", check=0)
+        self.assertIn("host-config install failed (target is a symlink; refusing)", failed.stderr)
+        self.assertIn("from your own shell", failed.stderr)
+
     def test_hosts_and_tiers_are_respected(self):
         self.write_manifest(name="maconly", repo="r", path="m", hosts=["macos"])
         self.write_manifest(name="old", repo="r", path="o", tier="archive")

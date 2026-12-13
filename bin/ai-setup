@@ -321,8 +321,27 @@ configure_claude_telemetry() {
   say "updated Claude telemetry settings"
 }
 
+host_config_write_denials() {
+  local root="${AI_SETUP_PROJECTS_DIR:-$STATE_DIR/projects}/host-config" dir name
+  for dir in "$root"/*/; do
+    [ -d "$dir" ] || continue
+    name="$(basename "$dir")"
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+    printf '~/.config/%s\n' "$name"
+  done | jq -R . | jq -s .
+}
+
+managed_claude_settings() {
+  jq --argjson denied "$(host_config_write_denials)" '
+    .sandbox.filesystem.denyWrite as $static
+    | .sandbox.filesystem.denyWrite = (($static // []) + ($denied - ($static // [])))
+  ' "$MANAGED_CLAUDE_SETTINGS"
+}
+
 merged_claude_settings() {
-  jq --slurpfile managed "$MANAGED_CLAUDE_SETTINGS" -f "$MANAGED_SETTINGS_MERGE" "$CLAUDE_SETTINGS"
+  local managed
+  managed="$(managed_claude_settings)" || return 1
+  jq --argjson managed "[$managed]" -f "$MANAGED_SETTINGS_MERGE" "$CLAUDE_SETTINGS"
 }
 
 claude_settings_in_sync() {

@@ -10,6 +10,7 @@ names a real host, repo or org; see [`examples/`](examples).
   fleet.toml               hosts and the orgs you own
   projects/<name>.toml     one manifest per project
   overlays/<name>/<path>   gitignored local files to carry, by relative path
+  host-config/<name>/       per-user files outside the checkout; `up` runs its install.sh
   services/<name>.toml     shared stacks (owned by `ai-setup stack`)
 ```
 
@@ -91,6 +92,10 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
   `user:pass@`, or a high-entropy token. It also stops when the private
   overlay folder has uncommitted changes.
 - `up` never writes an overlay file through a symlink.
+- `up` runs `host-config/<name>/install.sh`, when present, on every run; it
+  installs into `~/.config/<name>` and a failure is a warning. `ai-setup sync`
+  adds a sandbox `denyWrite` for `~/.config/<name>` per host-config folder, so
+  agents cannot change those hooks; run the install from your own shell.
 - `up` never overwrites a local file that differs from the overlay; it reports
   the drift instead.
 - `park` refuses, before anything is pushed, untracked, changed or

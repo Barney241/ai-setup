@@ -770,6 +770,18 @@ def run_setup(manifest, dest, force):
     record_setup(manifest, dest)
 
 
+def install_host_config(manifest):
+    script = data_dir() / "host-config" / manifest["name"] / "install.sh"
+    if not script.is_file():
+        return
+    result = subprocess.run(["bash", str(script)], cwd=script.parent, capture_output=True, text=True)
+    if result.returncode == 0:
+        say(f"  host-config: installed ({script.parent.name})")
+        return
+    reason = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+    warn(f"{manifest['name']}: host-config install failed ({reason}); run 'bash {script}' from your own shell")
+
+
 def clone(manifest, dest):
     if not manifest.get("repo"):
         raise ProjectError(f"{manifest['name']} has no origin; push it somewhere before bringing it up elsewhere")
@@ -835,6 +847,7 @@ def bring_up(manifest, fleet, args, after_checkout=None):
     missing = missing_secrets(manifest, dest)
     if missing:
         warn(f"{manifest['name']}: missing secrets {', '.join(missing)} (set them yourself; values are never copied)")
+    install_host_config(manifest)
     run_setup(manifest, dest, args.setup)
     if manifest.get("t3"):
         say(f"  t3: register with t3_project_create (path {dest}); the CLI cannot do this")
