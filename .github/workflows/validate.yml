@@ -14,4 +14,10 @@ jobs:
         run: ./verify full --evidence "$RUNNER_TEMP/verify"
       - name: Summarise the evidence
         if: always()
-        run: jq '{verdict, scope, reasons, checks: [.checks[] | {id, status, duration_ms, tests}]}' "$RUNNER_TEMP/verify/verify.json"
+        run: |
+          jq '{verdict, scope, reasons, checks: [.checks[] | {id, status, duration_ms, tests}]}' "$RUNNER_TEMP/verify/verify.json"
+          for id in $(jq -r '.checks[] | select(.status != "pass") | .id' "$RUNNER_TEMP/verify/verify.json"); do
+            echo "::group::log $id"
+            cat "$RUNNER_TEMP/verify/logs/$id.log"
+            echo "::endgroup::"
+          done

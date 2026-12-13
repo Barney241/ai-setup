@@ -25,7 +25,9 @@ assertions get deleted and gates get faked.
 - `diff.patch`: the whole change against base, written just before the check,
   including uncommitted and untracked files (`git add -N .` then
   `git diff <base>`), so a check that runs before commit still sees all of it.
-  Do not edit the tree while the checker runs.
+  Do not edit the tree while the checker runs. `git add -N .` changes the input
+  digest, so write `diff.patch` first and run `./verify full --json --evidence
+  <proof>/verify` after it.
 
 ## 2. Start the checker
 

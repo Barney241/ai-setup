@@ -2,7 +2,8 @@
 
 Every repo that adopts this owns an executable `./verify` at its root. It works
 with nothing else installed. `ai-setup verify …` only finds the current repo's
-`./verify`, `cd`s to the repo root and `exec`s it; it adds no checks and no
+`./verify` and `exec`s it from the caller's directory, so relative paths mean
+the same as standalone; it adds no checks and no
 logic. Exit 3 if the repo has none.
 
 ## CLI
@@ -77,7 +78,22 @@ means `INSUFFICIENT_DATA`. A checker confirms evidence is current by comparing
 `head` and `inputs.after` with `./verify explain --json` (`head`, `inputs.digest`),
 then produces its own evidence with its own `--evidence` directory.
 
-Absolute paths, user names and log text never appear in the JSON.
+Absolute paths, user names and log text never appear in the JSON. `base.ref`
+is `null` when the base cannot be resolved (a `--base` value is never echoed),
+and a skip reason not in `ALLOWED_SKIPS` is recorded as `unlisted`. `tests`,
+`exit` and `duration_ms` are `null` when a check has no test summary or never
+ran. A native runner must emit them as nullable. `explain --json` prints
+`{scope, base, inputs: {head, digest, changed, paths}, selected, noop_reason,
+discovery_ms}`. `command` carries no flags or paths.
+
+Discovery runs git with `core.fsmonitor`, `core.hooksPath` and every
+`filter.*` clean/smudge/process driver neutralised. An `--evidence` directory
+inside the checkout is left out of the digest. It must be empty or hold only
+earlier verify evidence, and a held `.verify.lock` makes a second run exit 3.
+Infrastructure-outage text turns a failure into `INSUFFICIENT_DATA` only for
+the `nix-flake` check. When `refs/remotes/origin/HEAD` exists it is the only
+default base candidate. Limits: git does not report `assume-unchanged` files or
+permission-bit changes on untracked files, so neither enters the digest.
 
 ## Skips
 

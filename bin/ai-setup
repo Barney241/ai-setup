@@ -531,8 +531,7 @@ cmd_verify() {
     printf 'ai-setup: error: this repo has no executable ./verify runner\n' >&2
     exit 3
   fi
-  cd "$root"
-  exec ./verify "$@"
+  exec "$root/verify" "$@"
 }
 
 install_stack_reaper() {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import collections
+import fcntl
 import hashlib
 import json
 import os
@@ -19,7 +20,6 @@ SCHEMA = 1
 EXIT_CODES = {"PASS": 0, "PARTIAL": 0, "NOOP": 0, "FAIL": 1, "INSUFFICIENT_DATA": 3}
 EXIT_INTERRUPTED = 130
 LOG_LIMIT = 8 * 1024 * 1024
-INFRA_MARKERS = ("unable to download", "could not resolve host", "cannot connect to", "error: getting status of")
 
 ALLOWED_SKIPS = {
     "needs a systemd --user manager (run outside the sandbox)": "CI and the agent sandbox have no systemd --user manager",
@@ -31,7 +31,7 @@ def check_skills(root, log):
     files = sorted(root.glob("skills/*/SKILL.md"))
     bad = 0
     for path in files:
-        lines = path.read_text().splitlines()
+        lines = path.read_bytes().decode(errors="replace").split("\n")
         directory = path.parent.name
         if f"name: {directory}" not in lines:
             log.write(f"{path.relative_to(root)}: name must be {directory}\n")
@@ -43,32 +43,19 @@ def check_skills(root, log):
     return 1 if bad or not files else 0
 
 
-def check_plugin_manifests(root, log):
-    names = [".claude-plugin/marketplace.json", "plugin/.claude-plugin/plugin.json", "plugin/hooks/hooks.json", "plugin/.mcp.json"]
-    bad = 0
-    for name in names:
-        try:
-            json.loads((root / name).read_text())
-        except (OSError, ValueError) as error:
-            log.write(f"{name}: {error}\n")
-            bad += 1
-    log.write(f"{len(names)} manifests checked\n")
-    return 1 if bad else 0
-
-
 def judge_unittest(text, record):
     ran = re.search(r"^Ran (\d+) tests? in", text, re.M)
     run = int(ran.group(1)) if ran else 0
     skips = collections.Counter(re.findall(r"\.\.\. skipped '(.*)'$", text, re.M))
     reported = re.search(r"skipped=(\d+)", text)
     record["tests"] = {"run": run, "skipped": sum(skips.values())}
-    record["skips"] = [{"reason": reason, "count": count, "allowed": reason in ALLOWED_SKIPS} for reason, count in skips.items()]
+    record["skips"] = [{"reason": reason if reason in ALLOWED_SKIPS else "unlisted", "count": count, "allowed": reason in ALLOWED_SKIPS} for reason, count in skips.items()]
     notes = []
-    if run == 0:
+    if run - record["tests"]["skipped"] <= 0:
         notes.append("zero tests executed")
     for entry in record["skips"]:
         if not entry["allowed"]:
-            notes.append(f"unexpected skip: {entry['reason']}")
+            notes.append(f"unexpected skip ({entry['count']}); see the log")
     if reported and int(reported.group(1)) != record["tests"]["skipped"]:
         notes.append("skip count in the summary does not match the skipped tests listed")
     return notes
@@ -82,8 +69,9 @@ CHECKS = [
     },
     {
         "id": "plugin-manifests",
-        "command": "internal: plugin manifests are valid JSON",
-        "call": check_plugin_manifests,
+        "command": "jq empty .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json plugin/.mcp.json",
+        "argv": ["jq", "empty", ".claude-plugin/marketplace.json", "plugin/.claude-plugin/plugin.json", "plugin/hooks/hooks.json", "plugin/.mcp.json"],
+        "tools": ["jq"],
     },
     {
         "id": "unittest",
@@ -97,6 +85,7 @@ CHECKS = [
         "command": "nix flake check",
         "argv": ["nix", "flake", "check"],
         "tools": ["nix"],
+        "infra_markers": ("unable to download", "could not resolve host", "cannot connect to"),
     },
 ]
 
@@ -126,8 +115,25 @@ def select_checks(changed, checks, rules):
     return {check_id: chosen[check_id] for check_id in ids if check_id in chosen}
 
 
+FILTER_KEY = re.compile(r"^(filter\..+)\.(clean|smudge|process)$")
+NEUTRAL_FILTERS = {}
+
+
+def neutral_filter_options(root):
+    key = str(root)
+    if key not in NEUTRAL_FILTERS:
+        listed = subprocess.run(["git", "-C", key, "config", "--name-only", "--get-regexp", r"^filter\."], capture_output=True, text=True)
+        options = []
+        for name in listed.stdout.split("\n"):
+            matched = FILTER_KEY.match(name)
+            if matched:
+                options += ["-c", f"{name}="]
+        NEUTRAL_FILTERS[key] = options
+    return NEUTRAL_FILTERS[key]
+
+
 def git(root, *args, check=True):
-    command = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args]
+    command = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *neutral_filter_options(root), "-C", str(root), *args]
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     done = subprocess.run(command, capture_output=True, env=env)
     if check and done.returncode != 0:
@@ -139,7 +145,7 @@ def toplevel(directory):
     done = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if done.returncode != 0:
         return None
-    return Path(done.stdout.strip())
+    return Path(done.stdout.rstrip("\n"))
 
 
 def resolve_base(root, requested):
@@ -148,7 +154,8 @@ def resolve_base(root, requested):
         origin = git(root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False)
         if origin.returncode == 0:
             candidates.append(origin.stdout.decode().strip().removeprefix("refs/remotes/"))
-        candidates += ["origin/main", "origin/master", "main", "master"]
+        else:
+            candidates += ["origin/main", "origin/master", "main", "master"]
     for ref in candidates:
         commit = git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
         if commit.returncode != 0:
@@ -156,7 +163,7 @@ def resolve_base(root, requested):
         merge_base = git(root, "merge-base", "HEAD", commit.stdout.decode().strip(), check=False)
         if merge_base.returncode == 0:
             return {"ref": ref, "sha": merge_base.stdout.decode().strip(), "status": "ok"}
-    return {"ref": requested, "sha": None, "status": "unavailable"}
+    return {"ref": None, "sha": None, "status": "unavailable"}
 
 
 def status_entries(root):
@@ -175,7 +182,11 @@ def status_entries(root):
     return entries
 
 
-def fingerprint(path):
+def fingerprint(path, root):
+    parent = os.path.dirname(path)
+    expected = os.path.normpath(os.path.join(os.path.realpath(root), os.path.relpath(parent, root)))
+    if os.path.realpath(parent) != expected:
+        return "indirect"
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -193,13 +204,24 @@ def fingerprint(path):
     return f"other:{stat.S_IFMT(info.st_mode):o}:{mode:o}"
 
 
-def read_inputs(root):
+def inside(path, folder):
+    return folder is not None and (path == folder or path.startswith(folder + "/"))
+
+
+def evidence_folder(root, directory):
+    try:
+        return str(Path(os.path.realpath(directory)).relative_to(os.path.realpath(root)))
+    except ValueError:
+        return None
+
+
+def read_inputs(root, skip=None):
     head = git(root, "rev-parse", "HEAD", check=False)
     head_sha = head.stdout.decode().strip() if head.returncode == 0 else "none"
-    entries = sorted(status_entries(root), key=lambda entry: entry[1])
+    entries = sorted((entry for entry in status_entries(root) if not inside(entry[1], skip)), key=lambda entry: entry[1])
     digest = hashlib.sha256(head_sha.encode())
     for record, path in entries:
-        digest.update(f"\0{record}\0{fingerprint(root / path)}".encode(errors="surrogateescape"))
+        digest.update(f"\0{record}\0{fingerprint(root / path, root)}".encode(errors="surrogateescape"))
     return {"head": head_sha, "digest": digest.hexdigest(), "changed": len(entries), "paths": [path for _, path in entries]}
 
 
@@ -211,10 +233,10 @@ def changed_paths(root, base, inputs):
     return paths
 
 
-def build_plan(root, mode, base_arg, checks, rules):
+def build_plan(root, mode, base_arg, checks, rules, skip=None):
     started = time.monotonic()
     base = resolve_base(root, base_arg)
-    inputs = read_inputs(root)
+    inputs = read_inputs(root, skip)
     if mode == "full":
         selected = {check["id"]: "full run: every check" for check in checks}
         scope = "full"
@@ -246,11 +268,28 @@ def ensure_private_dir(path):
         raise RuntimeError("evidence location is not a private directory owned by this user")
 
 
+OWN_ENTRIES = {"verify.json", "logs", ".verify.lock"}
+HELD_LOCKS = []
+
+
+def lock_evidence(directory):
+    handle = open(directory / ".verify.lock", "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError("another verify run is using this evidence directory")
+    HELD_LOCKS.append(handle)
+
+
 def prepare_evidence_dir(root, requested):
     if requested:
         directory = Path(requested)
         directory.parent.mkdir(parents=True, exist_ok=True)
         ensure_private_dir(directory)
+        foreign = set(os.listdir(directory)) - OWN_ENTRIES
+        if foreign:
+            raise RuntimeError("evidence directory holds files that are not verify evidence")
+        lock_evidence(directory)
         stale = directory / "verify.json"
         if stale.is_symlink() or stale.exists():
             stale.unlink()
@@ -291,11 +330,14 @@ def stop_group(process):
             os.killpg(process.pid, signal_number)
         except ProcessLookupError:
             return
-        try:
-            process.wait(grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    return
+            time.sleep(0.05)
 
 
 def run_argv(argv, root, log_path):
@@ -368,7 +410,7 @@ def execute_check(check, entry, root, directory):
     text = read_log(log_path)
     notes = check["judge"](text, record) if "judge" in check else []
     if record["exit"] != 0:
-        infrastructure = any(marker in text.lower() for marker in INFRA_MARKERS)
+        infrastructure = any(marker in text.lower() for marker in check.get("infra_markers", ()))
         no_tests = "zero tests executed" in notes
         record["status"] = "insufficient" if infrastructure or no_tests else "fail"
         if infrastructure:
@@ -414,8 +456,9 @@ def describe_selection(plan):
 
 def run_mode(root, mode, args, checks, rules):
     started = time.monotonic()
-    plan = build_plan(root, mode, args.base, checks, rules)
     directory = prepare_evidence_dir(root, args.evidence)
+    skip = evidence_folder(root, directory)
+    plan = build_plan(root, mode, args.base, checks, rules, skip)
     by_id = {check["id"]: check for check in checks}
     selected_checks = [by_id[item["id"]] for item in plan["selected"]]
     toolchain = collect_toolchain(selected_checks)
@@ -430,7 +473,7 @@ def run_mode(root, mode, args, checks, rules):
             print(f"  {records[index]['status']:<12} {item['id']}", file=sys.stderr)
     except KeyboardInterrupt:
         interrupted = True
-    inputs_after = read_inputs(root)
+    inputs_after = read_inputs(root, skip)
     verdict, reasons = decide(plan, records, inputs_after, interrupted)
     document = {
         "schema": SCHEMA,
@@ -519,6 +562,9 @@ def main(argv=None, checks=None, rules=None, directory=None):
     except (RuntimeError, OSError) as error:
         print(f"verify: {error}", file=sys.stderr)
         return 3
+    finally:
+        while HELD_LOCKS:
+            HELD_LOCKS.pop().close()
 
 
 if __name__ == "__main__":

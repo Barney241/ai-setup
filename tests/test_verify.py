@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -176,7 +177,7 @@ class VerdictTests(VerifyCase):
         self.assertIn("missing tool", evidence["checks"][0]["notes"][0])
 
     def test_infrastructure_outage_is_insufficient_not_fail(self):
-        checks = [python_check("alpha", "import sys; print('error: unable to download x'); sys.exit(1)")]
+        checks = [python_check("alpha", "import sys; print('error: unable to download x'); sys.exit(1)", infra_markers=("unable to download",))]
         code, evidence = self.run_json("full", checks=checks)
         self.assertEqual((code, evidence["verdict"]), (3, "INSUFFICIENT_DATA"))
 
@@ -241,7 +242,22 @@ class UnittestJudgeTests(VerifyCase):
         code, out, _ = self.run_suite(body)
         evidence = json.loads(out)
         self.assertEqual((code, evidence["verdict"]), (3, "INSUFFICIENT_DATA"))
-        self.assertIn("unexpected skip: flaky today", evidence["checks"][0]["notes"])
+        self.assertTrue(any(note.startswith("unexpected skip") for note in evidence["checks"][0]["notes"]))
+        self.assertNotIn("flaky today", out)
+
+    def test_only_allowed_skips_means_no_test_executed(self):
+        body = """
+        import unittest
+        class Case(unittest.TestCase):
+            @unittest.skip("needs the thing")
+            def test_b(self):
+                pass
+        """
+        with mock.patch.dict(self.verify.ALLOWED_SKIPS, {"needs the thing": "fixture is optional"}):
+            code, out, _ = self.run_suite(body)
+        evidence = json.loads(out)
+        self.assertEqual((code, evidence["verdict"]), (3, "INSUFFICIENT_DATA"))
+        self.assertIn("zero tests executed", evidence["checks"][0]["notes"])
 
     def test_failing_test_is_fail(self):
         code, out, _ = self.run_suite("import unittest\nclass C(unittest.TestCase):\n    def test_a(self):\n        self.fail('no')\n")
@@ -285,12 +301,43 @@ class InputDigestTests(VerifyCase):
         outside.write_text("v2\n")
         self.assertEqual(self.digest(), before)
 
+    def test_a_directory_replaced_by_a_symlink_is_not_followed(self):
+        outside = self.work / "outside"
+        outside.mkdir()
+        (outside / "x.txt").write_text("v1\n")
+        shutil.rmtree(self.repo / "a")
+        os.symlink(outside, self.repo / "a")
+        before = self.digest()
+        (outside / "x.txt").write_text("v2\n")
+        self.assertEqual(self.digest(), before)
+
+    def test_clean_filters_from_repo_config_are_not_run(self):
+        marker = self.work / "filter-ran"
+        self.write(".gitattributes", "keep.txt filter=evil\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-q", "-m", "attrs")
+        self.git("config", "filter.evil.clean", f"touch {marker}; cat")
+        self.write("keep.txt", "two\n")
+        self.explain("full")
+        self.explain("fast")
+        self.assertFalse(marker.exists())
+
     def test_dirty_head_and_clean_head_differ_and_revert_restores(self):
         clean = self.digest()
         self.write("keep.txt", "two\n")
         self.assertNotEqual(self.digest(), clean)
         self.write("keep.txt", "one\n")
         self.assertEqual(self.digest(), clean)
+
+
+class BaseTests(VerifyCase):
+    def test_origin_head_pointing_nowhere_widens_instead_of_falling_back_to_local_main(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        document = self.explain("fast")
+        self.assertEqual(document["base"]["status"], "unavailable")
+        self.assertEqual(len(document["selected"]), 2)
 
 
 class ExplainTests(VerifyCase):
@@ -344,6 +391,13 @@ class EvidenceTests(VerifyCase):
         self.assertEqual(self.call("full", "--evidence", str(target), checks=failing)[0], 1)
         self.assertEqual(json.loads((target / "verify.json").read_text())["verdict"], "FAIL")
 
+    def test_interrupt_during_discovery_leaves_no_old_pass(self):
+        target = self.work / "ev"
+        self.assertEqual(self.call("full", "--evidence", str(target))[0], 0)
+        with mock.patch.object(self.verify, "build_plan", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.call("full", "--evidence", str(target))[0], 130)
+        self.assertFalse((target / "verify.json").exists())
+
     def test_loose_evidence_directory_is_refused(self):
         target = self.work / "loose"
         target.mkdir(mode=0o755)
@@ -352,9 +406,8 @@ class EvidenceTests(VerifyCase):
         self.assertEqual(code, 3)
         self.assertIn("private directory", err)
 
-    def test_interrupt_kills_the_check_and_leaves_no_success(self):
+    def interrupt_run(self, shell_script):
         target = self.work / "ev"
-        pid_file = self.work / "child.pid"
         script = textwrap.dedent(
             f"""
             import importlib.machinery, importlib.util, sys
@@ -362,25 +415,78 @@ class EvidenceTests(VerifyCase):
             spec = importlib.util.spec_from_loader("v", loader)
             module = importlib.util.module_from_spec(spec)
             loader.exec_module(module)
-            check = {{"id": "slow", "command": "slow", "tools": [], "argv": ["sh", "-c", "echo $$ > {pid_file}; exec sleep 60"]}}
+            check = {{"id": "slow", "command": "slow", "tools": [], "argv": ["sh", "-c", {shell_script!r}]}}
             sys.exit(module.main(["full", "--evidence", {str(target)!r}], checks=[check], rules=[], directory={str(self.repo)!r}))
             """
         )
         process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pid_file = self.work / "child.pid"
         deadline = time.time() + 20
         while not pid_file.exists() and time.time() < deadline:
             time.sleep(0.05)
         self.assertTrue(pid_file.exists())
-        child = int(pid_file.read_text())
+        time.sleep(0.2)
         process.send_signal(signal.SIGINT)
         process.communicate(timeout=30)
         self.assertEqual(process.returncode, 130)
+        return int(pid_file.read_text()), target
+
+    def test_interrupt_kills_the_check_and_leaves_no_success(self):
+        child, target = self.interrupt_run(f"echo $$ > {self.work / 'child.pid'}; exec sleep 60")
         time.sleep(0.2)
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
         document = json.loads((target / "verify.json").read_text())
         self.assertEqual(document["verdict"], "INSUFFICIENT_DATA")
         self.assertEqual(document["checks"][0]["status"], "not_run")
+
+    def test_interrupt_also_kills_a_grandchild_that_ignores_sigterm(self):
+        child, _ = self.interrupt_run(f"(trap '' TERM; sleep 60) & echo $! > {self.work / 'child.pid'}; wait")
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_evidence_directory_with_foreign_files_is_refused_and_untouched(self):
+        target = self.work / "ev"
+        (target / "logs-of-someone-else").mkdir(parents=True, mode=0o700)
+        os.chmod(target, 0o700)
+        code, _, err = self.call("full", "--evidence", str(target))
+        self.assertEqual(code, 3)
+        self.assertIn("not verify evidence", err)
+        self.assertTrue((target / "logs-of-someone-else").is_dir())
+
+    def test_second_run_on_a_locked_evidence_directory_is_refused(self):
+        target = self.work / "ev"
+        self.assertEqual(self.call("full", "--evidence", str(target))[0], 0)
+        holder = open(target / ".verify.lock", "a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        code, _, err = self.call("full", "--evidence", str(target))
+        self.assertEqual(code, 3)
+        self.assertIn("another verify run", err)
+
+    def test_unresolvable_base_is_not_echoed_into_evidence(self):
+        _, evidence = self.run_json("fast", "--base", "/home/someone/private-ref")
+        self.assertIsNone(evidence["base"]["ref"])
+        self.assertNotIn("private-ref", json.dumps(evidence))
+
+    def test_failure_text_that_looks_like_an_outage_stays_a_fail(self):
+        checks = [python_check("alpha", "import sys; print('cannot connect to cached graph'); sys.exit(1)")]
+        code, evidence = self.run_json("full", checks=checks)
+        self.assertEqual((code, evidence["verdict"]), (1, "FAIL"))
+
+
+class RealGateTests(VerifyCase):
+    def test_skill_name_check_matches_the_old_grep_on_crlf_files(self):
+        skill = self.repo / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_bytes(b"---\r\nname: demo\r\ndescription: Use when x\r\n---\r\n")
+        self.assertEqual(self.verify.check_skills(self.repo, io.StringIO()), 1)
+
+    def test_manifest_gate_is_jq_empty(self):
+        gate = next(check for check in self.verify.CHECKS if check["id"] == "plugin-manifests")
+        self.assertEqual(gate["argv"][:2], ["jq", "empty"])
+        self.assertEqual(len(gate["argv"]), 6)
 
 
 class RealTableTests(VerifyCase):
@@ -423,6 +529,20 @@ class DispatcherTests(VerifyCase):
         self.assertEqual(standalone.returncode, 0, standalone.stderr)
         self.assertEqual(forwarded.returncode, 0, forwarded.stderr)
         self.assertEqual(json.loads(standalone.stdout), json.loads(forwarded.stdout))
+
+    def test_relative_evidence_path_means_the_same_through_the_dispatcher(self):
+        (self.work / "home").mkdir()
+        shutil.copy(VERIFY, self.repo / "verify")
+        os.chmod(self.repo / "verify", 0o755)
+        self.write("docs/d.md", "edited\n")
+        self.git("add", "verify")
+        self.git("commit", "-q", "-m", "runner")
+        self.write("docs/d.md", "edited again\n")
+        nested = self.repo / "a"
+        done = subprocess.run([str(DISPATCHER), "verify", "fast", "--base", "HEAD", "--evidence", "ev"], cwd=nested, env=self.dispatcher_env(), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((nested / "ev" / "verify.json").exists())
+        self.assertEqual(json.loads((nested / "ev" / "verify.json").read_text())["verdict"], "NOOP")
 
     def test_exit_codes_pass_through_the_dispatcher(self):
         (self.work / "home").mkdir()
