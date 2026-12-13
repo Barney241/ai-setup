@@ -1030,6 +1030,19 @@ class TransparencyAndOrigTypeTest(ShotsTest):
         self.assertEqual(self.shots("diff", out, *paths).returncode, 0)
         self.assertNotEqual(json.loads((out / "manifest.json").read_text())["diffs"][0]["status"], "no-change")
 
+    def test_refused_manifest_preserves_interrupted_copy(self):
+        self.seed()
+        data = self.manifest()
+        data["images"][0]["orig"] = []
+        (self.out / "manifest.json").write_text(json.dumps(data))
+        extra = self.save("n.png", page((310, 200)))
+        for command in (("add", self.out, extra), ("diff", self.out, extra, extra)):
+            with self.subTest(command=command[0]):
+                (self.out / "orig" / ".tmp-interrupted").write_bytes(b"partial")
+                before = self.snapshot()
+                self.assertEqual(self.shots(*command).returncode, 3)
+                self.assertEqual(self.snapshot(), before)
+
     def test_non_string_orig_is_refused_before_any_write(self):
         for bad in ([], ["a"], {"a": 1}, 5, True):
             out = self.root / f"o{abs(hash(json.dumps(bad)))}"

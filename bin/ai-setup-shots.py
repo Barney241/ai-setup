@@ -67,8 +67,6 @@ class Layout:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise UnsafeLayout(".lock is not a plain file")
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-            for stale in self.originals.glob(".tmp-*"):
-                stale.unlink(missing_ok=True)
             yield
         finally:
             os.close(descriptor)
@@ -720,6 +718,8 @@ def main(argv=None):
             layout.make()
             stack.enter_context(layout.locked())
             manifest = load_manifest(layout)
+            for stale in layout.originals.glob(".tmp-*"):
+                stale.unlink(missing_ok=True)
         except (UnsafeLayout, OSError) as error:
             print(f"INSUFFICIENT proof folder unusable: {getattr(error, 'strerror', None) or error}", file=sys.stderr)
             return EXIT_INSUFFICIENT
