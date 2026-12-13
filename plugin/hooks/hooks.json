@@ -14,6 +14,12 @@
         "hooks": [
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/record-soft-failure.py\"", "timeout": 5, "async": true }
         ]
+      },
+      {
+        "matcher": "Bash|WebFetch|WebSearch|mcp__.*",
+        "hooks": [
+          { "type": "command", "command": "bash --norc \"${CLAUDE_PLUGIN_ROOT}/hooks/orch-child.sh\" tool", "timeout": 5 }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -26,7 +32,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/orch_child.py\" prompt", "timeout": 5 }
+          { "type": "command", "command": "bash --norc \"${CLAUDE_PLUGIN_ROOT}/hooks/orch-child.sh\" prompt", "timeout": 5 }
         ]
       }
     ],
@@ -34,7 +40,7 @@
       {
         "hooks": [
           { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-context.sh\"", "timeout": 10 },
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/orch_child.py\" stop", "timeout": 5 }
+          { "type": "command", "command": "bash --norc \"${CLAUDE_PLUGIN_ROOT}/hooks/orch-child.sh\" stop", "timeout": 5 }
         ]
       }
     ],

@@ -148,8 +148,6 @@ def record(payload):
     stdout, stderr = streams(payload.get("tool_response"))
     signal = soft_failure(command, stdout, stderr)
     if not signal:
-        import orch_child
-        orch_child.record_success(payload)
         return
     import otlp
     otlp.emit("tool_failure", {

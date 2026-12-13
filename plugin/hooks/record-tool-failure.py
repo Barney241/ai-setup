@@ -17,8 +17,12 @@ def main():
         payload = json.load(sys.stdin)
     except ValueError:
         return
+    if not isinstance(payload, dict):
+        return
     orch_child.report_failure(payload)
-    tool_input = payload.get("tool_input") or {}
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        tool_input = {}
     otlp.emit("tool_failure", {
         "session.id": payload.get("session_id", ""),
         "tool_use_id": payload.get("tool_use_id", ""),

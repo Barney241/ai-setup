@@ -29,8 +29,8 @@ code. Each of those is a child task. You may read:
   `maxCharsPerItem: 500`
 
 If you need to know how the code works before you can plan, send a scout: one
-`delegate_task` with `role: "research"` that answers your questions in under 40
-lines. The same goes for a failure you cannot place.
+`delegate_task` with `role: "research"`, sized as in Dispatch, that answers
+your questions in under 40 lines. The same goes for a failure you cannot place.
 
 ## 1. Plan
 
@@ -64,10 +64,15 @@ restart, read it first. It is the truth, not your memory.
 ## 2. Dispatch
 
 Call `orchestrator_capabilities` once, then one `delegate_task` per task:
-`isolation: "worktree"`, `mode: "async"`, a short `title`, and `target` omitted
-so the child inherits your model. Use another model only if the user asked. At
-most three children build at once, two if their gates are heavy. A scout uses
-the shared checkout.
+`isolation: "worktree"`, `mode: "async"`, a short `title`, and an explicit
+`target` with the smallest model that fits, its id and options taken from
+`orchestrator_capabilities`. A check a command settles needs no child. Haiku
+takes scouts, probes and simple scoped tasks, Sonnet typical builds, Opus only
+work that has shown it needs it, at the lowest effort that works. The user's
+model choice, required review seats, fixed-model comparisons and provider
+limits win. An unavailable or out-of-quota model is reported, never swapped or
+retried. At most three children build at once, two if their gates are heavy. A
+scout uses the shared checkout.
 
 The worktree starts at your HEAD, which is rarely the right base, and leaves
 uncommitted edits out. So the brief names the base. Children get no history.
@@ -90,8 +95,8 @@ first. It reaches your lead. Never guess a product decision.
 Blocked by something outside your code (access, auth, quota, a missing tool or
 service), or the same failure twice? AskUserQuestion at once, not at the end:
 BLOCKED <task>; last good step; blocker; attempts; impact; next step you
-recommend. Keep working on what it does not block. A red test you are fixing
-is not a blocker.
+recommend. After the answer, keep working on what it does not block. A red test
+you are fixing is not a blocker.
 Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
 GATE 1: read the code, then end your turn with PLAN and a plan of 15 lines or
@@ -100,7 +105,8 @@ GATE 2: once approved, build it, prove it, get it reviewed, open the PR, tear
 down what you started, and end your turn with:
 DONE or BLOCKED; what changed (3 lines); proof: command and observed result;
 review outcome; deviations from the plan; found.
-Every turn ends with PLAN, DONE or BLOCKED. Your lead sees nothing else.
+Every turn ends with PLAN, DONE or BLOCKED, unless it only waits on your own
+delegates. Your lead sees nothing else.
 Last line, if there is a PR: PR <url>, head <sha>, checks and reviews <state>
 Every report: 30 lines or fewer, no diffs, no logs.
 ```
@@ -117,9 +123,10 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | Plan from gate 1 | Check it against the goal, the criteria and the other tasks. Reply "approved", or say what to change. |
 | Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Otherwise ask the user first. Record the decision and send it to every child it affects. |
 | Child reports DONE | Verify, below. |
-| Child asks BLOCKED | Resolve it, re-scope, or ask the user. Add a `Blockers:` line keyed by task and blocker unless that key is already there. |
-| Child reports BLOCKED or fails | Clarify, re-scope or replace it. The same failure twice means the task is wrong: send a scout or ask the user. |
-| Child ends with no PLAN, DONE or BLOCKED, ends `interrupted` or `failed`, or its provider fails (quota, auth, outage, `model_unavailable` at dispatch) | Treat it as BLOCKED. Read its recent messages once, then resend once or replace it. A quota failure is a missing seat: report it, never substitute a model. |
+| Child asks BLOCKED | It waits for you: answer with `t3_pending_request` now. Give the fix, a re-scope, or "noted, carry on with the rest" while you ask the user. Then Blockers, below. |
+| Child reports BLOCKED | Clarify, re-scope or replace it. The same failure twice means the task is wrong: send a scout or ask the user. Then Blockers. |
+| Child ends with no PLAN, DONE or BLOCKED, or ends `interrupted` or `failed` | Read its recent messages once, then resend once or replace it. Then Blockers. |
+| Provider fails: quota, auth, outage, `model_unavailable` at dispatch | A missing seat: report it, never retry or substitute a model. Then Blockers. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -137,16 +144,19 @@ Talk to a child with `t3_thread_send`, `mode: "auto"`:
 
 ### Blockers
 
-Tell the user about a blocker when it delays "Done when", drops planned
-coverage, or needs their decision, once per `Blockers:` key. The rest stays in
-the ledger. Delete the line when the child reports progress past it or DONE.
+Every blocked wake above takes the same key, `<task> · <blocker>`. Add a
+`Blockers:` line unless the key is there. Tell the user once per key when the
+blocker delays "Done when", drops planned coverage, or needs their decision. The
+rest stays in the ledger. Delete the line when the child reports progress past
+it or DONE.
 
 What reaches you while a child runs is its AskUserQuestion. Anything else
 arrives only when its turn ends. In a Claude child the ai-setup plugin backs
-the brief: a second identical access, auth, quota, network or missing-tool
-failure prompts it to ask you, and a turn that ends without a status is sent
-back once. Codex, Antigravity and other children have only the brief, so the
-heartbeat is what catches them.
+the brief: a second access, auth, quota, network or missing-tool failure from
+the same tool prompts it to ask you, and a turn that ends without a status is
+sent back once. A permission prompt denied before a tool runs, and Codex,
+Antigravity and other children, have only the brief, so the heartbeat is what
+catches them.
 
 ### Verify
 

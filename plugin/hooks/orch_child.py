@@ -1,40 +1,62 @@
 #!/usr/bin/env python3
-import fcntl
 import hashlib
 import json
 import os
 import re
-import shlex
+import stat
 import sys
-import tempfile
 import time
 
 MARKER = "[ai-setup:orch-child v1]"
-T3_ATTRIBUTION = re.compile(r"^\[T3 Code: .*\]$")
+T3_ATTRIBUTION = re.compile(r"\[T3 Code: .*\]")
+SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,80}")
+STATE_FILE = re.compile(r"([A-Za-z0-9_-]{1,80})\.json")
 PROMPT_HEAD_CHARS = 1024
-ERROR_EDGE_CHARS = 4000
-REPORT_EDGE_CHARS = 1500
+SCAN_EDGE_CHARS = 100_000
+MAX_BLOCKERS = 32
 MAX_COMMANDS_PER_BLOCKER = 8
+PRUNE_BUDGET = 64
+LOCK_ATTEMPTS = 40
+LOCK_PAUSE_SECONDS = 0.025
 STALE_SECONDS = 7 * 24 * 3600
 
+TRACKED_TOOL = re.compile(r"Bash|WebFetch|WebSearch|mcp__.+")
+WAITING_TOOL = re.compile(r"mcp__.+__(?:delegate_task|t3_background_wait)")
+HTTP_STATUS = r"(?:returned error:?|status(?: code)?:?|http(?:/[\d.]+)?:?) ?"
 BLOCKERS = (
-    ("access", re.compile(r"operation not permitted|permission denied|read-only file system|\beacces\b|\bsandbox", re.I)),
-    ("auth", re.compile(r"unauthori[sz]ed|\bforbidden\b|authentication (?:failed|required)|requires authentication|not logged in|bad credentials|invalid (?:api key|token|credentials)|could not read username", re.I)),
-    ("quota", re.compile(r"rate.?limit|\bquota\b|too many requests|usage limit|insufficient (?:credits|balance)", re.I)),
+    ("access", re.compile(r"operation not permitted|permission denied|read-only file system|\beacces\b|sandbox(?:ed)? (?:denied|blocked|restriction)|blocked by (?:the )?sandbox|^bwrap:", re.I | re.M)),
+    ("auth", re.compile(r"unauthori[sz]ed|\bforbidden\b|authentication (?:failed|required)|requires authentication|not logged in|bad credentials|invalid (?:api key|token|credentials)|could not read username|" + HTTP_STATUS + r"40[13]\b", re.I)),
+    ("quota", re.compile(r"rate.?limit|\bquota\b|too many requests|usage limit|insufficient (?:credits|balance)|" + HTTP_STATUS + r"429\b", re.I)),
     ("network", re.compile(r"could not resolve host|temporary failure in name resolution|connection refused|\beconnrefused\b|\benotfound\b|network is unreachable|connection timed out|failed to connect to", re.I)),
     ("missing-tool", re.compile(r"command not found|executable file not found|is not installed", re.I)),
 )
-RED_TESTS = re.compile(r"^(?:FAILED|FAIL:|--- FAIL|ERROR: test)|AssertionError|\b\d+ failed\b|failures=\d+|^Tests?:.*\bfailed\b", re.I | re.M)
-REPORT_STATUS = re.compile(r"^[\s*#>_`-]{0,6}(?:PLAN|DONE|BLOCKED)\b", re.M)
-WRAPPERS = {"env", "sudo", "time", "nice", "command", "exec", "nohup"}
-WRAPPERS_WITH_ARGUMENT = {"timeout"}
+SOFT_FAILURES = {"http_status 401": "auth", "http_status 403": "auth", "http_status 429": "quota", "connection_refused": "network"}
+RED_TESTS = re.compile(r"^(?:FAILED |FAIL:|--- FAIL|ERROR: test|not ok \d)|AssertionError|\b\d+ failed\b|failures=\d+|^Tests?:.*\bfailed\b", re.M)
+DATA_LINE = re.compile(r"^(?:[+<>@|-]|\S*\w\.[A-Za-z]\w*(?::\d+:|\(\d+,\d+\):))")
+EXIT_CODE = re.compile(r"\AExit code (\d+)")
+EXIT_ONE_IS_AN_ANSWER = {"diff", "cmp", "grep", "egrep", "fgrep", "rg", "ag"}
+REPORT_STATUS = re.compile(r"^[\s*#>_`-]{0,6}(?:PLAN|DONE|BLOCKED)(?!\w|\.\w)", re.M)
+
+SEGMENT_BREAK = re.compile(r"\|\|?|&&|;|\n")
+SETUP_COMMANDS = {"cd", "pushd", "popd", "export", "source", ".", "set", "unset"}
+WRAPPER_OPTIONS_WITH_VALUE = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-S"},
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "time": {"-f", "-o"},
+    "nohup": set(),
+    "command": set(),
+    "exec": {"-a"},
+}
+WRAPPERS_WITH_OPERAND = {"timeout"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-EXECUTABLE_NAME = re.compile(r"^[A-Za-z0-9_.+-]{1,40}$")
+EXECUTABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,39}")
 
 REPEAT_NOTE = (
-    "orch child: this is a repeated {category} failure from {source}. If you cannot clear it "
-    "yourself now, escalate to your lead at once with AskUserQuestion: task, last good step, "
-    "blocker, attempts, impact, recommended next step. Keep working on anything it does not block."
+    "orch child: {category} failure from {source}, again. Escalate to your lead now with "
+    "AskUserQuestion: BLOCKED <task>; last good step; blocker; attempts; impact; next step you "
+    "recommend. After the answer, keep working on anything it does not block."
 )
 SILENT_END_NOTE = (
     "orch child: your lead only sees how this turn ends. End it with a status line, PLAN, DONE "
@@ -44,108 +66,204 @@ SILENT_END_NOTE = (
 
 
 def state_directory():
-    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
     return os.path.join(base, f"ai-setup-orch-child-{os.getuid()}")
+
+
+def private_directory(create):
+    directory = state_directory()
+    if create:
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError(directory)
+    return directory
 
 
 def digest(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:24]
 
 
-def state_path(session_id):
-    return os.path.join(state_directory(), digest(session_id) + ".json")
+def session_name(session_id):
+    return session_id if SESSION_NAME.fullmatch(session_id) else digest(session_id)
+
+
+def open_private(path, flags):
+    descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        os.close(descriptor)
+        raise PermissionError(path)
+    return descriptor
 
 
 def is_brief(prompt):
-    lines = prompt[:PROMPT_HEAD_CHARS].splitlines()
-    index = 0
+    lines = prompt[:PROMPT_HEAD_CHARS].split("\n")
+    if len(prompt) > PROMPT_HEAD_CHARS:
+        lines.pop()
+    lines = [line.removesuffix("\r") for line in lines]
+    index = first_text_line(lines, 0)
+    if index < len(lines) and T3_ATTRIBUTION.fullmatch(lines[index]):
+        index = first_text_line(lines, index + 1)
+    return index < len(lines) and lines[index] == MARKER
+
+
+def first_text_line(lines, index):
     while index < len(lines) and not lines[index].strip():
         index += 1
-    if index < len(lines) and T3_ATTRIBUTION.match(lines[index].strip()):
-        index += 1
-        while index < len(lines) and not lines[index].strip():
-            index += 1
-    return index < len(lines) and lines[index].strip() == MARKER
+    return index
+
+
+def valid_blocker(entry):
+    return (
+        isinstance(entry, dict)
+        and type(entry.get("count")) is int
+        and isinstance(entry.get("warned"), bool)
+        and isinstance(entry.get("commands"), list)
+        and all(isinstance(command, str) for command in entry["commands"])
+    )
+
+
+def clean_state(data):
+    if not isinstance(data, dict):
+        data = {}
+    blockers = data.get("blockers")
+    if not isinstance(blockers, dict):
+        blockers = {}
+    return {
+        "blockers": {key: entry for key, entry in blockers.items() if valid_blocker(entry)},
+        "waiting": data.get("waiting") is True,
+    }
 
 
 class State:
-    def __init__(self, path, create):
-        self.path = path
-        self.handle = None
+    def __init__(self, session_id, create):
         self.data = None
-        if create:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        else:
-            try:
-                descriptor = os.open(path, os.O_RDWR)
-            except FileNotFoundError:
-                return
-        self.handle = os.fdopen(descriptor, "r+")
-        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        self.lock = None
         try:
-            self.data = json.loads(self.handle.read() or "{}")
-        except ValueError:
-            self.data = {}
-        self.data.setdefault("blockers", {})
+            directory = private_directory(create)
+        except FileNotFoundError:
+            return
+        name = session_name(session_id)
+        self.name = name
+        self.directory = directory
+        self.path = os.path.join(directory, name + ".json")
+        if not create and not os.path.lexists(self.path):
+            return
+        self.lock = open_private(os.path.join(directory, name + ".lock"), os.O_RDWR | os.O_CREAT)
+        self.acquire()
+        self.data = self.load(create)
+
+    def acquire(self):
+        import fcntl
+        for _ in range(LOCK_ATTEMPTS):
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                time.sleep(LOCK_PAUSE_SECONDS)
+        raise TimeoutError(self.path)
+
+    def load(self, create):
+        try:
+            descriptor = open_private(self.path, os.O_RDONLY)
+        except FileNotFoundError:
+            return clean_state({}) if create else None
+        with os.fdopen(descriptor) as handle:
+            try:
+                return clean_state(json.load(handle))
+            except ValueError:
+                return clean_state({})
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
-        if self.handle:
-            self.handle.close()
+        if self.lock is not None:
+            os.close(self.lock)
 
     def save(self):
-        self.handle.seek(0)
-        self.handle.truncate()
-        json.dump(self.data, self.handle)
-        self.handle.flush()
+        draft = os.path.join(self.directory, self.name + ".tmp")
+        descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(self.data, handle)
+        os.replace(draft, self.path)
 
 
-def prune_stale(directory, keep):
+def prune_stale(directory):
+    import itertools
     cutoff = time.time() - STALE_SECONDS
     try:
-        entries = list(os.scandir(directory))
+        with os.scandir(directory) as entries:
+            for entry in itertools.islice(entries, PRUNE_BUDGET):
+                state_file = STATE_FILE.fullmatch(entry.name)
+                if not state_file:
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        for suffix in (".json", ".lock", ".tmp"):
+                            remove(os.path.join(directory, state_file.group(1) + suffix))
+                except OSError:
+                    pass
     except OSError:
         return
-    for entry in entries:
-        try:
-            if entry.path != keep and entry.stat().st_mtime < cutoff:
-                os.unlink(entry.path)
-        except OSError:
-            pass
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def on_prompt(payload):
     session_id = str(payload.get("session_id") or "")
     if not session_id:
         return
-    path = state_path(session_id)
     brief = is_brief(str(payload.get("prompt") or ""))
-    with State(path, create=brief) as state:
+    with State(session_id, create=brief) as state:
         if state.data is None:
             return
-        state.data["blockers"] = {}
+        state.data = clean_state({})
         state.save()
     if brief:
-        prune_stale(state_directory(), path)
+        prune_stale(state.directory)
 
 
-def executable(command):
+def tokens(segment):
+    import shlex
     try:
-        words = shlex.split(command.split("\n", 1)[0])
+        return shlex.split(segment)
     except ValueError:
-        words = command.split()
+        return segment.split()
+
+
+def segment_executable(segment):
+    words = tokens(segment)
     index = 0
     while index < len(words):
         word = os.path.basename(words[index])
-        if ASSIGNMENT.match(words[index]) or word in WRAPPERS:
+        if ASSIGNMENT.match(words[index]):
             index += 1
-        elif word in WRAPPERS_WITH_ARGUMENT:
-            index += 2
-        else:
-            return word if EXECUTABLE_NAME.match(word) else "a command"
+            continue
+        if word not in WRAPPER_OPTIONS_WITH_VALUE:
+            return word
+        index += 1
+        while index < len(words) and words[index].startswith("-"):
+            index += 2 if words[index] in WRAPPER_OPTIONS_WITH_VALUE[word] else 1
+        if word in WRAPPERS_WITH_OPERAND:
+            index += 1
+    return None
+
+
+def executable(command):
+    for segment in SEGMENT_BREAK.split(command):
+        word = segment_executable(segment)
+        if word and word not in SETUP_COMMANDS:
+            return word if EXECUTABLE_NAME.fullmatch(word) else "a command"
     return "a command"
 
 
@@ -158,76 +276,118 @@ def source_of(payload):
     return tool, digest(tool + json.dumps(tool_input, sort_keys=True, default=str))
 
 
-def blocker_category(error):
-    text = error if len(error) <= 2 * ERROR_EDGE_CHARS else error[:ERROR_EDGE_CHARS] + "\n" + error[-ERROR_EDGE_CHARS:]
+def edges(text):
+    return text if len(text) <= 2 * SCAN_EDGE_CHARS else text[:SCAN_EDGE_CHARS] + "\n" + text[-SCAN_EDGE_CHARS:]
+
+
+def blocker_category(error, program):
+    exit_code = EXIT_CODE.match(error)
+    if program in EXIT_ONE_IS_AN_ANSWER and exit_code and exit_code.group(1) == "1":
+        return None
+    text = edges(error)
     if RED_TESTS.search(text):
         return None
+    if program is not None:
+        text = "\n".join(line for line in text.splitlines() if not DATA_LINE.match(line))
     for category, pattern in BLOCKERS:
         if pattern.search(text):
             return category
     return None
 
 
+def tracked(payload):
+    return (
+        isinstance(payload, dict)
+        and not payload.get("agent_id")
+        and bool(payload.get("session_id"))
+        and bool(TRACKED_TOOL.fullmatch(str(payload.get("tool_name") or "")))
+    )
+
+
+def count_blocker(data, category, source, command):
+    blockers = data["blockers"]
+    key = digest(f"{category}|{source}")
+    entry = blockers.pop(key, None) or {"count": 0, "warned": False, "commands": []}
+    blockers[key] = entry
+    for stale in list(blockers)[:-MAX_BLOCKERS]:
+        del blockers[stale]
+    entry["count"] += 1
+    if command not in entry["commands"]:
+        entry["commands"] = (entry["commands"] + [command])[-MAX_COMMANDS_PER_BLOCKER:]
+    if entry["count"] >= 2 and not entry["warned"]:
+        entry["warned"] = True
+        return REPEAT_NOTE.format(category=category, source=source)
+    return None
+
+
+def context(event, note):
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}} if note else None
+
+
 def on_failure(payload):
-    if not isinstance(payload, dict) or payload.get("is_interrupt") is True:
+    if not tracked(payload) or payload.get("is_interrupt") is True:
         return None
-    session_id = str(payload.get("session_id") or "")
-    if not session_id:
-        return None
-    with State(state_path(session_id), create=False) as state:
+    with State(str(payload["session_id"]), create=False) as state:
         if state.data is None:
             return None
-        category = blocker_category(str(payload.get("error") or ""))
+        source, command = source_of(payload)
+        program = source if payload.get("tool_name") == "Bash" else None
+        category = blocker_category(str(payload.get("error") or ""), program)
         if not category:
             return None
-        source, command = source_of(payload)
-        key = digest(f"{category}|{source}")
-        entry = state.data["blockers"].setdefault(key, {"count": 0, "warned": False, "commands": []})
-        entry["count"] += 1
-        if command not in entry["commands"]:
-            entry["commands"] = (entry["commands"] + [command])[-MAX_COMMANDS_PER_BLOCKER:]
-        note = None
-        if entry["count"] >= 2 and not entry["warned"]:
-            entry["warned"] = True
-            note = REPEAT_NOTE.format(category=category, source=source)
+        note = count_blocker(state.data, category, source, command)
         state.save()
-    if not note:
+    return context("PostToolUseFailure", note)
+
+
+def soft_failure_category(payload):
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "record-soft-failure.py")
+    spec = importlib.util.spec_from_file_location("record_soft_failure", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    tool_input = payload.get("tool_input")
+    command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    stdout, stderr = module.streams(payload.get("tool_response"))
+    return SOFT_FAILURES.get(module.soft_failure(command, stdout, stderr))
+
+
+def on_tool(payload):
+    if not tracked(payload):
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": note}}
-
-
-def on_success(payload):
-    if not isinstance(payload, dict):
-        return
-    session_id = str(payload.get("session_id") or "")
-    if not session_id:
-        return
-    with State(state_path(session_id), create=False) as state:
-        if state.data is None or not state.data["blockers"]:
-            return
-        _, command = source_of(payload)
-        recovered = [key for key, entry in state.data["blockers"].items() if command in entry.get("commands", [])]
-        if not recovered:
-            return
-        for key in recovered:
-            del state.data["blockers"][key]
+    tool = str(payload["tool_name"])
+    with State(str(payload["session_id"]), create=False) as state:
+        if state.data is None:
+            return None
+        if WAITING_TOOL.fullmatch(tool):
+            state.data["waiting"] = True
+        source, command = source_of(payload)
+        category = soft_failure_category(payload) if tool == "Bash" else None
+        note = None
+        if category:
+            note = count_blocker(state.data, category, source, command)
+        else:
+            blockers = state.data["blockers"]
+            for key in [key for key, entry in blockers.items() if command in entry["commands"]]:
+                del blockers[key]
         state.save()
+    return context("PostToolUse", note)
 
 
 def has_report(message):
-    text = message if len(message) <= 2 * REPORT_EDGE_CHARS else message[:REPORT_EDGE_CHARS] + "\n" + message[-REPORT_EDGE_CHARS:]
-    return bool(REPORT_STATUS.search(text))
+    return bool(REPORT_STATUS.search(edges(message)))
 
 
 def on_stop(payload):
     session_id = str(payload.get("session_id") or "")
     if not session_id or payload.get("stop_hook_active") is True or payload.get("background_tasks"):
         return None
-    if not os.path.exists(state_path(session_id)):
-        return None
     message = str(payload.get("last_assistant_message") or "")
     if not message.strip() or has_report(message):
         return None
+    with State(session_id, create=False) as state:
+        if state.data is None or state.data["waiting"]:
+            return None
     return {"decision": "block", "reason": SILENT_END_NOTE}
 
 
@@ -237,6 +397,8 @@ def run(event, payload):
     if event == "prompt":
         on_prompt(payload)
         return None
+    if event == "tool":
+        return on_tool(payload)
     if event == "stop":
         return on_stop(payload)
     return None
@@ -249,13 +411,6 @@ def report_failure(payload):
         return
     if output:
         print(json.dumps(output))
-
-
-def record_success(payload):
-    try:
-        on_success(payload)
-    except Exception:
-        pass
 
 
 def main():
