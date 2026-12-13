@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import warnings
@@ -58,9 +59,13 @@ class Layout:
 
     @contextlib.contextmanager
     def locked(self):
-        descriptor = os.open(self.root / ".lock", os.O_WRONLY | os.O_CREAT, PRIVATE_FILE)
+        descriptor = os.open(self.root / ".lock", os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, PRIVATE_FILE)
         try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise UnsafeLayout(".lock is not a plain file")
             fcntl.flock(descriptor, fcntl.LOCK_EX)
+            for stale in self.originals.glob(".tmp-*"):
+                stale.unlink(missing_ok=True)
             yield
         finally:
             os.close(descriptor)
@@ -132,13 +137,12 @@ def copy_original(layout, source):
         counter = 0
         while True:
             destination = layout.originals / f"{stem}{'' if counter == 0 else f'-{counter}'}.{suffix}"
-            try:
-                os.link(temporary, destination)
+            if not (destination.exists() or destination.is_symlink()):
+                os.rename(temporary, destination)
                 return destination, digest
-            except FileExistsError:
-                if not destination.is_symlink() and destination.is_file() and file_sha256(destination) == digest:
-                    return destination, digest
-                counter += 1
+            if not destination.is_symlink() and destination.is_file() and file_sha256(destination) == digest:
+                return destination, digest
+            counter += 1
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -149,6 +153,19 @@ def flatten(image):
         return rgba.convert("RGB")
     background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
     return Image.alpha_composite(background, rgba).convert("RGB")
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def png_facts(path):
+    with open(path, "rb") as handle:
+        head = handle.read(26)
+        if not head.startswith(PNG_SIGNATURE):
+            return None
+        handle.seek(-12, os.SEEK_END)
+        return {"bit_depth": head[24], "complete": handle.read(12) == PNG_END}
 
 
 def decode(path):
@@ -207,11 +224,17 @@ def ingest(layout, manifest, source, label):
     except Exception as error:
         entry.update(status="unreadable", reason=type(error).__name__)
         return entry
+    facts = png_facts(original)
+    if facts and not facts["complete"]:
+        entry.update(status="unreadable", reason="png-incomplete")
+        return entry
     entry.update(width=image.width, height=image.height, mode=image.mode, pixel_sha256=digest_of_pixels)
+    if facts and facts["bit_depth"] == 16:
+        entry.update(mode=f"{image.mode}-16bit", pixel_sha256="file:" + digest)
     if frames > 1:
         entry["warning"] = f"{frames} frames; only the first is used"
-    if image.mode not in EIGHT_BIT_MODES:
-        entry["warning"] = f"{image.mode} is previewed clipped to 8 bits"
+    if entry["mode"] not in EIGHT_BIT_MODES:
+        entry["warning"] = f"{entry['mode']} is previewed clipped to 8 bits"
     twin = next(
         (
             other
@@ -241,7 +264,7 @@ def make_sheets(layout, manifest, entries):
         return []
     cell = PREVIEW_EDGE // SHEET_COLUMNS
     written = []
-    first_sheet = len(manifest["sheets"]) + 1
+    number = len(manifest["sheets"]) + 1
     for start in range(0, len(fresh), SHEET_CELLS):
         group = fresh[start:start + SHEET_CELLS]
         rows = -(-len(group) // SHEET_COLUMNS)
@@ -253,10 +276,14 @@ def make_sheets(layout, manifest, entries):
             thumb.thumbnail((cell - 4, cell - LABEL_BAND - 4))
             sheet.paste(thumb, (left + (cell - thumb.width) // 2, top + LABEL_BAND + 2))
             draw.text((left + 4, top + 3), f"{entry['id']}: {entry['label']}"[:34], fill=(255, 255, 255))
-        destination = layout.sheets / f"sheet-{first_sheet + len(written):02d}.jpg"
+        while any(layout.sheets.glob(f"sheet-{number:02d}.*")):
+            number += 1
+        destination = layout.sheets / f"sheet-{number:02d}.jpg"
         write_atomic(destination, lambda handle: sheet.save(handle, "JPEG", quality=JPEG_QUALITY))
-        written.append({"path": layout.relative(destination), "bytes": destination.stat().st_size, "images": [entry["id"] for entry in group]})
-    manifest["sheets"].extend(written)
+        record = {"path": layout.relative(destination), "bytes": destination.stat().st_size, "images": [entry["id"] for entry in group]}
+        manifest["sheets"].append(record)
+        written.append(record)
+        number += 1
     return written
 
 
@@ -456,10 +483,14 @@ def run_diff(arguments, layout):
         try:
             record = compare(layout, entries[0], entries[1], arguments.name, arguments.tolerance, written, len(manifest["diffs"]) + 1)
         except Exception as error:
+            leftover = []
             for path in written:
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    leftover.append(layout.relative(path))
             reason = f"compare-failed: {getattr(error, 'strerror', None) or type(error).__name__}"
-            record = {"name": sanitize(arguments.name), "before": entries[0]["id"], "after": entries[1]["id"], "status": "insufficient", "reason": reason}
+            record = {"name": sanitize(arguments.name), "before": entries[0]["id"], "after": entries[1]["id"], "status": "insufficient", "reason": reason, "leftover": leftover}
             problems.append(f"diff {record['name']}: {reason}")
         manifest["diffs"].append(record)
         lines.append(diff_line(record))
@@ -504,13 +535,14 @@ def build_parser():
 def main(argv=None):
     arguments = build_parser().parse_args(argv)
     layout = Layout(arguments.out)
-    try:
-        layout.make()
-        with layout.locked():
-            return arguments.run(arguments, layout)
-    except (UnsafeLayout, OSError) as error:
-        print(f"INSUFFICIENT proof folder unusable: {getattr(error, 'strerror', None) or error}", file=sys.stderr)
-        return EXIT_INSUFFICIENT
+    with contextlib.ExitStack() as stack:
+        try:
+            layout.make()
+            stack.enter_context(layout.locked())
+        except (UnsafeLayout, OSError) as error:
+            print(f"INSUFFICIENT proof folder unusable: {getattr(error, 'strerror', None) or error}", file=sys.stderr)
+            return EXIT_INSUFFICIENT
+        return arguments.run(arguments, layout)
 
 
 if __name__ == "__main__":

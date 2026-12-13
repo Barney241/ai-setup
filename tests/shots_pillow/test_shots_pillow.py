@@ -382,13 +382,90 @@ class HardeningTest(ShotsTest):
         self.assertEqual(len(list((self.out / "preview").iterdir())), 2)
 
     def test_sheet_write_failure_exits_3_and_still_writes_the_manifest(self):
-        (self.out / "sheets" / "sheet-01.jpg").mkdir(parents=True)
+        (self.out / "sheets").mkdir(parents=True)
+        (self.out / "sheets").chmod(0o500)
+        self.addCleanup((self.out / "sheets").chmod, 0o700)
         result = self.shots("add", self.out, self.save("a.png", page((200, 200))), self.save("b.png", page((201, 200))))
         self.assertEqual(result.returncode, 3)
         self.assertNotIn("Traceback", result.stderr)
         manifest = self.manifest()
         self.assertEqual(manifest["status"], "insufficient")
         self.assertEqual(len(list((self.out / "preview").iterdir())), 2)
+
+    def test_a_later_sheet_failure_keeps_the_earlier_sheet_indexed(self):
+        spec = importlib.util.spec_from_file_location("shots_sheets", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.write_atomic
+
+        def flaky(path, writer):
+            if path.name == "sheet-02.jpg":
+                raise OSError(28, "No space left on device")
+            return original(path, writer)
+
+        module.write_atomic = flaky
+        shots = [str(self.save(f"s{i}.png", Image.new("RGB", (64, 64), (i * 10, 0, 0)))) for i in range(17)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = module.main(["add", str(self.out), *shots])
+        self.assertEqual(code, 3)
+        manifest = self.manifest()
+        self.assertEqual([sheet["path"] for sheet in manifest["sheets"]], ["sheets/sheet-01.jpg"])
+        self.assertEqual(manifest["status"], "insufficient")
+
+    def test_occupied_sheet_name_is_skipped_not_overwritten(self):
+        (self.out / "sheets").mkdir(parents=True)
+        (self.out / "sheets" / "sheet-01.jpg").write_bytes(b"orphan")
+        self.shots("add", self.out, self.save("a.png", page((200, 200))), self.save("b.png", page((201, 200))))
+        self.assertEqual((self.out / "sheets" / "sheet-01.jpg").read_bytes(), b"orphan")
+        self.assertEqual(self.manifest()["sheets"][0]["path"], "sheets/sheet-02.jpg")
+
+    def test_fifo_lock_file_is_refused_not_hung_on(self):
+        self.out.mkdir()
+        os.mkfifo(self.out / ".lock")
+        result = subprocess.run([sys.executable, str(SCRIPT), "add", str(self.out), str(self.save("a.png", page((100, 100))))], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 3)
+
+    def test_stale_temporary_originals_are_swept(self):
+        (self.out / "orig").mkdir(parents=True)
+        (self.out / "orig" / ".tmp-left").write_bytes(b"x")
+        self.shots("add", self.out, self.save("a.png", page((100, 100))))
+        self.assertFalse((self.out / "orig" / ".tmp-left").exists())
+
+    def test_stdout_failure_is_not_blamed_on_the_proof_folder(self):
+        with open("/dev/full", "w") as full:
+            result = subprocess.run([sys.executable, str(SCRIPT), "add", str(self.out), str(self.save("a.png", page((100, 100))))], stdout=full, stderr=subprocess.PIPE, text=True)
+        self.assertNotIn("proof folder unusable", result.stderr)
+        self.assertEqual(self.manifest()["status"], "ok")
+
+    def test_png_with_a_damaged_tail_is_unreadable(self):
+        raw = self.save("a.png", page((100, 100))).read_bytes()
+        cut = self.root / "cut.png"
+        cut.write_bytes(raw[:-4])
+        flipped = bytearray(raw)
+        flipped[-1] ^= 1
+        bad = self.root / "bad.png"
+        bad.write_bytes(bytes(flipped))
+        result = self.shots("add", self.out, cut, bad)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["unreadable", "unreadable"])
+
+    def test_sixteen_bit_color_low_byte_difference_is_neither_deduped_nor_no_change(self):
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+        def png16(value):
+            row = b"\x00" + struct.pack(">HHH", value, value, value) * 4
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 16, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * 4)) + chunk(b"IEND", b"")
+
+        first, second = self.root / "a.png", self.root / "b.png"
+        first.write_bytes(png16(0x2200))
+        second.write_bytes(png16(0x22FF))
+        result = self.shots("diff", self.out, first, second)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        images = self.manifest()["images"]
+        self.assertEqual([e["status"] for e in images], ["ok", "ok"])
+        self.assertEqual(self.manifest()["diffs"][0]["reason"], "unsupported-mode")
 
     def test_symlinked_originals_folder_is_refused(self):
         elsewhere = self.root / "elsewhere"
