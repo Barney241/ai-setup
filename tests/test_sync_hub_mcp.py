@@ -137,7 +137,7 @@ class HubFixture(unittest.TestCase):
         (self.home / ".codex/config.toml").write_text("[mcp_servers.cliproxy-hub]\n")
         (self.state / "codex.json").write_text(json.dumps({"cliproxy-hub": entry, "other": {"command": "other", "args": []}}))
         command = " ".join([entry["command"], *entry["args"]])
-        (self.state / "agy.txt").write_text(f"cliproxy-hub {command}\nother other\n")
+        (self.state / "agy.txt").write_text(f"cliproxy-hub  stdio  enabled  {command}\nother other\n")
 
     def claude_servers(self, config):
         return json.loads(config.read_text())["mcpServers"]
@@ -180,6 +180,15 @@ class SyncAndLegacyCleanup(HubFixture):
         for config in (self.home / ".claude.json", self.profile / ".claude.json"):
             self.assertEqual(self.claude_servers(config)["cliproxy-hub"], CUSTOM)
         self.assertEqual(self.codex_servers()["cliproxy-hub"], CUSTOM)
+        self.assertIn("cliproxy-hub", self.agy_names())
+        self.assertNotIn(" remove", self.log.read_text())
+
+    def test_agy_preserves_custom_arguments_and_similar_names(self):
+        state = self.state / "agy.txt"
+        state.write_text("cliproxy-hub  stdio  enabled  ai-setup hub-mcp --custom\n"
+                         "cliproxy-hub-copy  stdio  enabled  ai-setup hub-mcp\n")
+        result = self.run_cli("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("cliproxy-hub", self.agy_names())
         self.assertNotIn(" remove", self.log.read_text())
 

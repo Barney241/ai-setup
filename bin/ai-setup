@@ -261,7 +261,7 @@ register_antigravity_mcp() {
   has agy || return 0
   local registered
   registered="$(agy mcp list 2>/dev/null || true)"
-  if grep -Eq 'cliproxy-hub.*ai-setup hub-mcp' <<<"$registered"; then
+  if grep -Exq 'cliproxy-hub[[:space:]]+stdio[[:space:]]+(enabled|disabled)[[:space:]]+ai-setup hub-mcp[[:space:]]*' <<<"$registered"; then
     agy mcp remove cliproxy-hub >/dev/null 2>&1 && say "removed the legacy hub MCP entry from antigravity"
   fi
   if has playwright-mcp && ! grep -q 'playwright' <<<"$registered"; then
