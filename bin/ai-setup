@@ -327,8 +327,8 @@ host_config_write_denials() {
     [ -d "$dir" ] || continue
     name="$(basename "$dir")"
     [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
-    printf '~/.config/%s\n' "$name"
-  done | jq -R . | jq -s .
+    printf '%s\n' "$name"
+  done | jq -R '"~/.config/" + .' | jq -s .
 }
 
 managed_claude_settings() {
