@@ -349,6 +349,89 @@ class UpTest(Fixture):
         self.assertIn("no origin", self.cli("up", "lonely", check=1).stderr)
 
 
+class VaultTest(Fixture):
+    LISTING = '{"namespace": "app", "credentials": [{"ref": "vault://app/app-token"}], "databases": [{"ref": "vault://app/postgres/main"}]}'
+
+    def setUp(self):
+        super().setUp()
+        refs = "# comment\nAPP_TOKEN=vault://app/app-token\nDB_DSN=vault://app/postgres/main\nUNLISTED_KEY=vault://app/unlisted\n"
+        bare, _ = self.make_remote("app", {"dev/refs.env": refs})
+        self.write_manifest(
+            name="app",
+            repo=str(bare),
+            path="acme/app",
+            secrets=["APP_TOKEN", "DB_DSN", "UNLISTED_KEY", "PLAIN_KEY"],
+            vault={"refs": "dev/refs.env"},
+        )
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.config = self.tmp / "config"
+        self.token = self.config / "agent-vault/app.token"
+        self.token.parent.mkdir(parents=True)
+        self.token.write_text(SECRET_VALUE)
+        self.argv_log = self.tmp / "argv"
+        self.fake_vault(f"printf '%s' '{self.LISTING}'")
+        self.vault_env = {
+            **self.env,
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "XDG_CONFIG_HOME": str(self.config),
+            "AGENT_VAULT_ADDR": "vault.example.test:14322",
+        }
+
+    def fake_vault(self, body):
+        script = self.bin / "agent-vault"
+        script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{self.argv_log}"\n{body}\n')
+        script.chmod(0o755)
+
+    def missing_line(self, result):
+        return next(line for line in result.stderr.splitlines() if "missing secrets" in line)
+
+    def test_only_refs_the_vault_lists_count_as_provided(self):
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        missing = self.missing_line(result)
+        self.assertIn("UNLISTED_KEY", missing)
+        self.assertIn("PLAIN_KEY", missing)
+        self.assertNotIn("APP_TOKEN", missing)
+        self.assertNotIn("DB_DSN", missing)
+        self.assertEqual(self.argv_log.read_text().split(), ["agent", "status", "--json", "--token-file", str(self.token)])
+        self.assertNotIn(SECRET_VALUE, result.stdout + result.stderr + self.argv_log.read_text())
+
+    def test_without_a_token_every_name_stays_missing_and_says_why(self):
+        self.token.unlink()
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("vault refs not checked (no agent token at", result.stderr)
+        self.assertIn("APP_TOKEN", self.missing_line(result))
+        self.assertFalse(self.argv_log.exists())
+
+    def test_without_an_address_the_vault_is_not_asked(self):
+        env = {key: value for key, value in self.vault_env.items() if key != "AGENT_VAULT_ADDR"}
+        result = self.cli("up", "app", check=0, env=env)
+        self.assertIn("AGENT_VAULT_ADDR is not set", result.stderr)
+        self.assertFalse(self.argv_log.exists())
+
+    def test_a_failing_vault_is_reported_not_fatal(self):
+        self.fake_vault("echo 'agent-vault: 401 token rejected' >&2; exit 3")
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("agent-vault status failed: agent-vault: 401 token rejected", result.stderr)
+        self.assertIn("DB_DSN", self.missing_line(result))
+
+    def test_a_token_path_in_the_manifest_wins(self):
+        other = self.tmp / "elsewhere.token"
+        other.write_text(SECRET_VALUE)
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        manifest["vault"]["token"] = str(other)
+        self.write_manifest(**manifest)
+        self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn(str(other), self.argv_log.read_text())
+
+    def test_vault_table_is_validated_and_round_trips(self):
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        self.assertEqual(manifest["vault"], {"refs": "dev/refs.env"})
+        for vault, problem in (({}, "needs 'refs'"), ({"refs": "../x"}, "must stay inside"), ({"refs": "a", "extra": "b"}, "unknown key 'extra'")):
+            with self.assertRaisesRegex(project.ProjectError, problem):
+                project.validate_manifest({**manifest, "vault": vault}, "app.toml")
+
+
 class CaptureTest(Fixture):
     def setUp(self):
         super().setUp()

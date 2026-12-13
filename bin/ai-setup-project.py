@@ -38,7 +38,11 @@ MANIFEST_KEYS = {
     "secrets": list,
     "t3": bool,
     "stack": dict,
+    "vault": dict,
 }
+TABLE_KEYS = ("stack", "vault")
+VAULT_KEYS = {"refs": str, "token": str}
+VAULT_STATUS_TIMEOUT = 15
 FLEET_KEYS = {"owners": list}
 HOST_KEYS = {"name": str, "os": str, "ssh": str, "projects": str}
 WALK_SKIP_NAMES = {"node_modules", "vendor", "target", "dist", "build", ".worktrees"}
@@ -185,6 +189,14 @@ def validate_manifest(manifest, source):
     for pattern in manifest.get("overlay", []) + manifest.get("data", []):
         if isinstance(pattern, str) and (pattern.startswith("/") or ".." in Path(pattern).parts):
             problems.append(f"{source}: '{pattern}' must stay inside the project")
+    vault = manifest.get("vault")
+    if isinstance(vault, dict):
+        problems += check_types(f"{source} [vault]", vault, VAULT_KEYS)
+        refs = vault.get("refs")
+        if not refs:
+            problems.append(f"{source}: [vault] needs 'refs', the repo file of NAME=vault://... lines")
+        elif isinstance(refs, str) and (refs.startswith("/") or ".." in Path(refs).parts):
+            problems.append(f"{source}: [vault] refs must stay inside the project")
     if problems:
         raise ProjectError("invalid manifest:\n  " + "\n  ".join(problems))
     return manifest
@@ -547,10 +559,11 @@ def toml_table(name, table):
 
 
 def to_toml(manifest):
-    order = [key for key in MANIFEST_KEYS if key in manifest and key != "stack"]
+    order = [key for key in MANIFEST_KEYS if key in manifest and key not in TABLE_KEYS]
     lines = [f"{key} = {toml_value(manifest[key])}" for key in order]
-    if manifest.get("stack"):
-        lines += toml_table("stack", manifest["stack"])
+    for table in TABLE_KEYS:
+        if manifest.get(table):
+            lines += toml_table(table, manifest[table])
     return "\n".join(lines) + "\n"
 
 
@@ -639,15 +652,75 @@ def apply_overlay(manifest, dest):
     return applied, drift
 
 
-def vault_provided_names(manifest):
-    return set()
+def vault_ref_lines(file):
+    refs = {}
+    try:
+        lines = file.read_text(errors="replace").splitlines()
+    except OSError:
+        return refs
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, ref = (part.strip() for part in stripped.split("=", 1))
+        if ENV_KEY_RE.fullmatch(key) and ref.startswith("vault://"):
+            refs[key] = ref
+    return refs
+
+
+def vault_token_file(manifest):
+    configured = manifest["vault"].get("token")
+    if configured:
+        return Path(configured).expanduser()
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return config_home / "agent-vault" / f"{manifest['name']}.token"
+
+
+def vault_listed_refs(manifest):
+    binary = shutil.which("agent-vault")
+    token = vault_token_file(manifest)
+    if not binary:
+        return None, "agent-vault is not installed"
+    if not os.environ.get("AGENT_VAULT_ADDR"):
+        return None, "AGENT_VAULT_ADDR is not set"
+    if not token.is_file():
+        return None, f"no agent token at {token}"
+    try:
+        result = subprocess.run(
+            [binary, "agent", "status", "--json", "--token-file", str(token)],
+            capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "the vault did not answer"
+    if result.returncode != 0:
+        reason = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+        return None, f"agent-vault status failed: {reason}"
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None, "agent-vault status printed no JSON"
+    listed = report.get("credentials", []) + report.get("databases", [])
+    return {item["ref"] for item in listed if isinstance(item, dict) and item.get("ref")}, None
+
+
+def vault_provided_names(manifest, dest):
+    if not manifest.get("vault"):
+        return set()
+    refs = vault_ref_lines(dest / manifest["vault"]["refs"])
+    if not refs:
+        return set()
+    listed, reason = vault_listed_refs(manifest)
+    if listed is None:
+        warn(f"{manifest['name']}: vault refs not checked ({reason})")
+        return set()
+    return {key for key, ref in refs.items() if ref in listed}
 
 
 def missing_secrets(manifest, dest):
     wanted = manifest.get("secrets", [])
     if not wanted:
         return []
-    present = set(secret_names(dest, include_examples=False)) | {key for key in wanted if os.environ.get(key)} | vault_provided_names(manifest)
+    present = set(secret_names(dest, include_examples=False)) | {key for key in wanted if os.environ.get(key)} | vault_provided_names(manifest, dest)
     return [key for key in wanted if key not in present]
 
 

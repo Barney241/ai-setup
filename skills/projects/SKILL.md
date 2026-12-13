@@ -26,6 +26,12 @@ lists missing secret names, runs `setup`, then prints the T3 hint: call
 must run outside the Claude sandbox. Add `--data --from <host>` only when the
 user asks for the data dirs.
 
+A project whose keys live in agent-vault has a `[vault]` table pointing at its
+repo refs file. `up` asks `agent-vault agent status` which of those refs the
+vault lists and stops reporting them as missing. A missing key that the refs
+file maps is one the user still has to add in the vault UI; never ask for its
+value or put it in a file.
+
 ## Capture local changes
 
 `ai-setup project capture <name>` shows which overlay files differ from the

@@ -50,6 +50,7 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 | `secrets` | list | env var **names** the project needs; values are never stored or copied |
 | `t3` | bool | print the T3 registration hint |
 | `[stack]` | table | shared stack settings, owned by `ai-setup stack` |
+| `[vault]` | table | `refs`: repo file of `NAME=vault://...` lines; `token`: agent token file (default `~/.config/agent-vault/<name>.token`). `up` counts a name as present when `agent-vault agent status` lists its ref |
 
 ## Archetypes
 
