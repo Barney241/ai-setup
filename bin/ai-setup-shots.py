@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import warnings
+import zlib
 from pathlib import Path
 
 try:
@@ -24,6 +25,7 @@ SCHEMA = 1
 PREVIEW_EDGE = 1024
 JPEG_QUALITY = 80
 MAX_PIXELS = 80_000_000
+MAX_SAMPLE_BYTES = 2_000_000
 SHEET_CELLS = 16
 SHEET_COLUMNS = 4
 LABEL_BAND = 18
@@ -99,20 +101,40 @@ def write_atomic(path, writer):
         raise
 
 
+def existing_evidence(layout):
+    return [
+        path
+        for folder in (layout.originals, layout.previews, layout.sheets, layout.diffs)
+        for path in folder.iterdir()
+        if not path.name.startswith(".tmp-")
+    ]
+
+
+def valid_manifest(loaded):
+    if not isinstance(loaded, dict) or loaded.get("schema") != SCHEMA:
+        return False
+    sections = [loaded.get(name, []) for name in ("images", "sheets", "diffs")]
+    if not all(isinstance(section, list) and all(isinstance(item, dict) for item in section) for section in sections):
+        return False
+    return [item.get("id") for item in sections[0]] == list(range(1, len(sections[0]) + 1))
+
+
 def load_manifest(layout):
-    fresh = {"schema": SCHEMA, "tool": "ai-setup-shots", "images": [], "sheets": [], "diffs": []}
-    if not layout.manifest.exists():
-        return fresh
+    if not layout.manifest.exists() and not layout.manifest.is_symlink():
+        if existing_evidence(layout):
+            raise UnsafeLayout("evidence exists without manifest.json; left untouched")
+        return {"schema": SCHEMA, "tool": "ai-setup-shots", "images": [], "sheets": [], "diffs": []}
     try:
+        if not layout.manifest.is_file() or layout.manifest.is_symlink():
+            raise ValueError("not a plain file")
         loaded = json.loads(layout.manifest.read_text())
-        if loaded.get("schema") == SCHEMA and isinstance(loaded.get("images"), list):
-            loaded.setdefault("sheets", [])
-            loaded.setdefault("diffs", [])
-            return loaded
-    except (OSError, ValueError, AttributeError):
-        pass
-    layout.manifest.rename(layout.root / f"manifest.corrupt-{os.getpid()}.json")
-    return fresh
+    except (OSError, ValueError) as error:
+        raise UnsafeLayout(f"manifest.json unreadable ({type(error).__name__}); left untouched") from error
+    if not valid_manifest(loaded):
+        raise UnsafeLayout("manifest.json is malformed; left untouched")
+    for name in ("images", "sheets", "diffs"):
+        loaded.setdefault(name, [])
+    return loaded
 
 
 def save_manifest(layout, manifest):
@@ -148,7 +170,7 @@ def copy_original(layout, source):
 
 
 def flatten(image):
-    rgba = image.convert("RGBA")
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     if rgba.getextrema()[3][0] == 255:
         return rgba.convert("RGB")
     background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
@@ -181,10 +203,59 @@ def decode(path):
     return image, frames
 
 
-def pixel_digest(image):
+def png_samples_digest(path, limit=MAX_SAMPLE_BYTES):
+    try:
+        data = Path(path).read_bytes()
+        position, header, compressed = len(PNG_SIGNATURE), None, []
+        while position + 8 <= len(data):
+            length = int.from_bytes(data[position:position + 4], "big")
+            kind = data[position + 4:position + 8]
+            body = data[position + 8:position + 8 + length]
+            position += 12 + length
+            if kind == b"IHDR":
+                header = body
+            elif kind == b"IDAT":
+                compressed.append(body)
+        width, height = int.from_bytes(header[0:4], "big"), int.from_bytes(header[4:8], "big")
+        depth, color, interlace = header[8], header[9], header[12]
+        channels = {0: 1, 2: 3, 4: 2, 6: 4}[color]
+        bytes_per_pixel = channels * depth // 8
+        stride = width * bytes_per_pixel
+        if interlace or depth != 16 or stride * height > limit:
+            return None
+        raw = zlib.decompress(b"".join(compressed))
+        if len(raw) != (stride + 1) * height:
+            return None
+        previous, samples = bytearray(stride), bytearray()
+        for row in range(height):
+            kind, line = raw[row * (stride + 1)], bytearray(raw[row * (stride + 1) + 1:(row + 1) * (stride + 1)])
+            for index in range(stride):
+                left = line[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+                up = previous[index]
+                corner = previous[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+                if kind == 1:
+                    line[index] = (line[index] + left) & 255
+                elif kind == 2:
+                    line[index] = (line[index] + up) & 255
+                elif kind == 3:
+                    line[index] = (line[index] + (left + up) // 2) & 255
+                elif kind == 4:
+                    estimate = left + up - corner
+                    nearest = min((abs(estimate - left), 0, left), (abs(estimate - up), 1, up), (abs(estimate - corner), 2, corner))
+                    line[index] = (line[index] + nearest[2]) & 255
+                elif kind != 0:
+                    return None
+            samples += line
+            previous = line
+        return "png16:" + hashlib.sha256(f"{width}x{height}:{depth}:{color}:".encode() + bytes(samples)).hexdigest()
+    except (OSError, ValueError, KeyError, TypeError, IndexError, zlib.error):
+        return None
+
+
+def pixel_digest(image, rgba):
     digest = hashlib.sha256()
     if image.mode in EIGHT_BIT_MODES:
-        normalized = image.convert("RGBA")
+        normalized = rgba
         digest.update(f"rgba:{normalized.width}x{normalized.height}:".encode())
         digest.update(normalized.tobytes())
     else:
@@ -193,12 +264,16 @@ def pixel_digest(image):
     return digest.hexdigest()
 
 
-def write_preview(layout, image, entry_id, label):
-    preview = flatten(image)
+def write_preview(layout, rgba, entry_id, label):
+    preview = flatten(rgba)
     scale = min(1.0, PREVIEW_EDGE / max(preview.size))
     if scale < 1.0:
         preview.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
     destination = layout.previews / f"{entry_id:03d}-{sanitize(label)}.jpg"
+    extra = 1
+    while destination.exists() or destination.is_symlink():
+        extra += 1
+        destination = layout.previews / f"{entry_id:03d}-{sanitize(label)}-{extra}.jpg"
     write_atomic(destination, lambda handle: preview.save(handle, "JPEG", quality=JPEG_QUALITY, optimize=True))
     return destination, scale, preview
 
@@ -220,7 +295,8 @@ def ingest(layout, manifest, source, label):
         return entry
     try:
         image, frames = decode(original)
-        digest_of_pixels = pixel_digest(image)
+        rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+        digest_of_pixels = pixel_digest(image, rgba)
     except Exception as error:
         entry.update(status="unreadable", reason=type(error).__name__)
         return entry
@@ -230,7 +306,7 @@ def ingest(layout, manifest, source, label):
         return entry
     entry.update(width=image.width, height=image.height, mode=image.mode, pixel_sha256=digest_of_pixels)
     if facts and facts["bit_depth"] == 16:
-        entry.update(mode=f"{image.mode}-16bit", pixel_sha256="file:" + digest)
+        entry.update(mode=f"{image.mode}-16bit", pixel_sha256=png_samples_digest(original) or "file:" + digest)
     if frames > 1:
         entry["warning"] = f"{frames} frames; only the first is used"
     if entry["mode"] not in EIGHT_BIT_MODES:
@@ -247,7 +323,7 @@ def ingest(layout, manifest, source, label):
         entry.update(status="duplicate", duplicate_of=twin["id"], preview=twin["preview"], preview_bytes=twin["preview_bytes"], scale=twin["scale"])
         return entry
     try:
-        preview, scale, preview_image = write_preview(layout, image, entry["id"], entry["label"])
+        preview, scale, preview_image = write_preview(layout, rgba, entry["id"], entry["label"])
     except Exception as error:
         entry.update(status="output-failed", reason=getattr(error, "strerror", None) or type(error).__name__)
         return entry
@@ -273,7 +349,7 @@ def make_sheets(layout, manifest, entries):
         for position, entry in enumerate(group):
             left, top = (position % SHEET_COLUMNS) * cell, (position // SHEET_COLUMNS) * cell
             thumb = entry["_preview_image"].copy()
-            thumb.thumbnail((cell - 4, cell - LABEL_BAND - 4))
+            thumb.thumbnail((cell - 4, cell - LABEL_BAND - 4), Image.Resampling.BOX)
             sheet.paste(thumb, (left + (cell - thumb.width) // 2, top + LABEL_BAND + 2))
             draw.text((left + 4, top + 3), f"{entry['id']}: {entry['label']}"[:34], fill=(255, 255, 255))
         while any(layout.sheets.glob(f"sheet-{number:02d}.*")):
@@ -452,8 +528,7 @@ def preview_lines(entries):
     ]
 
 
-def run_add(arguments, layout):
-    manifest = load_manifest(layout)
+def run_add(arguments, layout, manifest):
     entries = [ingest(layout, manifest, *parse_shot(shot)) for shot in arguments.shots]
     problems = []
     sheets = []
@@ -468,8 +543,7 @@ def run_add(arguments, layout):
     return finish(layout, manifest, entries, lines, problems)
 
 
-def run_diff(arguments, layout):
-    manifest = load_manifest(layout)
+def run_diff(arguments, layout, manifest):
     entries = [
         ingest(layout, manifest, arguments.before, arguments.name + "-before"),
         ingest(layout, manifest, arguments.after, arguments.name + "-after"),
@@ -539,10 +613,11 @@ def main(argv=None):
         try:
             layout.make()
             stack.enter_context(layout.locked())
+            manifest = load_manifest(layout)
         except (UnsafeLayout, OSError) as error:
             print(f"INSUFFICIENT proof folder unusable: {getattr(error, 'strerror', None) or error}", file=sys.stderr)
             return EXIT_INSUFFICIENT
-        return arguments.run(arguments, layout)
+        return arguments.run(arguments, layout, manifest)
 
 
 if __name__ == "__main__":

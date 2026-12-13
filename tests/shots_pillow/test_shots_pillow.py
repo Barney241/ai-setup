@@ -47,6 +47,10 @@ class ShotsTest(unittest.TestCase):
     def manifest(self):
         return json.loads((self.out / "manifest.json").read_text())
 
+    def seed(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "manifest.json").write_text(json.dumps({"schema": 1, "images": [], "sheets": [], "diffs": []}))
+
     def sha(self, path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -292,7 +296,10 @@ class FailurePathTest(ShotsTest):
         self.assertEqual(result.stdout.count("INSUFFICIENT"), 4)
 
     def test_unwritable_preview_is_output_failed_with_original_kept(self):
-        (self.out / "preview" / "001-a.jpg").mkdir(parents=True)
+        self.seed()
+        (self.out / "preview").mkdir()
+        (self.out / "preview").chmod(0o500)
+        self.addCleanup((self.out / "preview").chmod, 0o700)
         shot = self.save("a.png", page())
         result = self.shots("add", self.out, shot)
         self.assertEqual(result.returncode, 3)
@@ -413,7 +420,8 @@ class HardeningTest(ShotsTest):
         self.assertEqual(manifest["status"], "insufficient")
 
     def test_occupied_sheet_name_is_skipped_not_overwritten(self):
-        (self.out / "sheets").mkdir(parents=True)
+        self.seed()
+        (self.out / "sheets").mkdir(parents=True, exist_ok=True)
         (self.out / "sheets" / "sheet-01.jpg").write_bytes(b"orphan")
         self.shots("add", self.out, self.save("a.png", page((200, 200))), self.save("b.png", page((201, 200))))
         self.assertEqual((self.out / "sheets" / "sheet-01.jpg").read_bytes(), b"orphan")
@@ -479,7 +487,8 @@ class HardeningTest(ShotsTest):
     def test_symlink_with_the_expected_original_name_is_not_reused(self):
         shot = self.save("a.png", page((100, 100)))
         name = f"a-{self.sha(shot)[:16]}.png"
-        (self.out / "orig").mkdir(parents=True)
+        self.seed()
+        (self.out / "orig").mkdir(parents=True, exist_ok=True)
         decoy = self.root / "decoy.png"
         decoy.write_bytes(shot.read_bytes())
         (self.out / "orig" / name).symlink_to(decoy)
@@ -584,6 +593,164 @@ class StrongerAssertionsTest(ShotsTest):
         entry = self.manifest()["images"][0]
         self.assertEqual(entry["status"], "ok")
         self.assertTrue((self.out / entry["preview"]).is_file())
+
+
+def png16(rows, filtered=False, extra=b""):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    width = len(rows[0])
+    lines = b""
+    for row in rows:
+        raw = b"".join(struct.pack(">HHH", *pixel) for pixel in row)
+        if filtered:
+            raw = bytes((raw[i] - (raw[i - 6] if i >= 6 else 0)) & 255 for i in range(len(raw)))
+        lines += bytes([1 if filtered else 0]) + raw
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 16, 2, 0, 0, 0))
+        + extra
+        + chunk(b"IDAT", zlib.compress(lines))
+        + chunk(b"IEND", b"")
+    )
+
+
+def gradient(low=0):
+    return [[(x * 700 + y * 31 + low, x * 300 + 5, y * 900 + 7) for x in range(6)] for y in range(4)]
+
+
+class ExistingEvidenceTest(ShotsTest):
+    def snapshot(self):
+        return {str(p.relative_to(self.out)): p.read_bytes() for p in sorted(self.out.rglob("*")) if p.is_file() and p.name != ".lock"}
+
+    def test_truncated_manifest_then_same_label_leaves_all_evidence_untouched(self):
+        self.shots("add", self.out, f"home={self.save('a.png', page((300, 200)))}", f"other={self.save('o.png', page((300, 201)))}")
+        manifest = self.out / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes()[:40])
+        before = self.snapshot()
+        result = self.shots("add", self.out, f"home={self.save('b.png', page((300, 202), (1, 2, 3)))}")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("left untouched", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_malformed_but_parseable_manifests_fail_closed(self):
+        self.shots("add", self.out, self.save("a.png", page((300, 200))))
+        good = (self.out / "manifest.json").read_text()
+        broken = [
+            "[]",
+            json.dumps({"schema": 2, "images": []}),
+            json.dumps({"schema": 1, "images": "x"}),
+            json.dumps({"schema": 1, "images": [{"id": 7}]}),
+            json.dumps({"schema": 1, "images": [], "sheets": {}}),
+            json.dumps({"schema": 1, "images": [], "diffs": [1]}),
+        ]
+        for text in broken:
+            with self.subTest(text=text):
+                (self.out / "manifest.json").write_text(text)
+                before = self.snapshot()
+                for command in (("add", self.out, self.save("n.png", page((200, 200)))), ("diff", self.out, self.root / "n.png", self.root / "n.png")):
+                    self.assertEqual(self.shots(*command).returncode, 3)
+                self.assertEqual(self.snapshot(), before)
+        (self.out / "manifest.json").write_text(good)
+        self.assertEqual(self.shots("add", self.out, self.root / "n.png").returncode, 0)
+
+    def test_unreadable_and_symlinked_manifest_fail_closed(self):
+        self.shots("add", self.out, self.save("a.png", page((300, 200))))
+        manifest = self.out / "manifest.json"
+        (self.root / "elsewhere.json").write_bytes(manifest.read_bytes())
+        manifest.unlink()
+        manifest.symlink_to(self.root / "elsewhere.json")
+        before = self.snapshot()
+        self.assertEqual(self.shots("add", self.out, self.save("n.png", page((200, 200)))).returncode, 3)
+        self.assertEqual(self.snapshot(), before)
+        manifest.unlink()
+        manifest.mkdir()
+        self.assertEqual(self.shots("add", self.out, self.root / "n.png").returncode, 3)
+
+    def test_missing_manifest_with_existing_evidence_fails_closed(self):
+        self.shots("add", self.out, self.save("a.png", page((300, 200))), self.save("b.png", page((300, 201))))
+        (self.out / "manifest.json").unlink()
+        before = self.snapshot()
+        result = self.shots("add", self.out, self.save("n.png", page((200, 200))))
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.out / "manifest.json").exists())
+
+    def test_missing_manifest_with_empty_folders_still_works(self):
+        for name in ("orig", "preview", "sheets", "diff"):
+            (self.out / name).mkdir(parents=True)
+        self.assertEqual(self.shots("add", self.out, self.save("a.png", page((300, 200)))).returncode, 0)
+
+    def test_same_label_collisions_keep_every_earlier_preview_original_and_sheet(self):
+        first = self.shots("add", self.out, f"home={self.save('a.png', page((300, 200)))}", f"home={self.save('b.png', page((300, 201)))}")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = self.snapshot()
+        second = self.shots("add", self.out, f"home={self.save('c.png', page((300, 202)))}", f"home={self.save('d.png', page((300, 203)))}")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        after = self.snapshot()
+        for name, content in before.items():
+            if name != "manifest.json":
+                self.assertEqual(after[name], content, name)
+        self.assertEqual(len(self.manifest()["images"]), 4)
+        self.assertEqual(len({e["preview"] for e in self.manifest()["images"]}), 4)
+        self.assertEqual(len(self.manifest()["sheets"]), 2)
+
+    def test_orphan_file_at_the_next_preview_name_is_not_overwritten(self):
+        self.shots("add", self.out, self.save("a.png", page((300, 200))))
+        orphan = self.out / "preview" / "002-home.jpg"
+        orphan.write_bytes(b"orphan")
+        self.shots("add", self.out, f"home={self.save('b.png', page((300, 201)))}")
+        self.assertEqual(orphan.read_bytes(), b"orphan")
+        self.assertEqual(len(self.manifest()["images"]), 2)
+        self.assertNotEqual(self.manifest()["images"][1]["preview"], "preview/002-home.jpg")
+
+
+class SixteenBitDedupeTest(ShotsTest):
+    def add(self, *payloads):
+        paths = []
+        for index, payload in enumerate(payloads):
+            path = self.root / f"s{index}" / "screen.png"
+            path.parent.mkdir()
+            path.write_bytes(payload)
+            paths.append(path)
+        result = self.shots("add", self.out, *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.manifest()["images"]
+
+    def text_chunk(self):
+        body = b"tEXtModel\x00test"
+        return struct.pack(">I", 10) + body + struct.pack(">I", zlib.crc32(body))
+
+    def test_identical_samples_with_different_metadata_share_one_preview(self):
+        plain, tagged = png16(gradient()), png16(gradient(), extra=self.text_chunk())
+        self.assertNotEqual(plain, tagged)
+        images = self.add(plain, tagged)
+        self.assertEqual([e["status"] for e in images], ["ok", "duplicate"])
+        self.assertEqual(images[1]["preview"], images[0]["preview"])
+
+    def test_identical_samples_with_different_png_filters_share_one_preview(self):
+        images = self.add(png16(gradient()), png16(gradient(), filtered=True))
+        self.assertEqual([e["status"] for e in images], ["ok", "duplicate"])
+
+    def test_samples_that_differ_only_in_the_low_byte_are_not_merged(self):
+        images = self.add(png16(gradient(0)), png16(gradient(1)))
+        self.assertEqual([e["status"] for e in images], ["ok", "ok"])
+        self.assertNotEqual(images[0]["preview"], images[1]["preview"])
+
+    def test_grayscale_16_bit_follows_the_same_rule(self):
+        base = Image.new("I;16", (16, 16), 1029)
+        other = Image.new("I;16", (16, 16), 1030)
+        tagged = PngImagePlugin.PngInfo()
+        tagged.add_text("Model", "test")
+        paths = []
+        for name, image, info in (("a", base, None), ("b", base, tagged), ("c", other, None)):
+            path = self.root / f"{name}.png"
+            image.save(path, pnginfo=info)
+            paths.append(path)
+        result = self.shots("add", self.out, *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "duplicate", "ok"])
 
 
 if __name__ == "__main__":

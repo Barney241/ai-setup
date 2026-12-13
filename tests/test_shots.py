@@ -94,14 +94,15 @@ class NoBackendTest(unittest.TestCase):
         self.assertNotIn(str(self.root), text)
         self.assertNotIn(str(self.root), result.stdout.replace(str(self.out / "manifest.json"), ""))
 
-    def test_corrupt_manifest_is_set_aside_not_trusted(self):
+    def test_corrupt_manifest_fails_closed_and_is_left_untouched(self):
         self.out.mkdir()
         (self.out / "manifest.json").write_text("{not json")
         shot = self.root / "home.png"
         shot.write_bytes(tiny_png((1, 2, 3)))
-        run_without_backend("add", str(self.out), str(shot))
-        self.assertEqual(len(self.manifest()["images"]), 1)
-        self.assertEqual(len(list(self.out.glob("manifest.corrupt-*.json"))), 1)
+        result = run_without_backend("add", str(self.out), str(shot))
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual((self.out / "manifest.json").read_text(), "{not json")
+        self.assertEqual(list((self.out / "orig").iterdir()), [])
 
 
 if __name__ == "__main__":
