@@ -135,9 +135,11 @@ class OverlayTest(ProbeCase):
         self.assertEqual(result["status"], "FAIL")
         self.assertIn("instructions not loaded: ai-setup:global/AGENTS.md", result["fail"])
 
-    def test_clean_checkout_has_no_dirty_digest(self):
+    def test_clean_checkout_or_non_harness_edit_has_no_dirty_digest(self):
         self.assertIsNone(probe.candidate_identity(self.root)["dirty_digest"])
         write(self.root / "docs" / "untracked.md", "")
+        self.assertIsNone(probe.candidate_identity(self.root)["dirty_digest"])
+        write(self.root / "skills" / "gamma" / "SKILL.md", "---\nname: gamma\n---\n")
         self.assertIsNotNone(probe.candidate_identity(self.root)["dirty_digest"])
 
     def test_removed_tool_fails(self):
@@ -171,6 +173,30 @@ class OverlayTest(ProbeCase):
         del environment["ANTHROPIC_AUTH_TOKEN"]
         with mock.patch.dict(os.environ, environment, clear=True):
             self.assertEqual(probe.probe_environment(self.scratch / "x")["ANTHROPIC_AUTH_TOKEN"], "installed-token")
+
+    def test_auth_comes_wholly_from_one_source(self):
+        installed = Path(self.environment["CLAUDE_CONFIG_DIR"])
+        write(installed / "settings.json", json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://proxy.invalid",
+                                                                "ANTHROPIC_AUTH_TOKEN": "installed-token"}}))
+        environment = {**self.environment, "ANTHROPIC_API_KEY": "direct-key"}
+        del environment["ANTHROPIC_AUTH_TOKEN"]
+        with mock.patch.dict(os.environ, environment, clear=True):
+            mixed = probe.probe_environment(self.scratch / "x")
+        self.assertEqual(mixed["ANTHROPIC_API_KEY"], "direct-key")
+        self.assertNotIn("ANTHROPIC_BASE_URL", mixed)
+        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", mixed)
+        del environment["ANTHROPIC_API_KEY"]
+        environment["ANTHROPIC_BASE_URL"] = "https://stale.invalid"
+        with mock.patch.dict(os.environ, environment, clear=True):
+            fallback = probe.probe_environment(self.scratch / "x")
+        self.assertEqual((fallback["ANTHROPIC_BASE_URL"], fallback["ANTHROPIC_AUTH_TOKEN"]),
+                         ("https://proxy.invalid", "installed-token"))
+
+    def test_overlay_excludes_the_installed_home_rules(self):
+        with mock.patch.dict(os.environ, self.environment, clear=True):
+            probe.write_overlay(self.root, self.scratch / "overlay")
+        settings = json.loads((self.scratch / "overlay" / "settings.json").read_text())
+        self.assertIn(str(self.scratch / ".claude" / "CLAUDE.md"), settings["claudeMdExcludes"])
 
     def test_missing_auth_or_cli_is_reported_unavailable(self):
         environment = dict(self.environment)
@@ -219,7 +245,16 @@ class OverlayTest(ProbeCase):
         plugin = self.status(self.live(scenario={"extra_plugin": True}), baseline)
         self.assertEqual(plugin["unverified"], ["1 plugins came from outside the candidate"])
         project = self.status(self.live(scenario={"project_skill": True}), baseline)
-        self.assertEqual(project["unverified"], ["1 skills came from outside the candidate"])
+        self.assertEqual(project["unverified"], ["skills came from outside the candidate: repo-only (Project)"])
+
+    def test_failed_run_shows_its_stderr_and_is_not_called_drift(self):
+        baseline = self.baseline_from(self.live())
+        scenario = {"runs": {str(n): {"exit": 1, "stderr": "API Error: 401 token expired"} for n in (1, 2, 3)}}
+        record = self.live(scenario=scenario)
+        result = self.status(record, baseline)
+        self.assertIn("run 1: claude exited 1: API Error: 401 token expired", result["insufficient"])
+        record["cli_version"] = record["model"] = None
+        self.assertFalse(any("different" in line for line in self.status(record, baseline)["insufficient"]))
 
     def test_null_stream_event_is_ignored(self):
         baseline = self.baseline_from(self.live())
@@ -252,13 +287,12 @@ class VerdictTest(ProbeCase):
     def mutated(self):
         return copy.deepcopy(self.record)
 
-    def test_missing_skill_or_agent_fails(self):
+    def test_missing_skill_or_agent_fails_once(self):
         record = self.mutated()
         record["context"]["user_skills"].remove("beta")
         record["context"]["user_agents"] = []
         result = self.status(record, self.baseline)
-        self.assertIn("skills not loaded: beta", result["fail"])
-        self.assertIn("agents not loaded: helper", result["fail"])
+        self.assertEqual(result["fail"], ["skills not loaded: beta", "agents not loaded: helper"])
 
     def test_deferred_schemas_moving_into_loaded_context_fail(self):
         record = self.mutated()
@@ -359,7 +393,8 @@ class ParseTest(unittest.TestCase):
 class ChangedTest(ProbeCase):
     def run_main(self, *args):
         output = io.StringIO()
-        with mock.patch.dict(os.environ, self.environment, clear=True), contextlib.redirect_stdout(output):
+        with mock.patch.dict(os.environ, self.environment, clear=True), contextlib.redirect_stdout(output), \
+                mock.patch.object(probe, "BASELINE", self.scratch / "default-baseline.json"):
             code = probe.main(["--root", str(self.root), *args])
         return code, output.getvalue()
 
@@ -424,6 +459,21 @@ class ChangedTest(ProbeCase):
         code, output = self.run_main("changed", "--base", "no-such-ref")
         self.assertEqual(code, 1)
         self.assertIn("treat every path as changed", output)
+
+    def test_shared_options_work_after_the_subcommand(self):
+        args = probe.parse_args(["run", "--json", "--root", str(self.root), "--base", "main"])
+        self.assertEqual((args.json, args.root, args.runs), (True, self.root.resolve(), 3))
+        self.assertEqual(probe.parse_args(["--json", "check", "r.json"]).json, True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            probe.parse_args(["rebaseline", "--claude-arg", "--disallowedTools"])
+
+    def test_rebaseline_refuses_to_replace_an_unreadable_baseline(self):
+        baseline = self.scratch / "baseline.json"
+        baseline.write_text("{broken")
+        code, output = self.run_main("--baseline", str(baseline), "rebaseline")
+        self.assertEqual(code, 1)
+        self.assertIn("existing baseline baseline.json is unreadable", output)
+        self.assertEqual(baseline.read_text(), "{broken")
 
     def test_fewer_than_three_runs_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

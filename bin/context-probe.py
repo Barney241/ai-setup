@@ -18,6 +18,7 @@ PROFILE = "cli/empty-dir"
 MIN_RUNS = 3
 HARNESS_PREFIXES = ("global/", "plugin/", ".claude-plugin/", "agents/")
 HARNESS_FILES = ("bin/context-probe.py", "tests/context-probe/baseline.json")
+HARNESS_PATHSPECS = ("global", "plugin", ".claude-plugin", "agents", ":(glob)skills/*/SKILL.md", *HARNESS_FILES)
 MARKETPLACE_PREFIX = ".claude-plugin/"
 UNMEASURED_PROFILES = ("t3",)
 SKILL_METADATA = re.compile(r"^skills/[^/]+/SKILL\.md$")
@@ -30,6 +31,7 @@ BUILT_IN_PLUGIN = "@builtin"
 EXPECTED_MEMORY = ["ai-setup:global/AGENTS.md", "user:CLAUDE.md"]
 EXIT = {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "UNVERIFIED": 3, "INSUFFICIENT_DATA": 3}
 RUN_TIMEOUT = 240
+STDERR_LIMIT = 200
 
 
 class CandidateError(Exception):
@@ -71,10 +73,11 @@ def candidate_identity(root):
     head = git(root, "rev-parse", "HEAD", check=False)
     if head.returncode != 0:
         return {"head": None, "dirty_digest": None}
-    changes = [git(root, "diff", "HEAD", "--binary").stdout.encode()]
+    tracked = git(root, "diff", "HEAD", "--binary", "--", *HARNESS_PATHSPECS).stdout.encode()
+    changes = [tracked]
     for name in sorted(git_paths(root, "ls-files", "--others", "--exclude-standard")):
         path = root / name
-        if path.is_file() and not path.is_symlink():
+        if is_harness_path(name) and path.is_file() and not path.is_symlink():
             changes.append(name.encode() + b"\0" + path.read_bytes())
     dirty = any(changes)
     digest = hashlib.sha256(b"\0".join(changes)).hexdigest()[:16]
@@ -172,8 +175,9 @@ def parse_context(text, root, config_dir):
         "foreign_memory": foreign_memory,
         "user_skills": sorted(name for name, source in sources("Skills") if source == "User"),
         "user_agents": sorted(name for name, source in sources("Custom Agents") if source == "User"),
-        "other_skills": sum(source not in CANDIDATE_SOURCES for _, source in sources("Skills")),
-        "other_agents": sum(source not in CANDIDATE_SOURCES for _, source in sources("Custom Agents")),
+        "other_skills": sorted(f"{name} ({source})" for name, source in sources("Skills") if source not in CANDIDATE_SOURCES),
+        "other_agents": sorted(f"{name} ({source})" for name, source in sources("Custom Agents")
+                               if source not in CANDIDATE_SOURCES),
     }
 
 
@@ -217,11 +221,18 @@ def parse_stream(text):
     return run
 
 
+def exit_problem(name, output):
+    _, stderr, code = output
+    if code is None:
+        return f"{name} timed out"
+    first_line = next((line for line in stderr.splitlines() if line.strip()), "")
+    return f"{name} exited {code}" + (f": {first_line.strip()[:STDERR_LIMIT]}" if first_line else "")
+
+
 def stream_run(output):
-    stdout, _, code = output
-    run = parse_stream(stdout)
-    if code != 0:
-        run["problems"].append("timed out" if code is None else f"claude exited {code}")
+    run = parse_stream(output[0])
+    if output[2] != 0:
+        run["problems"].append(exit_problem("claude", output))
         run["ok"] = False
     return run
 
@@ -269,7 +280,7 @@ def build_record(context_output, stream_outputs, root, config_dir, account, unve
         record["problems"].append("candidate settings rejected by the CLI")
     context = parse_context(context_text, root, config_dir) if context_code == 0 else None
     if context_code != 0:
-        record["unavailable"].append("/context timed out" if context_code is None else f"/context exited {context_code}")
+        record["unavailable"].append(exit_problem("/context", context_output))
     elif context is None:
         record["unavailable"].append("/context output not recognised")
     elif context["unreadable"]:
@@ -306,11 +317,11 @@ def candidate_findings(record, runs_required):
         for kind in ("skills", "agents"):
             loaded = set(context[f"user_{kind}"])
             missing = sorted(set(expected[kind]) - loaded)
-            foreign = len(loaded - set(expected[kind])) + context.get(f"other_{kind}", 0)
+            foreign = sorted(loaded - set(expected[kind])) + context.get(f"other_{kind}", [])
             if missing:
                 fails.append(f"{kind} not loaded: {', '.join(missing)}")
             if foreign:
-                unverified.append(f"{foreign} {kind} came from outside the candidate")
+                unverified.append(f"{kind} came from outside the candidate: {', '.join(foreign)}")
         if context["foreign_memory"]:
             unverified.append(f"{context['foreign_memory']} instruction files came from outside the candidate")
     if "tools" in record:
@@ -344,10 +355,11 @@ def baseline_findings(record, baseline, runs_required):
     context = record.get("context")
     if context:
         for kind, loaded in (("memory", "memory"), ("skills", "user_skills"), ("agents", "user_agents")):
-            dropped = sorted(set(reference[kind]) - set(context[loaded]))
+            dropped = sorted(set(reference[kind]) - set(context[loaded]) - set(record["expected"][kind]))
             if dropped:
                 fails.append(f"{kind} in the baseline but not loaded: {', '.join(dropped)}; rebaseline if intended")
-    drift = [key for key in ("cli_version", "model", "account") if record.get(key) != reference.get(key)]
+    drift = [key for key in ("cli_version", "model", "account")
+             if record.get(key) is not None and record.get(key) != reference.get(key)]
     measured = sum(run["ok"] for run in record["runs"]) >= runs_required and context_measured(record)
     if drift:
         insufficient.append("baseline taken with a different " + " and ".join(drift) + "; rebaseline on the base revision")
@@ -388,9 +400,11 @@ def probe_environment(config_dir):
         installed_env = json.loads(installed.read_text()).get("env", {})
     except (OSError, ValueError, AttributeError):
         installed_env = {}
-    for key in AUTH_KEYS:
-        if key not in environment and installed_env.get(key):
-            environment[key] = installed_env[key]
+    if not has_auth(environment):
+        for key in AUTH_KEYS:
+            environment.pop(key, None)
+            if installed_env.get(key):
+                environment[key] = installed_env[key]
     environment["CLAUDE_CONFIG_DIR"] = str(config_dir)
     return environment
 
@@ -420,6 +434,7 @@ def write_overlay(root, config_dir):
         raise CandidateError(f"candidate settings did not merge: {merged.stderr.strip()[:200]}")
     enabled = sorted(name for name, on in (settings.get("enabledPlugins") or {}).items() if on)
     settings["enabledPlugins"] = {}
+    settings["claudeMdExcludes"] = [*(settings.get("claudeMdExcludes") or []), str(Path.home() / ".claude" / "CLAUDE.md")]
     (config_dir / "settings.json").write_text(json.dumps(settings, indent=2))
     if enabled:
         return [f"candidate enables plugins the overlay does not install: {', '.join(enabled)}"]
@@ -464,6 +479,15 @@ def load_baseline(path):
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
+
+
+def baseline_for_rewrite(path):
+    if not Path(path).exists():
+        return {"schema": 1, "tolerance": {"ratio": 0.02, "min_tokens": 500}, "profiles": {}}
+    baseline = load_baseline(path)
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("profiles"), dict):
+        raise CandidateError(f"existing baseline {Path(path).name} is unreadable; fix or delete it first")
+    return baseline
 
 
 def baseline_entry(record):
@@ -518,7 +542,7 @@ def finish(status, message, as_json):
 
 def probe_or_finish(args, unverified_inputs=()):
     try:
-        record, error = live(args.root, args.runs, args.model, args.claude_arg, unverified_inputs)
+        record, error = live(args.root, args.runs, args.model, getattr(args, "claude_arg", []), unverified_inputs)
     except CandidateError as error:
         return None, finish("FAIL", str(error), args.json)
     if record is None:
@@ -552,10 +576,13 @@ def command_run(args):
 
 
 def command_rebaseline(args):
+    try:
+        baseline = baseline_for_rewrite(args.baseline)
+    except CandidateError as error:
+        return finish("FAIL", str(error), args.json)
     record, code = probe_or_finish(args)
     if record is None:
         return code
-    baseline = load_baseline(args.baseline) or {"schema": 1, "tolerance": {"ratio": 0.02, "min_tokens": 500}, "profiles": {}}
     result = verdict(record, None, args.runs, compare=False)
     if result["status"] != "PASS":
         report(record, result, args.json, "baseline not written; fix the problems above first")
@@ -584,23 +611,28 @@ def run_count(text):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Measure the first-request context the candidate ai-setup harness costs.")
-    parser.add_argument("--root", type=Path, default=ROOT, help="candidate ai-setup checkout (default: this one)")
-    parser.add_argument("--baseline", type=Path, default=BASELINE)
-    parser.add_argument("--runs", type=run_count, default=MIN_RUNS)
-    parser.add_argument("--json", action="store_true")
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="candidate ai-setup checkout")
+    shared.add_argument("--baseline", type=Path, default=argparse.SUPPRESS)
+    shared.add_argument("--runs", type=run_count, default=argparse.SUPPRESS)
+    shared.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    parser = argparse.ArgumentParser(parents=[shared],
+                                     description="Measure the first-request context the candidate ai-setup harness costs.")
     commands = parser.add_subparsers(dest="command", required=True)
-    changed = commands.add_parser("changed", help="list harness paths changed since a base")
+    changed = commands.add_parser("changed", parents=[shared], help="list harness paths changed since a base")
     changed.add_argument("--base", default="origin/main")
     for name, text in (("run", "live probe and baseline check"), ("rebaseline", "live probe, then write the baseline")):
-        sub = commands.add_parser(name, help=text)
+        sub = commands.add_parser(name, parents=[shared], help=text)
         sub.add_argument("--model", default="opus")
-        sub.add_argument("--claude-arg", action="append", default=[], help="extra claude flag, repeatable")
         if name == "run":
+            sub.add_argument("--claude-arg", action="append", default=[], help="extra claude flag, repeatable")
             sub.add_argument("--base", help="skip unless harness paths changed since this ref")
-    check = commands.add_parser("check", help="check a saved --json record offline")
+    check = commands.add_parser("check", parents=[shared], help="check a saved --json record offline")
     check.add_argument("record", type=Path)
     args = parser.parse_args(argv)
+    for name, default in (("root", ROOT), ("baseline", BASELINE), ("runs", MIN_RUNS), ("json", False)):
+        if not hasattr(args, name):
+            setattr(args, name, default)
     args.root = args.root.resolve()
     return args
 
