@@ -5,6 +5,7 @@ import io
 import json
 import os
 import resource
+import shutil
 import signal
 import struct
 import subprocess
@@ -48,8 +49,8 @@ class ShotsTest(unittest.TestCase):
         return json.loads((self.out / "manifest.json").read_text())
 
     def seed(self):
-        self.out.mkdir(parents=True, exist_ok=True)
-        (self.out / "manifest.json").write_text(json.dumps({"schema": 1, "images": [], "sheets": [], "diffs": []}))
+        result = self.shots("add", self.out, f"seed={self.save('seed.png', page((90, 90), (9, 9, 9)))}")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def sha(self, path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -297,13 +298,12 @@ class FailurePathTest(ShotsTest):
 
     def test_unwritable_preview_is_output_failed_with_original_kept(self):
         self.seed()
-        (self.out / "preview").mkdir()
         (self.out / "preview").chmod(0o500)
         self.addCleanup((self.out / "preview").chmod, 0o700)
         shot = self.save("a.png", page())
         result = self.shots("add", self.out, shot)
         self.assertEqual(result.returncode, 3)
-        entry = self.manifest()["images"][0]
+        entry = self.manifest()["images"][-1]
         self.assertEqual(entry["status"], "output-failed")
         self.assertEqual(self.sha(self.out / entry["orig"]), self.sha(shot))
 
@@ -425,7 +425,7 @@ class HardeningTest(ShotsTest):
         (self.out / "sheets" / "sheet-01.jpg").write_bytes(b"orphan")
         self.shots("add", self.out, self.save("a.png", page((200, 200))), self.save("b.png", page((201, 200))))
         self.assertEqual((self.out / "sheets" / "sheet-01.jpg").read_bytes(), b"orphan")
-        self.assertEqual(self.manifest()["sheets"][0]["path"], "sheets/sheet-02.jpg")
+        self.assertEqual(self.manifest()["sheets"][-1]["path"], "sheets/sheet-02.jpg")
 
     def test_fifo_lock_file_is_refused_not_hung_on(self):
         self.out.mkdir()
@@ -493,21 +493,20 @@ class HardeningTest(ShotsTest):
         decoy.write_bytes(shot.read_bytes())
         (self.out / "orig" / name).symlink_to(decoy)
         self.shots("add", self.out, shot)
-        entry = self.manifest()["images"][0]
+        entry = self.manifest()["images"][-1]
         real = self.out / entry["orig"]
         self.assertFalse(real.is_symlink())
         self.assertNotEqual(real.name, name)
         decoy.unlink()
         self.assertEqual(self.sha(real), self.sha(shot))
 
-    def test_dedupe_does_not_point_at_a_deleted_preview(self):
+    def test_a_deleted_preview_makes_the_next_run_fail_closed(self):
         shot = self.save("a.png", page((100, 100)))
         self.shots("add", self.out, shot)
         (self.out / self.manifest()["images"][0]["preview"]).unlink()
-        self.shots("add", self.out, shot)
-        entry = self.manifest()["images"][1]
-        self.assertEqual(entry["status"], "ok")
-        self.assertTrue((self.out / entry["preview"]).is_file())
+        before = {str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(self.shots("add", self.out, shot).returncode, 3)
+        self.assertEqual({str(p): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}, before)
 
     def test_manifest_stays_insufficient_after_a_later_good_add(self):
         self.shots("add", self.out, self.root / "missing.png")
@@ -593,6 +592,13 @@ class StrongerAssertionsTest(ShotsTest):
         entry = self.manifest()["images"][0]
         self.assertEqual(entry["status"], "ok")
         self.assertTrue((self.out / entry["preview"]).is_file())
+
+
+def exif_chunk(orientation):
+    exif = Image.Exif()
+    exif[274] = orientation
+    body = b"eXIf" + exif.tobytes()[6:]
+    return struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
 
 
 def png16(rows, filtered=False, extra=b""):
@@ -751,6 +757,167 @@ class SixteenBitDedupeTest(ShotsTest):
         result = self.shots("add", self.out, *paths)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "duplicate", "ok"])
+
+
+class IncompleteStateTest(ShotsTest):
+    def snapshot(self):
+        return {str(p.relative_to(self.out)): p.read_bytes() for p in sorted(self.out.rglob("*")) if p.is_file() and p.name != ".lock"}
+
+    def seeded(self):
+        a, b = self.save("a.png", page((300, 200))), self.save("b.png", page((300, 201)))
+        self.assertEqual(self.shots("add", self.out, f"home={a}", f"other={b}", f"dup={a}").returncode, 0)
+        return json.loads((self.out / "manifest.json").read_text())
+
+    def write(self, data):
+        (self.out / "manifest.json").write_text(json.dumps(data))
+
+    def assert_refused(self, *command):
+        before = self.snapshot()
+        result = self.shots(*command)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def both_commands(self):
+        extra = self.save("n.png", page((310, 200)))
+        return [("add", self.out, extra), ("diff", self.out, extra, extra)]
+
+    def test_record_without_status_is_refused_before_any_write(self):
+        data = self.seeded()
+        del data["images"][0]["status"]
+        self.write(data)
+        for command in self.both_commands():
+            self.assert_refused(*command)
+
+    def test_record_missing_fields_or_with_wrong_types_is_refused(self):
+        for mutate in (
+            lambda d: d["images"][0].pop("preview"),
+            lambda d: d["images"][0].pop("orig"),
+            lambda d: d["images"][0].update(preview="../../etc/passwd"),
+            lambda d: d["images"][0].update(preview="/etc/passwd"),
+            lambda d: d["images"][0].update(width="wide"),
+            lambda d: d["images"][0].update(status="mystery"),
+            lambda d: d["images"][2].update(duplicate_of=99),
+            lambda d: d["images"][0].update(label=7),
+        ):
+            with self.subTest(mutate=mutate):
+                shutil.rmtree(self.out, ignore_errors=True)
+                data = self.seeded()
+                mutate(data)
+                self.write(data)
+                for command in self.both_commands():
+                    self.assert_refused(*command)
+
+    def test_lost_records_with_surviving_evidence_are_refused(self):
+        self.seeded()
+        self.write({"schema": 1, "images": [], "sheets": [], "diffs": []})
+        for command in self.both_commands():
+            self.assert_refused(*command)
+
+    def test_missing_preview_original_sheet_or_diff_file_is_refused(self):
+        data = self.seeded()
+        for target in (data["images"][0]["preview"], data["images"][0]["orig"], data["sheets"][0]["path"]):
+            with self.subTest(target=target):
+                path = self.out / target
+                saved = path.read_bytes()
+                path.unlink()
+                for command in self.both_commands():
+                    self.assert_refused(*command)
+                path.write_bytes(saved)
+
+    def test_missing_diff_crop_is_refused(self):
+        self.seeded()
+        a, b = self.save("c.png", page((300, 200))), self.root / "d.png"
+        changed = page((300, 200))
+        changed.paste((255, 0, 0), (50, 50, 80, 80))
+        changed.save(b)
+        self.assertEqual(self.shots("diff", self.out, a, b).returncode, 0)
+        crop = next((self.out / "diff").glob("*before.png"))
+        crop.unlink()
+        for command in self.both_commands():
+            self.assert_refused(*command)
+
+    def test_symlinked_evidence_file_is_not_followed(self):
+        data = self.seeded()
+        target = self.out / data["images"][0]["preview"]
+        outside = self.root / "outside.jpg"
+        outside.write_bytes(target.read_bytes())
+        target.unlink()
+        target.symlink_to(outside)
+        for command in self.both_commands():
+            self.assert_refused(*command)
+        self.assertTrue(outside.is_file())
+
+    def test_valid_empty_skipped_duplicate_and_collision_states_still_work(self):
+        self.assertEqual(self.shots("add", self.out, self.root / "absent.png").returncode, 3)
+        self.assertEqual(self.shots("add", self.out, self.save("a.png", page((300, 200)))).returncode, 0)
+        self.assertEqual(self.shots("add", self.out, f"x={self.root / 'a.png'}", f"x={self.root / 'a.png'}").returncode, 0)
+        self.assertEqual(self.shots("diff", self.out, self.root / "a.png", self.save("c.png", page((300, 200)))).returncode, 0)
+        statuses = [e["status"] for e in self.manifest()["images"]]
+        self.assertIn("missing", statuses)
+        self.assertIn("duplicate", statuses)
+        self.assertEqual(self.shots("add", self.out, self.save("e.png", page((301, 200)))).returncode, 0)
+
+    def test_empty_manifest_with_empty_folders_is_accepted(self):
+        self.out.mkdir()
+        self.write({"schema": 1, "images": [], "sheets": [], "diffs": []})
+        self.assertEqual(self.shots("add", self.out, self.save("a.png", page((300, 200)))).returncode, 0)
+
+
+class OrientedSixteenBitTest(ShotsTest):
+    def pair(self, first, second):
+        paths = []
+        for index, payload in enumerate((first, second)):
+            path = self.root / f"p{index}.png"
+            path.write_bytes(payload)
+            paths.append(path)
+        return paths
+
+    def test_full_size_capture_with_metadata_twin_dedupes_and_low_bit_change_does_not(self):
+        rows = [[(0x28A0 + x % 17, 0x78F5 - x % 13, 0xC100) for x in range(1440)]] * 900
+        low = [[(0x28A1 + x % 17, 0x78F5 - x % 13, 0xC100) for x in range(1440)]] * 900
+        plain, tagged = png16(rows), png16(rows, extra=struct.pack(">I", 10) + b"tEXtModel\x00test" + struct.pack(">I", zlib.crc32(b"tEXtModel\x00test")))
+        paths = self.pair(plain, tagged)
+        third = self.root / "p2.png"
+        third.write_bytes(png16(low))
+        result = self.shots("add", self.out, *paths, third)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        images = self.manifest()["images"]
+        self.assertEqual([e["status"] for e in images], ["ok", "duplicate", "ok"])
+        self.assertFalse(images[0]["pixel_sha256"].startswith("file:"))
+
+    def test_exif_rotation_changes_identity_and_diff_never_says_no_change(self):
+        rows = [[(0x1000 + x * 7 + y, 0x2000, 0x3000 + y) for x in range(12)] for y in range(8)]
+        upright, rotated = self.pair(png16(rows), png16(rows, extra=exif_chunk(6)))
+        result = self.shots("diff", self.out, upright, rotated)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = self.manifest()
+        self.assertEqual([e["status"] for e in manifest["images"]], ["ok", "ok"])
+        self.assertEqual([(e["width"], e["height"]) for e in manifest["images"]], [(12, 8), (8, 12)])
+        self.assertNotEqual(manifest["diffs"][0]["status"], "no-change")
+
+    def test_same_rotation_and_samples_still_dedupe(self):
+        rows = [[(0x1000 + x * 7 + y, 0x2000, 0x3000 + y) for x in range(12)] for y in range(8)]
+        first, second = self.pair(png16(rows, extra=exif_chunk(6)), png16(rows, extra=exif_chunk(6), filtered=True))
+        self.assertEqual(self.shots("add", self.out, first, second).returncode, 0)
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "duplicate"])
+
+    def test_undecodable_low_plane_falls_back_to_file_identity(self):
+        spec = importlib.util.spec_from_file_location("shots_low", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def broken(path):
+            raise ValueError("no low plane")
+
+        module.low_byte_plane = broken
+        rows = [[(0x1000 + x, 0x2000, 0x3000) for x in range(12)] for y in range(8)]
+        first, second = self.pair(png16(rows), png16(rows, extra=exif_chunk(1)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main(["diff", str(self.out), str(first), str(second)]), 0)
+        manifest = self.manifest()
+        self.assertTrue(all(e["pixel_sha256"].startswith("file:") for e in manifest["images"]))
+        self.assertNotEqual(manifest["diffs"][0]["status"], "no-change")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@ import stat
 import sys
 import tempfile
 import warnings
-import zlib
 from pathlib import Path
 
 try:
@@ -25,7 +24,7 @@ SCHEMA = 1
 PREVIEW_EDGE = 1024
 JPEG_QUALITY = 80
 MAX_PIXELS = 80_000_000
-MAX_SAMPLE_BYTES = 2_000_000
+LOSSLESS_MAX_PIXELS = 25_000_000
 SHEET_CELLS = 16
 SHEET_COLUMNS = 4
 LABEL_BAND = 18
@@ -110,13 +109,87 @@ def existing_evidence(layout):
     ]
 
 
-def valid_manifest(loaded):
-    if not isinstance(loaded, dict) or loaded.get("schema") != SCHEMA:
+IMAGE_STATUSES = ("ok", "duplicate", "missing", "copy-failed", "unprocessed", "unreadable", "output-failed")
+DIFF_STATUSES = ("changed", "no-change", "fallback", "insufficient")
+
+
+def plain_file(layout, relative):
+    if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
         return False
+    current = layout.root
+    for part in Path(relative).parts:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def image_problem(layout, images, entry):
+    status = entry.get("status")
+    if status not in IMAGE_STATUSES or not isinstance(entry.get("label"), str):
+        return "an image record has no valid status or label"
+    if status not in ("missing", "copy-failed") and not plain_file(layout, entry.get("orig")):
+        return f"original of image {entry['id']} is missing"
+    if status in ("ok", "duplicate"):
+        if not plain_file(layout, entry.get("preview")):
+            return f"preview of image {entry['id']} is missing"
+        if not all(isinstance(entry.get(key), int) for key in ("preview_bytes", "width", "height")) or not is_number(entry.get("scale")) or not isinstance(entry.get("pixel_sha256"), str):
+            return f"image {entry['id']} has an incomplete record"
+    if status == "duplicate":
+        twin = entry.get("duplicate_of")
+        if not isinstance(twin, int) or not 1 <= twin < entry["id"] or images[twin - 1].get("status") != "ok":
+            return f"image {entry['id']} points at no original preview"
+    return None
+
+
+def diff_problem(layout, record):
+    status = record.get("status")
+    if status not in DIFF_STATUSES:
+        return "a diff record has no valid status"
+    if status == "fallback" and not (isinstance(record.get("full_previews"), list) and all(plain_file(layout, path) for path in record["full_previews"])):
+        return "a diff fallback preview is missing"
+    if status == "changed":
+        regions = record.get("regions")
+        paths = [record.get("overview", {}).get("path") if isinstance(record.get("overview"), dict) else None]
+        if not isinstance(regions, list) or not all(isinstance(region, dict) and isinstance(region.get("before"), dict) and isinstance(region.get("after"), dict) for region in regions):
+            return "a diff record has malformed regions"
+        paths += [region[side].get("path") for region in regions for side in ("before", "after")]
+        if not all(plain_file(layout, path) for path in paths):
+            return "a diff crop is missing"
+    return None
+
+
+def manifest_problem(layout, loaded):
+    if not isinstance(loaded, dict) or loaded.get("schema") != SCHEMA:
+        return "manifest.json is malformed"
     sections = [loaded.get(name, []) for name in ("images", "sheets", "diffs")]
     if not all(isinstance(section, list) and all(isinstance(item, dict) for item in section) for section in sections):
-        return False
-    return [item.get("id") for item in sections[0]] == list(range(1, len(sections[0]) + 1))
+        return "manifest.json is malformed"
+    images, sheets, diffs = sections
+    if [item.get("id") for item in images] != list(range(1, len(images) + 1)):
+        return "manifest.json is malformed"
+    if not images and existing_evidence(layout):
+        return "evidence exists but manifest.json records none of it"
+    for entry in images:
+        problem = image_problem(layout, images, entry)
+        if problem:
+            return problem
+    for sheet in sheets:
+        if not plain_file(layout, sheet.get("path")):
+            return "a contact sheet is missing"
+    for record in diffs:
+        problem = diff_problem(layout, record)
+        if problem:
+            return problem
+    return None
 
 
 def load_manifest(layout):
@@ -130,8 +203,9 @@ def load_manifest(layout):
         loaded = json.loads(layout.manifest.read_text())
     except (OSError, ValueError) as error:
         raise UnsafeLayout(f"manifest.json unreadable ({type(error).__name__}); left untouched") from error
-    if not valid_manifest(loaded):
-        raise UnsafeLayout("manifest.json is malformed; left untouched")
+    problem = manifest_problem(layout, loaded)
+    if problem:
+        raise UnsafeLayout(f"{problem}; left untouched")
     for name in ("images", "sheets", "diffs"):
         loaded.setdefault(name, [])
     return loaded
@@ -203,53 +277,33 @@ def decode(path):
     return image, frames
 
 
-def png_samples_digest(path, limit=MAX_SAMPLE_BYTES):
+def low_byte_plane(path):
+    with Image.open(path) as opened:
+        tile = opened.tile[0]
+        rawmode = tile.args if isinstance(tile.args, str) else tile.args[0]
+        if not rawmode.endswith(";16B"):
+            raise ValueError("not 16-bit big-endian samples")
+        swapped = rawmode.replace(";16B", ";16L")
+        opened.tile = [tile._replace(args=swapped if isinstance(tile.args, str) else (swapped, *tile.args[1:]))]
+        opened.load()
+        return ImageOps.exif_transpose(opened)
+
+
+def sixteen_bit_digest(path, image, default, file_digest):
+    if image.mode.startswith("I"):
+        return default
+    if image.mode not in ("RGB", "RGBA") or image.width * image.height > LOSSLESS_MAX_PIXELS:
+        return "file:" + file_digest
     try:
-        data = Path(path).read_bytes()
-        position, header, compressed = len(PNG_SIGNATURE), None, []
-        while position + 8 <= len(data):
-            length = int.from_bytes(data[position:position + 4], "big")
-            kind = data[position + 4:position + 8]
-            body = data[position + 8:position + 8 + length]
-            position += 12 + length
-            if kind == b"IHDR":
-                header = body
-            elif kind == b"IDAT":
-                compressed.append(body)
-        width, height = int.from_bytes(header[0:4], "big"), int.from_bytes(header[4:8], "big")
-        depth, color, interlace = header[8], header[9], header[12]
-        channels = {0: 1, 2: 3, 4: 2, 6: 4}[color]
-        bytes_per_pixel = channels * depth // 8
-        stride = width * bytes_per_pixel
-        if interlace or depth != 16 or stride * height > limit:
-            return None
-        raw = zlib.decompress(b"".join(compressed))
-        if len(raw) != (stride + 1) * height:
-            return None
-        previous, samples = bytearray(stride), bytearray()
-        for row in range(height):
-            kind, line = raw[row * (stride + 1)], bytearray(raw[row * (stride + 1) + 1:(row + 1) * (stride + 1)])
-            for index in range(stride):
-                left = line[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
-                up = previous[index]
-                corner = previous[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
-                if kind == 1:
-                    line[index] = (line[index] + left) & 255
-                elif kind == 2:
-                    line[index] = (line[index] + up) & 255
-                elif kind == 3:
-                    line[index] = (line[index] + (left + up) // 2) & 255
-                elif kind == 4:
-                    estimate = left + up - corner
-                    nearest = min((abs(estimate - left), 0, left), (abs(estimate - up), 1, up), (abs(estimate - corner), 2, corner))
-                    line[index] = (line[index] + nearest[2]) & 255
-                elif kind != 0:
-                    return None
-            samples += line
-            previous = line
-        return "png16:" + hashlib.sha256(f"{width}x{height}:{depth}:{color}:".encode() + bytes(samples)).hexdigest()
-    except (OSError, ValueError, KeyError, TypeError, IndexError, zlib.error):
-        return None
+        low = low_byte_plane(path)
+    except Exception:
+        return "file:" + file_digest
+    if low.size != image.size or low.mode != image.mode:
+        return "file:" + file_digest
+    digest = hashlib.sha256(f"png16:{image.mode}:{image.width}x{image.height}:".encode())
+    digest.update(image.tobytes())
+    digest.update(low.tobytes())
+    return digest.hexdigest()
 
 
 def pixel_digest(image, rgba):
@@ -306,7 +360,7 @@ def ingest(layout, manifest, source, label):
         return entry
     entry.update(width=image.width, height=image.height, mode=image.mode, pixel_sha256=digest_of_pixels)
     if facts and facts["bit_depth"] == 16:
-        entry.update(mode=f"{image.mode}-16bit", pixel_sha256=png_samples_digest(original) or "file:" + digest)
+        entry.update(mode=f"{image.mode}-16bit", pixel_sha256=sixteen_bit_digest(original, image, digest_of_pixels, digest))
     if frames > 1:
         entry["warning"] = f"{frames} frames; only the first is used"
     if entry["mode"] not in EIGHT_BIT_MODES:
