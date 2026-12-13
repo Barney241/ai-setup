@@ -46,6 +46,12 @@ Evidence: /tmp/claude/<worktree>/proof/
 Diff: /tmp/claude/<worktree>/proof/diff.patch (base to working tree, untracked files included)
 How to run it: <check and stack commands from .agents/ai-setup.md or AGENTS.md>
 
+0. If the repo has `./verify`: run `./verify explain full --json` and compare
+   `head` and `inputs.digest` with `proof/verify/verify.json` (`head`,
+   `inputs.after`); a mismatch means the evidence is stale. Then run
+   `./verify full --json --evidence /tmp/claude/<worktree>/check/verify`
+   yourself. Only `scope: full` + `PASS` is green. `PARTIAL`, `NOOP` and
+   `INSUFFICIENT_DATA` are gaps. A different verdict from the builder's is a FAIL.
 1. From the request alone, write 3-7 acceptance criteria.
 2. Map each one to evidence. Missing evidence is a gap.
 3. Re-run up to 3 core claims yourself, live where the repo can run the app.

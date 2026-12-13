@@ -79,6 +79,7 @@ skills live alongside. A new skill reaches every host without a rebuild.
 | `ai-setup query <sql>` | read-only SQL against the telemetry store |
 | `ai-setup hub [tool] [name=value …]` | ask the proxy hub, or list its tools |
 | `ai-setup stack use\|done\|up\|down\|ls\|logs <name>` | shared dev stacks as `systemd --user` units with leases, so they outlive the session that started them; a reaper timer stops idle ones ([skill](skills/stacks/SKILL.md)) |
+| `ai-setup verify [fast\|full\|explain] [--json]` | runs the current repo's own `./verify` (works without ai-setup); writes stable JSON evidence for `prove` and `proof-check` ([contract](docs/verify.md)) |
 | `ai-setup claude-account add <name> [--email …] [--hub]` / `list` | add another Claude account in `~/.claude-<name>`, or one that goes through the proxy hub |
 
 ## Claude settings

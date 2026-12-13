@@ -23,6 +23,22 @@ the repo's `AGENTS.md` / `CLAUDE.md`, then whatever CI runs
 every row whose path matches. Run the narrowest check while iterating and the
 full row before calling the work done.
 
+## 2b. The repo runner
+
+If the repo has an executable `./verify` (see `docs/verify.md`), it is the
+gate. `./verify explain full` lists what it will run and runs nothing. Run
+`./verify full --json --evidence /tmp/claude/<worktree>/proof/verify` before
+calling the work done and keep that folder with the proof.
+
+- Only `scope: full` with `verdict: PASS` counts as gates green.
+- `fast` is for iterating; its `PARTIAL` or `NOOP` is never a pass. Report it
+  as the narrow check it was.
+- `INSUFFICIENT_DATA` is neither pass nor fail: fix the missing tool, the zero
+  tests, the unlisted skip or the moving inputs, then rerun. `FAIL` is red.
+- Edit nothing while it runs: `inputs.before` and `inputs.after` must match.
+- Name the evidence by `head` and `inputs.after` in the report. A rerun after
+  any edit makes older evidence stale.
+
 ## 3. Proof rules
 
 - **Reproduce first.** Reproduce the original failure, apply the fix, then

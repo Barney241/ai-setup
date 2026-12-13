@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+import argparse
+import collections
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SCHEMA = 1
+EXIT_CODES = {"PASS": 0, "PARTIAL": 0, "NOOP": 0, "FAIL": 1, "INSUFFICIENT_DATA": 3}
+EXIT_INTERRUPTED = 130
+LOG_LIMIT = 8 * 1024 * 1024
+INFRA_MARKERS = ("unable to download", "could not resolve host", "cannot connect to", "error: getting status of")
+
+ALLOWED_SKIPS = {
+    "needs a systemd --user manager (run outside the sandbox)": "CI and the agent sandbox have no systemd --user manager",
+    "needs the host pid namespace": "the agent sandbox hides host pids",
+}
+
+
+def check_skills(root, log):
+    files = sorted(root.glob("skills/*/SKILL.md"))
+    bad = 0
+    for path in files:
+        lines = path.read_text().splitlines()
+        directory = path.parent.name
+        if f"name: {directory}" not in lines:
+            log.write(f"{path.relative_to(root)}: name must be {directory}\n")
+            bad += 1
+        if not any(line.startswith("description: ") for line in lines):
+            log.write(f"{path.relative_to(root)}: missing description\n")
+            bad += 1
+    log.write(f"{len(files)} skills checked\n")
+    return 1 if bad or not files else 0
+
+
+def check_plugin_manifests(root, log):
+    names = [".claude-plugin/marketplace.json", "plugin/.claude-plugin/plugin.json", "plugin/hooks/hooks.json", "plugin/.mcp.json"]
+    bad = 0
+    for name in names:
+        try:
+            json.loads((root / name).read_text())
+        except (OSError, ValueError) as error:
+            log.write(f"{name}: {error}\n")
+            bad += 1
+    log.write(f"{len(names)} manifests checked\n")
+    return 1 if bad else 0
+
+
+def judge_unittest(text, record):
+    ran = re.search(r"^Ran (\d+) tests? in", text, re.M)
+    run = int(ran.group(1)) if ran else 0
+    skips = collections.Counter(re.findall(r"\.\.\. skipped '(.*)'$", text, re.M))
+    reported = re.search(r"skipped=(\d+)", text)
+    record["tests"] = {"run": run, "skipped": sum(skips.values())}
+    record["skips"] = [{"reason": reason, "count": count, "allowed": reason in ALLOWED_SKIPS} for reason, count in skips.items()]
+    notes = []
+    if run == 0:
+        notes.append("zero tests executed")
+    for entry in record["skips"]:
+        if not entry["allowed"]:
+            notes.append(f"unexpected skip: {entry['reason']}")
+    if reported and int(reported.group(1)) != record["tests"]["skipped"]:
+        notes.append("skip count in the summary does not match the skipped tests listed")
+    return notes
+
+
+CHECKS = [
+    {
+        "id": "skills",
+        "command": "internal: every skill names itself and has a trigger",
+        "call": check_skills,
+    },
+    {
+        "id": "plugin-manifests",
+        "command": "internal: plugin manifests are valid JSON",
+        "call": check_plugin_manifests,
+    },
+    {
+        "id": "unittest",
+        "command": "python3 -m unittest discover -s tests -v",
+        "argv": [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+        "tools": ["python3"],
+        "judge": judge_unittest,
+    },
+    {
+        "id": "nix-flake",
+        "command": "nix flake check",
+        "argv": ["nix", "flake", "check"],
+        "tools": ["nix"],
+    },
+]
+
+RULES = [
+    (("docs/", "README.md", "LICENSE", "LICENSES-tstack", "NOTICE.md"), ()),
+    (("skills/",), ("skills",)),
+    (("plugin/", ".claude-plugin/"), ("plugin-manifests",)),
+    (("tests/",), ("unittest",)),
+    (("bin/", "verify"), ("unittest", "nix-flake")),
+    (("nix/", "flake.nix", "flake.lock"), ("nix-flake",)),
+]
+
+
+def matches(path, prefix):
+    return path.startswith(prefix) if prefix.endswith("/") else path == prefix
+
+
+def select_checks(changed, checks, rules):
+    ids = [check["id"] for check in checks]
+    chosen = {}
+    for path in sorted(changed):
+        rule = next((ruled for prefixes, ruled in rules if any(matches(path, prefix) for prefix in prefixes)), None)
+        if rule is None:
+            return {check_id: f"unmapped path {path}: coverage widened to every check" for check_id in ids}
+        for check_id in rule:
+            chosen.setdefault(check_id, f"changed {path}")
+    return {check_id: chosen[check_id] for check_id in ids if check_id in chosen}
+
+
+def git(root, *args, check=True):
+    command = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args]
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    done = subprocess.run(command, capture_output=True, env=env)
+    if check and done.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed")
+    return done
+
+
+def toplevel(directory):
+    done = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    return Path(done.stdout.strip())
+
+
+def resolve_base(root, requested):
+    candidates = [requested] if requested else []
+    if not requested:
+        origin = git(root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False)
+        if origin.returncode == 0:
+            candidates.append(origin.stdout.decode().strip().removeprefix("refs/remotes/"))
+        candidates += ["origin/main", "origin/master", "main", "master"]
+    for ref in candidates:
+        commit = git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
+        if commit.returncode != 0:
+            continue
+        merge_base = git(root, "merge-base", "HEAD", commit.stdout.decode().strip(), check=False)
+        if merge_base.returncode == 0:
+            return {"ref": ref, "sha": merge_base.stdout.decode().strip(), "status": "ok"}
+    return {"ref": requested, "sha": None, "status": "unavailable"}
+
+
+def status_entries(root):
+    out = git(root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames").stdout
+    entries = []
+    for record in out.decode(errors="surrogateescape").split("\0"):
+        if not record:
+            continue
+        kind = record[0]
+        if kind == "1":
+            entries.append((record, record.split(" ", 8)[8]))
+        elif kind == "u":
+            entries.append((record, record.split(" ", 10)[10]))
+        elif kind == "?":
+            entries.append((record, record[2:]))
+    return entries
+
+
+def fingerprint(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        return f"link:{mode:o}:{hashlib.sha256(os.readlink(path).encode(errors='surrogateescape')).hexdigest()}"
+    if stat.S_ISREG(info.st_mode):
+        digest = hashlib.sha256()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        return f"file:{mode:o}:{digest.hexdigest()}"
+    return f"other:{stat.S_IFMT(info.st_mode):o}:{mode:o}"
+
+
+def read_inputs(root):
+    head = git(root, "rev-parse", "HEAD", check=False)
+    head_sha = head.stdout.decode().strip() if head.returncode == 0 else "none"
+    entries = sorted(status_entries(root), key=lambda entry: entry[1])
+    digest = hashlib.sha256(head_sha.encode())
+    for record, path in entries:
+        digest.update(f"\0{record}\0{fingerprint(root / path)}".encode(errors="surrogateescape"))
+    return {"head": head_sha, "digest": digest.hexdigest(), "changed": len(entries), "paths": [path for _, path in entries]}
+
+
+def changed_paths(root, base, inputs):
+    paths = set(inputs["paths"])
+    if base["status"] == "ok":
+        diff = git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", base["sha"]).stdout
+        paths.update(item for item in diff.decode(errors="surrogateescape").split("\0") if item)
+    return paths
+
+
+def build_plan(root, mode, base_arg, checks, rules):
+    started = time.monotonic()
+    base = resolve_base(root, base_arg)
+    inputs = read_inputs(root)
+    if mode == "full":
+        selected = {check["id"]: "full run: every check" for check in checks}
+        scope = "full"
+        noop_reason = None
+    else:
+        scope = "selected"
+        noop_reason = None
+        if base["status"] != "ok":
+            selected = {check["id"]: "base unavailable: coverage widened to every check" for check in checks}
+        else:
+            selected = select_checks(changed_paths(root, base, inputs), checks, rules)
+            if not selected:
+                scope = "none"
+                noop_reason = "no changed path maps to a check"
+    return {
+        "scope": scope,
+        "base": base,
+        "inputs": inputs,
+        "selected": [{"id": check["id"], "reason": selected[check["id"]], "required": True, "command": check["command"]} for check in checks if check["id"] in selected],
+        "noop_reason": noop_reason,
+        "discovery_ms": round((time.monotonic() - started) * 1000),
+    }
+
+
+def ensure_private_dir(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError("evidence location is not a private directory owned by this user")
+
+
+def prepare_evidence_dir(root, requested):
+    if requested:
+        directory = Path(requested)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(directory)
+        stale = directory / "verify.json"
+        if stale.is_symlink() or stale.exists():
+            stale.unlink()
+        logs = directory / "logs"
+        if logs.is_symlink():
+            logs.unlink()
+        elif logs.is_dir():
+            shutil.rmtree(logs)
+    else:
+        parent = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / f"ai-setup-verify-{os.getuid()}"
+        ensure_private_dir(parent)
+        worktree = parent / f"{root.name}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
+        ensure_private_dir(worktree)
+        directory = Path(tempfile.mkdtemp(prefix="run-", dir=worktree))
+    (directory / "logs").mkdir(mode=0o700)
+    return directory
+
+
+def publish(directory, document):
+    temporary = directory / f".verify.{os.getpid()}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(document, handle, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, directory / "verify.json")
+    directory_descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(directory_descriptor)
+    finally:
+        os.close(directory_descriptor)
+
+
+def stop_group(process):
+    for signal_number, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(process.pid, signal_number)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_argv(argv, root, log_path):
+    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as log:
+        process = subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=environment)
+        try:
+            return process.wait()
+        except BaseException:
+            stop_group(process)
+            raise
+
+
+def run_call(function, root, log_path):
+    descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w") as log:
+        return function(root, log)
+
+
+def read_log(path):
+    with open(path, "rb") as handle:
+        return handle.read(LOG_LIMIT).decode(errors="replace")
+
+
+def tool_version(tool):
+    try:
+        done = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = done.stdout.strip().splitlines()
+    return lines[0] if done.returncode == 0 and lines else None
+
+
+def collect_toolchain(selected_checks):
+    toolchain = {"python": platform.python_version(), "git": tool_version("git")}
+    for check in selected_checks:
+        for tool in check.get("tools", ()):
+            if tool != "python3":
+                toolchain[tool] = tool_version(tool) if shutil.which(tool) else None
+    return toolchain
+
+
+def execute_check(check, entry, root, directory):
+    record = {
+        "id": check["id"],
+        "required": True,
+        "reason": entry["reason"],
+        "command": check["command"],
+        "status": "not_run",
+        "exit": None,
+        "duration_ms": None,
+        "tests": None,
+        "skips": [],
+        "notes": [],
+        "log": f"logs/{check['id']}.log",
+    }
+    missing = [tool for tool in check.get("tools", ()) if not shutil.which(tool)]
+    if missing:
+        record["status"] = "insufficient"
+        record["notes"].append(f"missing tool: {', '.join(missing)}")
+        return record
+    log_path = directory / record["log"]
+    started = time.monotonic()
+    if "argv" in check:
+        record["exit"] = run_argv(check["argv"], root, log_path)
+    else:
+        record["exit"] = run_call(check["call"], root, log_path)
+    record["duration_ms"] = round((time.monotonic() - started) * 1000)
+    text = read_log(log_path)
+    notes = check["judge"](text, record) if "judge" in check else []
+    if record["exit"] != 0:
+        infrastructure = any(marker in text.lower() for marker in INFRA_MARKERS)
+        no_tests = "zero tests executed" in notes
+        record["status"] = "insufficient" if infrastructure or no_tests else "fail"
+        if infrastructure:
+            record["notes"].append("infrastructure unavailable")
+        if no_tests:
+            record["notes"].append("zero tests executed")
+    elif notes:
+        record["status"] = "insufficient"
+        record["notes"].extend(notes)
+    else:
+        record["status"] = "pass"
+    return record
+
+
+def decide(plan, records, inputs_after, interrupted):
+    reasons = []
+    failed = [record for record in records if record["status"] == "fail"]
+    if failed:
+        return "FAIL", [f"{record['id']}: exit {record['exit']}" for record in failed]
+    for record in records:
+        if record["status"] != "pass":
+            reasons.append(f"{record['id']}: {'; '.join(record['notes']) or record['status']}")
+    if interrupted:
+        reasons.append("interrupted before every check finished")
+    if inputs_after["digest"] != plan["inputs"]["digest"]:
+        reasons.append("inputs changed while the checks ran")
+    if reasons:
+        return "INSUFFICIENT_DATA", reasons
+    if plan["scope"] == "full":
+        return "PASS", []
+    if plan["scope"] == "none":
+        return "NOOP", [plan["noop_reason"]]
+    return "PARTIAL", ["fast mode ran only the selected checks; run full for a PASS"]
+
+
+def public_base(base):
+    return {"ref": base["ref"], "sha": base["sha"], "status": base["status"]}
+
+
+def describe_selection(plan):
+    return [{"id": item["id"], "reason": item["reason"], "required": item["required"], "command": item["command"]} for item in plan["selected"]]
+
+
+def run_mode(root, mode, args, checks, rules):
+    started = time.monotonic()
+    plan = build_plan(root, mode, args.base, checks, rules)
+    directory = prepare_evidence_dir(root, args.evidence)
+    by_id = {check["id"]: check for check in checks}
+    selected_checks = [by_id[item["id"]] for item in plan["selected"]]
+    toolchain = collect_toolchain(selected_checks)
+    records = [
+        {"id": item["id"], "required": True, "reason": item["reason"], "command": item["command"], "status": "not_run", "exit": None, "duration_ms": None, "tests": None, "skips": [], "notes": [], "log": f"logs/{item['id']}.log"}
+        for item in plan["selected"]
+    ]
+    interrupted = False
+    try:
+        for index, item in enumerate(plan["selected"]):
+            records[index] = execute_check(by_id[item["id"]], item, root, directory)
+            print(f"  {records[index]['status']:<12} {item['id']}", file=sys.stderr)
+    except KeyboardInterrupt:
+        interrupted = True
+    inputs_after = read_inputs(root)
+    verdict, reasons = decide(plan, records, inputs_after, interrupted)
+    document = {
+        "schema": SCHEMA,
+        "repo": root.name,
+        "command": ["verify", mode],
+        "mode": mode,
+        "scope": plan["scope"],
+        "verdict": verdict,
+        "reasons": reasons,
+        "base": public_base(plan["base"]),
+        "head": plan["inputs"]["head"],
+        "inputs": {"before": plan["inputs"]["digest"], "after": inputs_after["digest"], "changed": plan["inputs"]["changed"]},
+        "toolchain": toolchain,
+        "checks": records,
+        "timing": {"discovery_ms": plan["discovery_ms"], "total_ms": round((time.monotonic() - started) * 1000)},
+    }
+    publish(directory, document)
+    print(f"evidence: {directory}", file=sys.stderr)
+    if args.json:
+        print(json.dumps(document, indent=2))
+    else:
+        print(f"verify {mode}: {verdict} ({len(records)} checks, {document['timing']['total_ms'] / 1000:.1f}s)")
+        for reason in reasons:
+            print(f"  {reason}")
+    return EXIT_INTERRUPTED if interrupted else EXIT_CODES[verdict]
+
+
+def explain_mode(root, args, checks, rules):
+    target = args.target or "fast"
+    plan = build_plan(root, target, args.base, checks, rules)
+    document = {
+        "schema": SCHEMA,
+        "repo": root.name,
+        "mode": "explain",
+        "target": target,
+        "scope": plan["scope"],
+        "base": public_base(plan["base"]),
+        "head": plan["inputs"]["head"],
+        "inputs": {"digest": plan["inputs"]["digest"], "changed": plan["inputs"]["changed"]},
+        "selected": describe_selection(plan),
+        "noop_reason": plan["noop_reason"],
+    }
+    if args.json:
+        print(json.dumps(document, indent=2))
+        return 0
+    print(f"verify explain {target}: scope {plan['scope']}, base {plan['base']['status']}, {plan['inputs']['changed']} changed paths")
+    for item in plan["selected"]:
+        print(f"  {item['id']}: {item['reason']} ({item['command']})")
+    if plan["noop_reason"]:
+        print(f"  nothing selected: {plan['noop_reason']}")
+    return 0
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(prog="verify", description="Run this repo's checks and write evidence.")
+    parser.add_argument("mode", nargs="?", default="fast", choices=["fast", "full", "explain"])
+    parser.add_argument("target", nargs="?", choices=["fast", "full"], help="with explain: which mode to explain (default fast)")
+    parser.add_argument("--json", action="store_true", help="print the evidence document as JSON on stdout")
+    parser.add_argument("--base", help="ref to diff against (default: origin/HEAD, origin/main, main)")
+    parser.add_argument("--evidence", help="directory for verify.json and logs (default: a private per-run temp directory)")
+    args = parser.parse_args(argv)
+    if args.target and args.mode != "explain":
+        parser.error("a second mode is only valid after explain")
+    return args
+
+
+def raise_interrupt(signal_number, frame):
+    raise KeyboardInterrupt
+
+
+def main(argv=None, checks=None, rules=None, directory=None):
+    args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    root = toplevel(directory or Path.cwd())
+    if root is None:
+        print("verify: not inside a git repository", file=sys.stderr)
+        return 3
+    checks = CHECKS if checks is None else checks
+    rules = RULES if rules is None else rules
+    signal.signal(signal.SIGTERM, raise_interrupt)
+    try:
+        if args.mode == "explain":
+            return explain_mode(root, args, checks, rules)
+        return run_mode(root, args.mode, args, checks, rules)
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPTED
+    except (RuntimeError, OSError) as error:
+        print(f"verify: {error}", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -10,16 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - name: Build the CLI (runs shellcheck)
-        run: nix flake check
-      - name: Every skill names itself and has a trigger
-        run: |
-          for file in skills/*/SKILL.md; do
-            dir="$(basename "$(dirname "$file")")"
-            grep -qx "name: $dir" "$file" || { echo "$file: name must be $dir"; exit 1; }
-            grep -q '^description: ' "$file" || { echo "$file: missing description"; exit 1; }
-          done
-      - name: Project and stack tests (systemd cases skip without a user manager)
-        run: python3 -m unittest discover -s tests -v
-      - name: Plugin manifests are valid JSON
-        run: jq empty .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json plugin/.mcp.json
+      - name: Every gate, from the repo's own runner (shellcheck build, skills, tests, manifests)
+        run: ./verify full --evidence "$RUNNER_TEMP/verify"
+      - name: Summarise the evidence
+        if: always()
+        run: jq '{verdict, scope, reasons, checks: [.checks[] | {id, status, duration_ms, tests}]}' "$RUNNER_TEMP/verify/verify.json"

@@ -67,6 +67,8 @@ usage: ai-setup <command>
                   safely remove merged/closed worktrees under ~/.t3/worktrees
   project [scan|up|status|capture|park|resume|adopt] ...
                   bring the same projects up on every host; park work here, resume it there
+  verify [fast|full|explain] [--json]
+                  run the current repo's own ./verify runner (works without ai-setup too)
   status          checkout state, last sync, linked skills
   doctor          check tools, auth and links on this host
   path            print the checkout path
@@ -522,6 +524,17 @@ cmd_stack() {
   python3 "$script" "$@"
 }
 
+cmd_verify() {
+  local root
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || { printf 'ai-setup: error: not inside a git repository\n' >&2; exit 3; }
+  if [ ! -x "$root/verify" ] || [ -d "$root/verify" ]; then
+    printf 'ai-setup: error: this repo has no executable ./verify runner\n' >&2
+    exit 3
+  fi
+  cd "$root"
+  exec ./verify "$@"
+}
+
 install_stack_reaper() {
   local script="$AI_SETUP_DIR/bin/ai-setup-stack.py"
   [ -f "$script" ] || return 0
@@ -935,6 +948,7 @@ main() {
     prune-worktrees) cmd_prune_worktrees "$@" ;;
     project) cmd_project "$@" ;;
     stack) cmd_stack "$@" ;;
+    verify) cmd_verify "$@" ;;
     status) cmd_status ;;
     doctor) cmd_doctor ;;
     path) printf '%s\n' "$AI_SETUP_DIR" ;;
