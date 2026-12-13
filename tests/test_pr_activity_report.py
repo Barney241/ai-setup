@@ -131,6 +131,7 @@ def build_flow(t):
     t.tool(s, 23.0, "Edit", {"file_path": "c.go"})
     t.request(s, 23.1, "0.70")
     t.tool(s, 24.0, "Bash", {"command": "git push"})
+    t.response(s, 24.5, "Pushed https://github.com/o/r/pull/41 head abcdef1234.")
     t.tool(s, 25.0, "mcp__t3-code__pull_request_respond",
            {"number": 41, "reviewThreadId": "T1", "body": "Fixed in abcdef1234. The guard now checks nil."})
     t.request(s, 25.1, "0.30")
@@ -177,6 +178,7 @@ def build_switch(t):
     t.context(s, "switch")
     t.tool(s, 1.0, "mcp__t3-code__pull_request_respond",
            {"number": 7, "reviewThreadId": "S1", "body": "Fixed in 1111111aaa."})
+    t.response(s, 1.5, "PR https://github.com/o/r/pull/7 head 1111111aaa is current.")
     t.tool(s, 2.0, "mcp__t3-code__pull_request_read", {"number": 8, "include": ["threads"]})
     t.tool(s, 3.0, "Edit", {"file_path": "x.go"})
     t.request(s, 3.1, "1.00")
@@ -200,6 +202,58 @@ def build_switch(t):
     t.tool(linked, 1.0, "mcp__t3-code__pull_request_read", {"number": 12})
     t.response(linked, 2.0, "Done. PR https://github.com/o/r/pull/12, head 3333333ccc.")
     t.request(linked, 2.1, "1.00")
+
+
+def build_evidence(t):
+    s = "evidence-session"
+    t.context(s, "evidence")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 21})
+    t.tool(s, 2.0, "exec_command", {"cmd": "gh pr view 21 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "6" * 40 + '"}')
+    t.tool(s, 3.0, "mcp__t3-code__pull_request_respond",
+           {"number": 21, "reviewThreadId": "E1", "body": "Fixed in 5555555 back in the first round."})
+    t.request(s, 3.1, "1.00")
+    t.tool(s, 4.0, "Bash", {"command": "git push"}, success=False)
+    t.tool(s, 4.05, "Edit", {"file_path": "a.go"})
+    t.request(s, 4.1, "2.00")
+    t.tool(s, 5.0, "exec_command", {"cmd": "gh pr view 21 --json headRefOid; gh pr view 22 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "7" * 40 + '"}\n{"headRefOid":"' + "8" * 40 + '"}')
+    t.request(s, 5.1, "4.00")
+
+    green = "green-ci-session"
+    t.context(green, "evidence")
+    t.tool(green, 1.0, "mcp__t3-code__pull_request_read", {"number": 31})
+    t.tool(green, 2.0, "mcp__t3-code__ci_logs", {"number": 31, "check": "test"}, codex=True,
+           output="conclusion: success\nAll 42 tests passed")
+    t.request(green, 2.02, "0.40")
+    t.tool(green, 2.05, "Read", {"file_path": "a.go"})
+    t.request(green, 2.1, "0.10")
+    t.tool(green, 3.0, "mcp__t3-code__ci_logs", {"number": 31, "check": "lint"}, codex=True,
+           output="conclusion: failure\nlint failed")
+    t.request(green, 3.1, "0.80")
+
+    replies = "failed-reply-session"
+    t.context(replies, "replies")
+    t.tool(replies, 0.5, "mcp__t3-code__pull_request_create", {"title": "x", "head": "x", "base": "main"}, success=False)
+    t.tool(replies, 0.55, "Read", {"file_path": "a.go"})
+    t.request(replies, 0.6, "0.25")
+    t.tool(replies, 1.0, "mcp__t3-code__pull_request_respond",
+           {"number": 51, "reviewThreadId": "F1", "body": "Declined: this is by design."})
+    t.tool(replies, 2.0, "mcp__t3-code__pull_request_respond",
+           {"number": 51, "reviewThreadId": "F1", "body": "Fixed in 9999999."}, success=False)
+
+
+def build_deep_nesting(t):
+    s = "deep-session"
+    t.context(s, "deep")
+    t.tool(s, 2.0, "Read", {"file_path": "a.go"}, duration_ms=60000)
+    t.tool(s, 5.0, "Grep", {"pattern": "x"}, duration_ms=60000)
+    t.tool(s, 6.0, "Agent", {"description": "Explore callers", "prompt": "Map it."}, duration_ms=300000)
+    t.tool(s, 8.0, "Bash", {"command": "go test ./..."}, duration_ms=60000)
+    t.tool(s, 10.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=540000)
+    t.request(s, 10.1, "1.00")
+    t.tool(s, 11.0, "Read", {"file_path": "b.go"}, duration_ms=30000)
+    t.request(s, 11.1, "2.00")
 
 
 def build_defect(t):
@@ -236,7 +290,8 @@ class PrActivityReportTest(unittest.TestCase):
         cls.clickhouse(stdin=OTEL_TABLES + SCHEMA.read_text(), multiquery=True)
         base = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3)
         telemetry = Telemetry(base)
-        for build in (build_flow, build_replay, build_nested, build_switch, build_defect, build_window):
+        for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_deep_nesting,
+                      build_defect, build_window):
             build(telemetry)
         payload = "\n".join(json.dumps(row) for row in telemetry.rows)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin=payload)
@@ -322,7 +377,7 @@ class PrActivityReportTest(unittest.TestCase):
     def test_unkeyed_repeats_stay_separate_and_only_exact_replays_collapse(self):
         codex = self.one("replay", activity="verification", gate="checks")
         self.assertEqual(int(codex["tool_calls"]), 5)
-        self.assertEqual(int(codex["ambiguous_calls"]), 4)
+        self.assertEqual(int(codex["ambiguous_calls"]), 5)
 
     def test_replayed_tool_ids_count_once(self):
         self.assertEqual(int(self.one("replay", activity="new_work")["tool_calls"]), 2)
@@ -341,12 +396,47 @@ class PrActivityReportTest(unittest.TestCase):
 
     def test_a_push_makes_the_head_unknown_and_unrelated_git_does_not(self):
         self.assertEqual(self.spend("switch", pr="7", head="unknown", activity="unknown"), Decimal("4.00"))
-        self.assertEqual(self.total("switch", "tool_calls", pr="7", head="1111111"), 8)
+        self.assertEqual(self.total("switch", "tool_calls", pr="7", head="1111111"), 7)
 
     def test_a_head_attaches_only_to_the_pull_request_it_names(self):
         self.assertEqual(self.spend("switch", pr="9", head="unknown"), Decimal("5.00"))
         self.assertEqual(self.rows_for("switch", head="2222222"), [])
         self.assertEqual(self.spend("switch", pr="12", head="3333333"), Decimal("1.00"))
+
+    def test_a_cited_commit_never_replaces_the_head(self):
+        self.assertEqual(self.spend("evidence", pr="21", head="6666666", activity="reviewer_followup"), Decimal("3.00"))
+        self.assertEqual(self.rows_for("evidence", head="5555555"), [])
+
+    def test_a_failed_push_keeps_the_head(self):
+        self.assertEqual(self.spend("evidence", pr="21", head="unknown"), Decimal("0"))
+        self.assertEqual(self.total("evidence", "tool_calls", pr="21", head="6666666"), 4)
+
+    def test_a_command_naming_several_prs_attaches_no_head(self):
+        self.assertEqual(self.spend("evidence", pr="unknown", head="unknown"), Decimal("4.00"))
+        self.assertEqual(self.rows_for("evidence", head="7777777"), [])
+        self.assertEqual(self.rows_for("evidence", head="8888888"), [])
+
+    def test_green_ci_logs_are_verification_and_red_ones_are_repair(self):
+        self.assertEqual(self.spend("evidence", pr="31", activity="verification", gate="checks"), Decimal("0.40"))
+        self.assertEqual(self.spend("evidence", pr="31", activity="ci_repair", gate="ci"), Decimal("0.80"))
+        self.assertEqual(self.spend("evidence", pr="31", activity="unknown"), Decimal("0.10"))
+
+    def test_a_failed_reply_neither_counts_nor_replaces_the_last_one(self):
+        self.assertEqual(self.total("replies", "rejected"), 1)
+        self.assertEqual(self.total("replies", "confirmed"), 0)
+        self.assertEqual(self.total("replies", "unresolved"), 0)
+
+    def test_a_failed_create_opens_no_pull_request(self):
+        self.assertEqual(self.spend("replies", pr="none", activity="new_work"), Decimal("0.25"))
+
+    def test_nested_wrappers_pass_review_down_and_count_only_leaf_minutes(self):
+        review = self.one("deep", activity="verification", gate="review")
+        self.assertEqual(int(review["tool_calls"]), 5)
+        self.assertEqual(review["tool_minutes"], "3")
+        self.assertEqual(review["api_usd"], "1")
+        after = self.one("deep", activity="reviewer_followup")
+        self.assertEqual(int(after["tool_calls"]), 1)
+        self.assertEqual(after["api_usd"], "2")
 
     def test_lookback_carries_state_but_only_the_window_is_counted(self):
         self.assertEqual(self.spend("window", pr="77", head="unknown", activity="reviewer_followup"), Decimal("1.00"))

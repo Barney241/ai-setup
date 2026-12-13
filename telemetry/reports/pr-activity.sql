@@ -13,7 +13,9 @@ tool_calls AS
         argMin(input, ts) AS tool_input,
         argMin(output, ts) AS tool_output,
         argMin(duration_ms, ts) AS tool_ms,
+        argMin(success, ts) AS tool_ok,
         argMin(tool_use_id, ts) = '' AS unkeyed,
+        count() > 1 AS replayed,
         toUInt8(1) AS is_call
     FROM ai.tools
     WHERE ts >= now() - toIntervalDay({days:UInt32} * 2) AND session_id != ''
@@ -29,7 +31,9 @@ response_evidence AS
         response AS tool_input,
         '' AS tool_output,
         toUInt64(0) AS tool_ms,
+        true AS tool_ok,
         false AS unkeyed,
+        false AS replayed,
         toUInt8(0) AS is_call
     FROM ai.responses
     WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
@@ -46,9 +50,14 @@ shaped AS
         is_call AND tool_name IN ('Agent', 'Task') AS is_wrapper,
         if(tool_name = 'Skill', lower(JSONExtractString(tool_input, 'skill')), '') AS skill,
         lower(left(tool_input, 300)) AS opening,
-        is_call AND (match(tool_name, 'pull_request_create$') OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+create'))) AS is_create,
-        is_call AND unkeyed
-            AND count() OVER (PARTITION BY session_id, is_call, toStartOfSecond(at), tool_name, cityHash64(tool_input)) > 1 AS ambiguous,
+        is_call AND tool_ok AND (match(tool_name, 'pull_request_create$') OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+create'))) AS is_create,
+        is_call AND unkeyed AND (replayed
+            OR count() OVER (PARTITION BY session_id, is_call, toStartOfSecond(at), tool_name, cityHash64(tool_input)) > 1) AS ambiguous,
+        length(arrayDistinct(arrayConcat(
+            extractAll(tool_input, 'github\\.com/[^/\\s"]+/[^/\\s"]+/pull/(\\d+)'),
+            extractAll(tool_input, 'repos/[^/\\s"]+/[^/\\s"]+/pulls/(\\d+)'),
+            extractAll(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)\\s+#?(\\d+)')
+        ))) > 1 AS names_several_prs,
         regexpExtract(concat(tool_input, '\n', tool_output), '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 1) AS linked_pr,
         regexpExtract(concat(tool_input, '\n', tool_output), '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 2) AS linked_sha
     FROM
@@ -62,10 +71,11 @@ signals AS
 (
     SELECT
         *,
-        is_create OR (is_shell AND match(tool_input, '\\bgit(\\s+-[cC]\\s+\\S+)*\\s+push\\b')) AS is_push,
+        is_create OR (is_shell AND tool_ok AND match(tool_input, '\\bgit(\\s+-[cC]\\s+\\S+)*\\s+push\\b')) AS is_push,
         multiIf(
             NOT is_call, '',
             is_create, coalesce(nullIf(extract(tool_output, '/pull/(\\d+)'), ''), 'pending'),
+            names_several_prs, 'pending',
             match(tool_name, 'pull_request|ci_logs|ci_rerun') AND extract(tool_input, '"number"\\s*:\\s*(\\d+)') != '',
                 extract(tool_input, '"number"\\s*:\\s*(\\d+)'),
             extract(tool_input, 'github\\.com/[^/\\s"]+/[^/\\s"]+/pull/(\\d+)') != '',
@@ -76,8 +86,9 @@ signals AS
                 extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)\\s+#?(\\d+)'),
             ''
         ) AS pr_seen,
-        extract(tool_input, '(?i)\\b(?:fixed|addressed|pushed|landed)\\s+(?:in|as|at|with)\\s+`?([0-9a-f]{7,40})\\b') AS fix_sha,
         extract(tool_output, '"headRefOid"\\s*:\\s*"([0-9a-f]{40})"') AS view_sha,
+        match(tool_output, '(?i)\\b(success|successful|passed|pass)\\b')
+            AND NOT match(tool_output, '(?i)\\b(fail|failed|failure|failing|error|errors|cancelled|timed out)\\b') AS shows_green,
         skill IN ('sol-loop', 'council', 'precision-review', 'review-pr', 'review-checklist', 'proof-check')
             OR ((is_wrapper OR match(tool_name, '(delegate_task|spawn_agent)$'))
                 AND match(opening, '\\b(review|reviewer|sol-loop|council|precision-review|proof-check)\\b')) AS is_review_launch,
@@ -96,28 +107,25 @@ evidence AS
 (
     SELECT
         *,
+        tool_ok AND (match(tool_name, '(ci_logs|ci_rerun)$') OR (is_shell AND match(tool_input, 'gh\\s+run\\s+(view|rerun)'))) AS is_ci,
+        is_ci AND shows_green AND NOT match(tool_name, 'ci_rerun$') AND NOT match(tool_input, 'gh\\s+run\\s+rerun') AS is_green_ci,
         multiIf(
-            pr_seen NOT IN ('', 'pending') AND match(tool_name, 'pull_request|ci_logs|ci_rerun') AND fix_sha != '', pr_seen,
-            pr_seen NOT IN ('', 'pending') AND is_shell AND match(tool_input, 'gh\\s+pr\\s+view') AND view_sha != '', pr_seen,
+            pr_seen NOT IN ('', 'pending') AND is_shell AND tool_ok AND match(tool_input, 'gh\\s+pr\\s+view') AND view_sha != '', pr_seen,
             linked_sha != '', linked_pr,
             ''
         ) AS rev_pr,
-        left(lower(multiIf(
-            pr_seen NOT IN ('', 'pending') AND match(tool_name, 'pull_request|ci_logs|ci_rerun') AND fix_sha != '', fix_sha,
-            pr_seen NOT IN ('', 'pending') AND is_shell AND match(tool_input, 'gh\\s+pr\\s+view') AND view_sha != '', view_sha,
-            linked_sha
-        )), 7) AS rev_sha,
+        left(lower(if(rev_pr = linked_pr AND linked_sha != '', linked_sha, view_sha)), 7) AS rev_sha,
         multiIf(
             is_review_launch
                 OR match(tool_name, '(pull_request_respond|pull_request_review)$')
                 OR (match(tool_name, 'pull_request_read$') AND match(tool_input, '(?i)thread|review|comment'))
                 OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+view[^|;&]*--comments|pulls/\\d+/(comments|reviews)')), 'review',
-            match(tool_name, '(ci_logs|ci_rerun)$') OR (is_shell AND match(tool_input, 'gh\\s+run\\s+(view|rerun)')), 'ci',
+            is_ci AND NOT is_green_ci, 'ci',
             ''
         ) AS signal,
         multiIf(
             is_wait, 'wait',
-            is_review_launch OR skill = 'prove' OR is_check, 'verification',
+            is_review_launch OR skill = 'prove' OR is_check OR is_green_ci, 'verification',
             ''
         ) AS own_class,
         multiIf(
@@ -125,7 +133,7 @@ evidence AS
             skill IN ('prove', 'proof-check'), skill,
             is_review_launch AND match(opening, 'proof-check'), 'proof-check',
             is_review_launch, 'review',
-            is_check, 'checks',
+            is_check OR is_green_ci, 'checks',
             ''
         ) AS own_gate
     FROM signals
@@ -142,37 +150,63 @@ spans AS
     FROM evidence
     WHERE is_wrapper AND tool_ms > 0
 ),
-nested AS
-(
-    SELECT
-        e.*,
-        s.wrapper_key != '' AND e.at < s.finished AS in_span,
-        s.wrapper_key AS parent_key,
-        s.wrapper_class AS parent_class,
-        s.wrapper_gate AS parent_gate
-    FROM evidence AS e
-    ASOF LEFT JOIN spans AS s ON e.session_id = s.session_id AND e.at >= s.started
-),
 parents AS
 (
-    SELECT session_id, parent_key AS call_key, true AS has_children
-    FROM nested
-    WHERE in_span AND is_call
-    GROUP BY session_id, parent_key
+    SELECT s.session_id AS session_id, s.wrapper_key AS call_key, true AS has_children
+    FROM spans AS s
+    ASOF JOIN (SELECT session_id, at, call_key FROM evidence WHERE is_call) AS e
+        ON s.session_id = e.session_id AND s.started <= e.at
+    WHERE e.call_key != s.wrapper_key AND e.at < s.finished
+),
+covered AS
+(
+    SELECT session_id, call_key, until > at AS in_verification, cover_gate
+    FROM
+    (
+        SELECT
+            session_id,
+            call_key,
+            at,
+            is_cover,
+            max(span_end) OVER cover AS until,
+            argMax(span_gate, span_end) OVER cover AS cover_gate
+        FROM
+        (
+            SELECT session_id, call_key, at, false AS is_cover, toDateTime64(0, 9) AS span_end, '' AS span_gate
+            FROM evidence
+            UNION ALL
+            SELECT session_id, wrapper_key, started, true, finished, wrapper_gate
+            FROM spans
+            WHERE wrapper_class = 'verification'
+        )
+        WINDOW cover AS (PARTITION BY session_id ORDER BY at, is_cover DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    )
+    WHERE NOT is_cover
+),
+joined AS
+(
+    SELECT
+        n.*,
+        c.in_verification AS in_verification,
+        c.cover_gate AS cover_gate,
+        p.has_children AS has_children
+    FROM evidence AS n
+    LEFT JOIN (SELECT session_id AS covered_session, call_key AS covered_key, in_verification, cover_gate FROM covered) AS c
+        ON n.session_id = c.covered_session AND n.call_key = c.covered_key
+    LEFT JOIN (SELECT session_id AS parent_session, call_key AS parent_key, has_children FROM parents) AS p
+        ON n.session_id = p.parent_session AND n.call_key = p.parent_key
 ),
 ordered AS
 (
     SELECT
-        n.*,
-        p.has_children AS has_children,
-        coalesce(anyLast(nullIf(n.pr_seen, '')) OVER upto_self, '') AS pr_with_self,
-        coalesce(anyLast(nullIf(n.pr_seen, '')) OVER before_self, '') AS pr_before_self,
-        sum(toUInt32(n.is_push)) OVER before_self AS epoch
-    FROM nested AS n
-    LEFT JOIN parents AS p ON n.session_id = p.session_id AND n.call_key = p.call_key
+        *,
+        coalesce(anyLast(nullIf(pr_seen, '')) OVER upto_self, '') AS pr_with_self,
+        coalesce(anyLast(nullIf(pr_seen, '')) OVER before_self, '') AS pr_before_self,
+        sum(toUInt32(is_push)) OVER before_self AS epoch
+    FROM joined
     WINDOW
-        upto_self AS (PARTITION BY n.session_id ORDER BY n.at, n.call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-        before_self AS (PARTITION BY n.session_id ORDER BY n.at, n.call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+        upto_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+        before_self AS (PARTITION BY session_id ORDER BY at, call_key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
 ),
 attributed AS
 (
@@ -197,12 +231,13 @@ classified AS
         call_key,
         at,
         is_call,
+        tool_ok,
         tool_name,
         tool_input,
         multiIf(pr = '', 'none', pr = 'pending', 'unknown', pr) AS pr_label,
         multiIf(pr = '', '', head = '', 'unknown', head) AS head_label,
         multiIf(
-            in_span AND parent_class = 'verification', 'verification',
+            in_verification, 'verification',
             own_class != '', own_class,
             signal = 'review', 'reviewer_followup',
             signal = 'ci', 'ci_repair',
@@ -212,7 +247,7 @@ classified AS
             'unknown'
         ) AS activity,
         multiIf(
-            in_span AND parent_class = 'verification', parent_gate,
+            in_verification, cover_gate,
             own_class = 'verification', own_gate,
             activity = 'ci_repair', 'ci',
             ''
@@ -256,7 +291,7 @@ replies AS
             ORDER BY at DESC, call_key DESC
         ) AS newest_first
     FROM classified
-    WHERE is_call AND match(tool_name, 'pull_request_respond$')
+    WHERE is_call AND tool_ok AND match(tool_name, 'pull_request_respond$')
 ),
 facts AS
 (

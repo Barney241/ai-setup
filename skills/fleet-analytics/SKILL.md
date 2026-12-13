@@ -87,19 +87,27 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
 - `pr-activity` puts each request and tool call into one `activity`:
   `new_work`, `reviewer_followup`, `ci_repair`, `verification`, `wait`,
   `context_recovery` or `unknown`. `unknown` is work on a PR with no review or
-  CI signal since its last push. It is kept rather than guessed.
-- `pr` is `none` before any PR, and `unknown` after a PR is created until a
-  later call names its number.
-  `head` is set only from evidence that names that PR, and is `unknown` after
-  each push until such evidence appears.
+  CI signal since its last push. It is kept rather than guessed. CI logs that
+  show only passing results count as `verification`, not `ci_repair`.
+- `pr` is `none` before any PR. It is `unknown` after a PR is created, or
+  after one command names several PRs, until a later call names one number.
+- `head` comes only from a `gh pr view` of that PR or from text that pairs the
+  PR link with a head SHA. A commit cited in a reply never sets it. It is
+  `unknown` after each successful push until new evidence appears.
 - Each request joins one tool event, so `api_usd` and `requests` add up to the
   `phases` totals, apart from rounding. A replayed Claude tool id counts once.
-  Codex calls without an id count separately, and calls in the same second with
-  the same input are listed in `ambiguous_calls`.
+  Codex calls without an id count separately unless timestamp, input, output
+  and outcome all match. Merged replays and calls in the same second with the
+  same input are counted in `ambiguous_calls`.
 - `tool_minutes` excludes a subagent wrapper's own time when its children
-  appear. Children of a review or proof wrapper count as `verification`.
+  appear. Everything inside a review or proof wrapper, at any depth, counts as
+  `verification`.
 - `confirmed`, `rejected` and `unresolved` come from the text of the newest
-  `pull_request_respond` reply in each thread, never from commits or tool
-  names. `gh pr comment` replies are not read.
+  successful `pull_request_respond` reply in each thread, never from commits or
+  tool names. `gh pr comment` replies are not read. Failed creates, pushes and
+  replies are ignored.
+- `pr-activity` returns thousands of rows over a month. The query user may cut
+  results past 5000 rows without an error, so on long windows check that its
+  `requests` total still matches `phases`.
 - Prompts and tool output are stored with common secret formats masked. The
   masking is best effort, so do not paste raw rows into PRs or public places.
