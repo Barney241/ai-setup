@@ -96,6 +96,16 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
   installs into `~/.config/<name>` and a failure is a warning. `ai-setup sync`
   adds a sandbox `denyWrite` for `~/.config/<name>` per host-config folder, so
   agents cannot change those hooks; run the install from your own shell.
+- `up`, `guard <name>|--all` and `ai-setup sync` read
+  `host-config/<name>/claude-deny-write` (one repo-relative path per line,
+  optional trailing `/**`) and merge `Edit(/<path>)` deny rules and sandbox
+  `denyWrite` `./<path>` entries into the main checkout's
+  `.claude/settings.local.json`, keeping existing entries. Claude Code reads
+  that file for sessions in every worktree too and anchors the paths at the
+  session's worktree, so new worktrees are covered with no hook. The file
+  itself is denied as well. It is never written when tracked or reached
+  through a symlink, and is added to `.git/info/exclude` when not ignored.
+  The file is part of a project's overlay, so `capture` stores the rules.
 - `up` never overwrites a local file that differs from the overlay; it reports
   the drift instead.
 - `park` refuses, before anything is pushed, untracked, changed or

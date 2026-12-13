@@ -511,6 +511,11 @@ cmd_project() {
   python3 "$script" "$@"
 }
 
+guard_project_checkouts() {
+  [ -d "${AI_SETUP_PROJECTS_DIR:-$STATE_DIR/projects}/host-config" ] || return 0
+  cmd_project guard --all || warn "project write guards not fully applied; see above"
+}
+
 cmd_stack() {
   local script="$AI_SETUP_DIR/bin/ai-setup-stack.py"
   [ -f "$script" ] || die "missing $script"
@@ -740,6 +745,7 @@ cmd_sync() {
   configure_antigravity_telemetry
   sync_antigravity_telemetry
   auto_prune_worktrees
+  guard_project_checkouts
   sync_claude_accounts
   record_sync
 }

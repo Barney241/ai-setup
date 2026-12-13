@@ -770,6 +770,106 @@ def run_setup(manifest, dest, force):
     record_setup(manifest, dest)
 
 
+GUARDED_SETTINGS = Path(".claude") / "settings.local.json"
+
+
+def write_guard_paths(manifest):
+    listing = data_dir() / "host-config" / manifest["name"] / "claude-deny-write"
+    if not listing.is_file():
+        return []
+    paths = []
+    for line in listing.read_text().splitlines():
+        rel = line.strip()
+        if not rel or rel.startswith("#"):
+            continue
+        stem = rel[:-3] if rel.endswith("/**") else rel
+        if rel.startswith(("/", "~")) or ".." in Path(stem).parts or any(c in stem for c in "*?[]\\"):
+            warn(f"{manifest['name']}: claude-deny-write entry '{rel}' skipped (repo-relative path, optional trailing /** only)")
+            continue
+        paths.append(rel)
+    return paths
+
+
+def write_guard_rules(paths):
+    guarded = paths + [str(GUARDED_SETTINGS)]
+    return [f"Edit(/{rel})" for rel in guarded], [f"./{rel}" for rel in paths]
+
+
+def merged_list(current, wanted):
+    current = current if isinstance(current, list) else []
+    return current + [entry for entry in wanted if entry not in current]
+
+
+def keep_untracked(dest, rel):
+    if subprocess.run(["git", "-C", str(dest), "check-ignore", "-q", str(rel)]).returncode == 0:
+        return
+    common = Path(git_out(dest, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    exclude = common / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text() if exclude.exists() else ""
+    exclude.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n") + f"/{rel}\n")
+    say(f"  write guard: {rel} added to .git/info/exclude")
+
+
+def apply_write_guard(manifest, dest):
+    paths = write_guard_paths(manifest)
+    if not paths:
+        return
+    target = dest / GUARDED_SETTINGS
+    if target.parent.is_symlink() or target.is_symlink():
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is reached through a symlink; write guard not applied")
+        return
+    try:
+        settings = json.loads(target.read_text()) if target.exists() else {}
+    except (json.JSONDecodeError, OSError) as error:
+        warn(f"{manifest['name']}: cannot read {GUARDED_SETTINGS} ({error}); write guard not applied")
+        return
+    if not isinstance(settings, dict):
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is not a JSON object; write guard not applied")
+        return
+    if git(dest, "ls-files", "--error-unmatch", str(GUARDED_SETTINGS)).returncode == 0:
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is tracked by git; write guard not applied")
+        return
+    deny_rules, deny_writes = write_guard_rules(paths)
+    permissions = settings.setdefault("permissions", {})
+    filesystem = settings.setdefault("sandbox", {}).setdefault("filesystem", {})
+    before = json.dumps(settings, sort_keys=True)
+    permissions["deny"] = merged_list(permissions.get("deny"), deny_rules)
+    filesystem["denyWrite"] = merged_list(filesystem.get("denyWrite"), deny_writes)
+    try:
+        keep_untracked(dest, GUARDED_SETTINGS)
+        if json.dumps(settings, sort_keys=True) == before:
+            say(f"  write guard: in place ({len(paths)} paths)")
+            return
+        target.parent.mkdir(exist_ok=True)
+        staged = target.with_name(target.name + ".new")
+        staged.write_text(json.dumps(settings, indent=2) + "\n")
+        if target.exists():
+            shutil.copymode(target, staged)
+        staged.replace(target)
+    except OSError as error:
+        warn(f"{manifest['name']}: write guard not applied ({error.strerror or error}); run 'ai-setup project guard {manifest['name']}' from your own shell")
+        return
+    say(f"  write guard: agents cannot write {', '.join(paths)} in this checkout or its worktrees")
+
+
+def cmd_guard(args):
+    manifests = load_manifests()
+    if args.all:
+        chosen = [m for m in manifests.values() if write_guard_paths(m) and (project_dest(m) / ".git").exists()]
+    elif args.name in manifests:
+        chosen = [manifests[args.name]]
+    else:
+        raise ProjectError("name a project or pass --all")
+    for manifest in chosen:
+        dest = project_dest(manifest)
+        if not (dest / ".git").exists():
+            raise ProjectError(f"{manifest['name']} has no checkout at {dest}; run 'ai-setup project up {manifest['name']}'")
+        say(f"{manifest['name']} -> {dest}")
+        apply_write_guard(manifest, dest)
+    return 0
+
+
 def install_host_config(manifest):
     script = data_dir() / "host-config" / manifest["name"] / "install.sh"
     if not script.is_file():
@@ -848,6 +948,7 @@ def bring_up(manifest, fleet, args, after_checkout=None):
     if missing:
         warn(f"{manifest['name']}: missing secrets {', '.join(missing)} (set them yourself; values are never copied)")
     install_host_config(manifest)
+    apply_write_guard(manifest, dest)
     run_setup(manifest, dest, args.setup)
     if manifest.get("t3"):
         say(f"  t3: register with t3_project_create (path {dest}); the CLI cannot do this")
@@ -1814,6 +1915,9 @@ def build_parser():
     adopt.add_argument("--name", help="manifest and GitHub repo name (default: from the path)")
     adopt.add_argument("--archive", action="store_true", help="only write a tier=archive manifest; no GitHub repo")
     adopt.add_argument("--yes", action="store_true", help="act instead of printing the plan")
+    guard = sub.add_parser("guard", allow_abbrev=False, help="deny agents writes to the paths in host-config/<name>/claude-deny-write")
+    guard.add_argument("name", nargs="?")
+    guard.add_argument("--all", action="store_true", help="every project with a deny list and a checkout here")
     for remote_capable in (up, resume, status, park):
         remote_capable.add_argument("--host", help="run this on a fleet.toml host over ssh")
     return parser
@@ -1825,7 +1929,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     handlers = {
         "scan": cmd_scan, "up": cmd_up, "status": cmd_status, "capture": cmd_capture,
-        "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt,
+        "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt, "guard": cmd_guard,
     }
     if not args.command:
         parser.print_help()

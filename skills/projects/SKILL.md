@@ -37,6 +37,8 @@ leave the vault check to the user's own shell.
 `up` also runs `host-config/<name>/install.sh` from the private repo. It
 writes `~/.config/<name>`, which agents cannot write, so in a sandboxed
 session it warns; tell the user to run the printed command themselves.
+A `claude-deny-write` list next to it makes `up` deny agents writes to those
+repo paths in the checkout and all its worktrees; never remove those rules.
 
 ## Capture local changes
 

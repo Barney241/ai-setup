@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -365,6 +366,78 @@ class UpTest(Fixture):
     def test_stranded_project_cannot_be_cloned(self):
         self.write_manifest(name="lonely", repo="", path="x/lonely", archetype="stranded")
         self.assertIn("no origin", self.cli("up", "lonely", check=1).stderr)
+
+
+class WriteGuardTest(Fixture):
+    DENY = ".env.local\n.envrc\n# hooks\ndev_tools/mcp/with-env.sh\nsecrets/**\n../outside\n/etc/passwd\n*.env\n"
+
+    def setUp(self):
+        super().setUp()
+        bare, _ = self.make_remote("app", {"app.txt": "app"})
+        self.write_manifest(name="app", repo=str(bare), path="acme/app")
+        (self.data / "host-config/app").mkdir(parents=True)
+        (self.data / "host-config/app/claude-deny-write").write_text(self.DENY)
+        self.dest = self.root / "acme/app"
+        self.settings = self.dest / ".claude/settings.local.json"
+        self.env = {**self.env, "XDG_CONFIG_HOME": str(self.tmp / "xdg")}
+
+    def test_up_denies_listed_paths_relative_to_each_worktree(self):
+        result = self.cli("up", "app", check=0)
+        self.assertIn("write guard: agents cannot write .env.local, .envrc, dev_tools/mcp/with-env.sh, secrets/**", result.stdout)
+        for bad in ("../outside", "/etc/passwd", "*.env"):
+            self.assertIn(f"entry '{bad}' skipped", result.stderr)
+        settings = json.loads(self.settings.read_text())
+        self.assertEqual(settings["permissions"]["deny"], [
+            "Edit(/.env.local)", "Edit(/.envrc)", "Edit(/dev_tools/mcp/with-env.sh)", "Edit(/secrets/**)",
+            "Edit(/.claude/settings.local.json)",
+        ])
+        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"], [
+            "./.env.local", "./.envrc", "./dev_tools/mcp/with-env.sh", "./secrets/**",
+        ])
+        self.assertIn("write guard: in place (4 paths)", self.cli("up", "app", check=0).stdout)
+
+    def test_existing_entries_are_kept_and_nothing_shows_in_git_status(self):
+        self.cli("up", "app", check=0)
+        self.settings.write_text(json.dumps({
+            "permissions": {"allow": ["Bash(make *)"], "deny": ["Bash(rm *)", "Edit(/.envrc)"]},
+            "sandbox": {"filesystem": {"denyWrite": ["~/secret"]}},
+        }))
+        self.settings.chmod(0o600)
+        self.cli("guard", "app", check=0)
+        settings = json.loads(self.settings.read_text())
+        self.assertEqual(settings["permissions"]["allow"], ["Bash(make *)"])
+        self.assertEqual(settings["permissions"]["deny"][:2], ["Bash(rm *)", "Edit(/.envrc)"])
+        self.assertEqual(settings["permissions"]["deny"].count("Edit(/.envrc)"), 1)
+        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"][0], "~/secret")
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.git(self.dest, "status", "--porcelain"), "")
+        self.assertIn("/.claude/settings.local.json", (self.dest / ".git/info/exclude").read_text())
+        self.cli("guard", "--all", check=0)
+        self.assertEqual((self.dest / ".git/info/exclude").read_text().count("settings.local.json"), 1)
+
+    def test_tracked_symlinked_or_broken_settings_are_left_alone(self):
+        self.cli("up", "app", check=0)
+        self.settings.write_text("{not json")
+        self.assertIn("write guard not applied", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(self.settings.read_text(), "{not json")
+        self.settings.write_text("{}")
+        self.git(self.dest, "add", "-f", ".claude/settings.local.json")
+        self.assertIn("tracked by git; write guard not applied", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(self.settings.read_text(), "{}")
+        self.git(self.dest, "rm", "-q", "--cached", ".claude/settings.local.json")
+        shutil.rmtree(self.dest / ".claude")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.dest / ".claude").symlink_to(outside)
+        self.assertIn("through a symlink", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_projects_without_a_deny_list_are_untouched(self):
+        (self.data / "host-config/app/claude-deny-write").unlink()
+        result = self.cli("up", "app", check=0)
+        self.assertNotIn("write guard", result.stdout + result.stderr)
+        self.assertFalse(self.settings.exists())
+        self.assertNotIn("app ->", self.cli("guard", "--all", check=0).stdout)
 
 
 class VaultTest(Fixture):
