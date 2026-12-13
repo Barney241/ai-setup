@@ -38,7 +38,11 @@ MANIFEST_KEYS = {
     "secrets": list,
     "t3": bool,
     "stack": dict,
+    "vault": dict,
 }
+TABLE_KEYS = ("stack", "vault")
+VAULT_KEYS = {"refs": str, "token": str}
+VAULT_STATUS_TIMEOUT = 15
 FLEET_KEYS = {"owners": list}
 HOST_KEYS = {"name": str, "os": str, "ssh": str, "projects": str}
 WALK_SKIP_NAMES = {"node_modules", "vendor", "target", "dist", "build", ".worktrees"}
@@ -185,6 +189,14 @@ def validate_manifest(manifest, source):
     for pattern in manifest.get("overlay", []) + manifest.get("data", []):
         if isinstance(pattern, str) and (pattern.startswith("/") or ".." in Path(pattern).parts):
             problems.append(f"{source}: '{pattern}' must stay inside the project")
+    vault = manifest.get("vault")
+    if isinstance(vault, dict):
+        problems += check_types(f"{source} [vault]", vault, VAULT_KEYS)
+        refs = vault.get("refs")
+        if not refs:
+            problems.append(f"{source}: [vault] needs 'refs', the repo file of NAME=vault://... lines")
+        elif isinstance(refs, str) and (refs.startswith("/") or ".." in Path(refs).parts):
+            problems.append(f"{source}: [vault] refs must stay inside the project")
     if problems:
         raise ProjectError("invalid manifest:\n  " + "\n  ".join(problems))
     return manifest
@@ -547,10 +559,11 @@ def toml_table(name, table):
 
 
 def to_toml(manifest):
-    order = [key for key in MANIFEST_KEYS if key in manifest and key != "stack"]
+    order = [key for key in MANIFEST_KEYS if key in manifest and key not in TABLE_KEYS]
     lines = [f"{key} = {toml_value(manifest[key])}" for key in order]
-    if manifest.get("stack"):
-        lines += toml_table("stack", manifest["stack"])
+    for table in TABLE_KEYS:
+        if manifest.get(table):
+            lines += toml_table(table, manifest[table])
     return "\n".join(lines) + "\n"
 
 
@@ -639,15 +652,75 @@ def apply_overlay(manifest, dest):
     return applied, drift
 
 
-def vault_provided_names(manifest):
-    return set()
+def vault_ref_lines(file):
+    refs = {}
+    try:
+        lines = file.read_text(errors="replace").splitlines()
+    except OSError:
+        return refs
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, ref = (part.strip() for part in stripped.split("=", 1))
+        if ENV_KEY_RE.fullmatch(key) and ref.startswith("vault://"):
+            refs[key] = ref
+    return refs
+
+
+def vault_token_file(manifest):
+    configured = manifest["vault"].get("token")
+    if configured:
+        return Path(configured).expanduser()
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return config_home / "agent-vault" / f"{manifest['name']}.token"
+
+
+def vault_listed_refs(manifest):
+    binary = shutil.which("agent-vault")
+    token = vault_token_file(manifest)
+    if not binary:
+        return None, "agent-vault is not installed"
+    if not os.environ.get("AGENT_VAULT_ADDR"):
+        return None, "AGENT_VAULT_ADDR is not set"
+    if not token.is_file():
+        return None, f"no agent token at {token}"
+    try:
+        result = subprocess.run(
+            [binary, "agent", "status", "--json", "--token-file", str(token)],
+            capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "the vault did not answer"
+    if result.returncode != 0:
+        reason = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+        return None, f"agent-vault status failed: {reason}"
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None, "agent-vault status printed no JSON"
+    listed = report.get("credentials", []) + report.get("databases", [])
+    return {item["ref"] for item in listed if isinstance(item, dict) and item.get("ref")}, None
+
+
+def vault_provided_names(manifest, dest):
+    if not manifest.get("vault"):
+        return set()
+    refs = vault_ref_lines(dest / manifest["vault"]["refs"])
+    if not refs:
+        return set()
+    listed, reason = vault_listed_refs(manifest)
+    if listed is None:
+        warn(f"{manifest['name']}: vault refs not checked ({reason})")
+        return set()
+    return {key for key, ref in refs.items() if ref in listed}
 
 
 def missing_secrets(manifest, dest):
     wanted = manifest.get("secrets", [])
     if not wanted:
         return []
-    present = set(secret_names(dest, include_examples=False)) | {key for key in wanted if os.environ.get(key)} | vault_provided_names(manifest)
+    present = set(secret_names(dest, include_examples=False)) | {key for key in wanted if os.environ.get(key)} | vault_provided_names(manifest, dest)
     return [key for key in wanted if key not in present]
 
 
@@ -695,6 +768,118 @@ def run_setup(manifest, dest, force):
         if result.returncode != 0:
             raise ProjectError(f"setup step failed ({result.returncode}): {command}")
     record_setup(manifest, dest)
+
+
+GUARDED_SETTINGS = Path(".claude") / "settings.local.json"
+
+
+def write_guard_paths(manifest):
+    listing = data_dir() / "host-config" / manifest["name"] / "claude-deny-write"
+    if not listing.is_file():
+        return []
+    paths = []
+    for line in listing.read_text().splitlines():
+        rel = line.strip()
+        if not rel or rel.startswith("#"):
+            continue
+        stem = rel[:-3] if rel.endswith("/**") else rel
+        if rel.startswith(("/", "~")) or ".." in Path(stem).parts or any(c in stem for c in "*?[]\\"):
+            warn(f"{manifest['name']}: claude-deny-write entry '{rel}' skipped (repo-relative path, optional trailing /** only)")
+            continue
+        paths.append(rel)
+    return paths
+
+
+def write_guard_rules(paths):
+    guarded = paths + [str(GUARDED_SETTINGS)]
+    return [f"Edit(/{rel})" for rel in guarded], [f"./{rel}" for rel in paths]
+
+
+def merged_list(current, wanted):
+    current = current if isinstance(current, list) else []
+    return current + [entry for entry in wanted if entry not in current]
+
+
+def keep_untracked(dest, rel):
+    if subprocess.run(["git", "-C", str(dest), "check-ignore", "-q", str(rel)]).returncode == 0:
+        return
+    common = Path(git_out(dest, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    exclude = common / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text() if exclude.exists() else ""
+    exclude.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n") + f"/{rel}\n")
+    say(f"  write guard: {rel} added to .git/info/exclude")
+
+
+def apply_write_guard(manifest, dest):
+    paths = write_guard_paths(manifest)
+    if not paths:
+        return
+    target = dest / GUARDED_SETTINGS
+    if target.parent.is_symlink() or target.is_symlink():
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is reached through a symlink; write guard not applied")
+        return
+    try:
+        settings = json.loads(target.read_text()) if target.exists() else {}
+    except (json.JSONDecodeError, OSError) as error:
+        warn(f"{manifest['name']}: cannot read {GUARDED_SETTINGS} ({error}); write guard not applied")
+        return
+    if not isinstance(settings, dict):
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is not a JSON object; write guard not applied")
+        return
+    if git(dest, "ls-files", "--error-unmatch", str(GUARDED_SETTINGS)).returncode == 0:
+        warn(f"{manifest['name']}: {GUARDED_SETTINGS} is tracked by git; write guard not applied")
+        return
+    deny_rules, deny_writes = write_guard_rules(paths)
+    permissions = settings.setdefault("permissions", {})
+    filesystem = settings.setdefault("sandbox", {}).setdefault("filesystem", {})
+    before = json.dumps(settings, sort_keys=True)
+    permissions["deny"] = merged_list(permissions.get("deny"), deny_rules)
+    filesystem["denyWrite"] = merged_list(filesystem.get("denyWrite"), deny_writes)
+    try:
+        keep_untracked(dest, GUARDED_SETTINGS)
+        if json.dumps(settings, sort_keys=True) == before:
+            say(f"  write guard: in place ({len(paths)} paths)")
+            return
+        target.parent.mkdir(exist_ok=True)
+        staged = target.with_name(target.name + ".new")
+        staged.write_text(json.dumps(settings, indent=2) + "\n")
+        if target.exists():
+            shutil.copymode(target, staged)
+        staged.replace(target)
+    except OSError as error:
+        warn(f"{manifest['name']}: write guard not applied ({error.strerror or error}); run 'ai-setup project guard {manifest['name']}' from your own shell")
+        return
+    say(f"  write guard: agents cannot write {', '.join(paths)} in this checkout or its worktrees")
+
+
+def cmd_guard(args):
+    manifests = load_manifests()
+    if args.all:
+        chosen = [m for m in manifests.values() if write_guard_paths(m) and (project_dest(m) / ".git").exists()]
+    elif args.name in manifests:
+        chosen = [manifests[args.name]]
+    else:
+        raise ProjectError("name a project or pass --all")
+    for manifest in chosen:
+        dest = project_dest(manifest)
+        if not (dest / ".git").exists():
+            raise ProjectError(f"{manifest['name']} has no checkout at {dest}; run 'ai-setup project up {manifest['name']}'")
+        say(f"{manifest['name']} -> {dest}")
+        apply_write_guard(manifest, dest)
+    return 0
+
+
+def install_host_config(manifest):
+    script = data_dir() / "host-config" / manifest["name"] / "install.sh"
+    if not script.is_file():
+        return
+    result = subprocess.run(["bash", str(script)], cwd=script.parent, capture_output=True, text=True)
+    if result.returncode == 0:
+        say(f"  host-config: installed ({script.parent.name})")
+        return
+    reason = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+    warn(f"{manifest['name']}: host-config install failed ({reason}); run 'bash {script}' from your own shell")
 
 
 def clone(manifest, dest):
@@ -762,6 +947,8 @@ def bring_up(manifest, fleet, args, after_checkout=None):
     missing = missing_secrets(manifest, dest)
     if missing:
         warn(f"{manifest['name']}: missing secrets {', '.join(missing)} (set them yourself; values are never copied)")
+    install_host_config(manifest)
+    apply_write_guard(manifest, dest)
     run_setup(manifest, dest, args.setup)
     if manifest.get("t3"):
         say(f"  t3: register with t3_project_create (path {dest}); the CLI cannot do this")
@@ -1728,6 +1915,9 @@ def build_parser():
     adopt.add_argument("--name", help="manifest and GitHub repo name (default: from the path)")
     adopt.add_argument("--archive", action="store_true", help="only write a tier=archive manifest; no GitHub repo")
     adopt.add_argument("--yes", action="store_true", help="act instead of printing the plan")
+    guard = sub.add_parser("guard", allow_abbrev=False, help="deny agents writes to the paths in host-config/<name>/claude-deny-write")
+    guard.add_argument("name", nargs="?")
+    guard.add_argument("--all", action="store_true", help="every project with a deny list and a checkout here")
     for remote_capable in (up, resume, status, park):
         remote_capable.add_argument("--host", help="run this on a fleet.toml host over ssh")
     return parser
@@ -1739,7 +1929,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     handlers = {
         "scan": cmd_scan, "up": cmd_up, "status": cmd_status, "capture": cmd_capture,
-        "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt,
+        "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt, "guard": cmd_guard,
     }
     if not args.command:
         parser.print_help()

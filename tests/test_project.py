@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -318,6 +319,24 @@ class UpTest(Fixture):
         self.assertIn("differs from the private overlay", result.stderr)
         self.assertEqual((self.dest / ".claude/settings.local.json").read_text(), '{"mine": 1}')
 
+    def test_host_config_install_runs_on_every_up_and_failures_only_warn(self):
+        self.cli("up", "app", check=0)
+        script_dir = self.data / "host-config/app"
+        script_dir.mkdir(parents=True)
+        (script_dir / "token-refs.env").write_text("APP_TOKEN=vault://app/app-token\n")
+        marker = self.tmp / "installed"
+        (script_dir / "install.sh").write_text(f'cp token-refs.env "{marker}"\n')
+        first = self.cli("up", "app", check=0)
+        self.assertIn("host-config: installed (app)", first.stdout)
+        self.assertEqual(marker.read_text(), "APP_TOKEN=vault://app/app-token\n")
+        marker.unlink()
+        self.cli("up", "app", check=0)
+        self.assertTrue(marker.exists())
+        (script_dir / "install.sh").write_text('echo "target is a symlink; refusing" >&2\nexit 3\n')
+        failed = self.cli("up", "app", check=0)
+        self.assertIn("host-config install failed (target is a symlink; refusing)", failed.stderr)
+        self.assertIn("from your own shell", failed.stderr)
+
     def test_hosts_and_tiers_are_respected(self):
         self.write_manifest(name="maconly", repo="r", path="m", hosts=["macos"])
         self.write_manifest(name="old", repo="r", path="o", tier="archive")
@@ -347,6 +366,161 @@ class UpTest(Fixture):
     def test_stranded_project_cannot_be_cloned(self):
         self.write_manifest(name="lonely", repo="", path="x/lonely", archetype="stranded")
         self.assertIn("no origin", self.cli("up", "lonely", check=1).stderr)
+
+
+class WriteGuardTest(Fixture):
+    DENY = ".env.local\n.envrc\n# hooks\ndev_tools/mcp/with-env.sh\nsecrets/**\n../outside\n/etc/passwd\n*.env\n"
+
+    def setUp(self):
+        super().setUp()
+        bare, _ = self.make_remote("app", {"app.txt": "app"})
+        self.write_manifest(name="app", repo=str(bare), path="acme/app")
+        (self.data / "host-config/app").mkdir(parents=True)
+        (self.data / "host-config/app/claude-deny-write").write_text(self.DENY)
+        self.dest = self.root / "acme/app"
+        self.settings = self.dest / ".claude/settings.local.json"
+        self.env = {**self.env, "XDG_CONFIG_HOME": str(self.tmp / "xdg")}
+
+    def test_up_denies_listed_paths_relative_to_each_worktree(self):
+        result = self.cli("up", "app", check=0)
+        self.assertIn("write guard: agents cannot write .env.local, .envrc, dev_tools/mcp/with-env.sh, secrets/**", result.stdout)
+        for bad in ("../outside", "/etc/passwd", "*.env"):
+            self.assertIn(f"entry '{bad}' skipped", result.stderr)
+        settings = json.loads(self.settings.read_text())
+        self.assertEqual(settings["permissions"]["deny"], [
+            "Edit(/.env.local)", "Edit(/.envrc)", "Edit(/dev_tools/mcp/with-env.sh)", "Edit(/secrets/**)",
+            "Edit(/.claude/settings.local.json)",
+        ])
+        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"], [
+            "./.env.local", "./.envrc", "./dev_tools/mcp/with-env.sh", "./secrets/**",
+        ])
+        self.assertIn("write guard: in place (4 paths)", self.cli("up", "app", check=0).stdout)
+
+    def test_existing_entries_are_kept_and_nothing_shows_in_git_status(self):
+        self.cli("up", "app", check=0)
+        self.settings.write_text(json.dumps({
+            "permissions": {"allow": ["Bash(make *)"], "deny": ["Bash(rm *)", "Edit(/.envrc)"]},
+            "sandbox": {"filesystem": {"denyWrite": ["~/secret"]}},
+        }))
+        self.settings.chmod(0o600)
+        self.cli("guard", "app", check=0)
+        settings = json.loads(self.settings.read_text())
+        self.assertEqual(settings["permissions"]["allow"], ["Bash(make *)"])
+        self.assertEqual(settings["permissions"]["deny"][:2], ["Bash(rm *)", "Edit(/.envrc)"])
+        self.assertEqual(settings["permissions"]["deny"].count("Edit(/.envrc)"), 1)
+        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"][0], "~/secret")
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.git(self.dest, "status", "--porcelain"), "")
+        self.assertIn("/.claude/settings.local.json", (self.dest / ".git/info/exclude").read_text())
+        self.cli("guard", "--all", check=0)
+        self.assertEqual((self.dest / ".git/info/exclude").read_text().count("settings.local.json"), 1)
+
+    def test_tracked_symlinked_or_broken_settings_are_left_alone(self):
+        self.cli("up", "app", check=0)
+        self.settings.write_text("{not json")
+        self.assertIn("write guard not applied", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(self.settings.read_text(), "{not json")
+        self.settings.write_text("{}")
+        self.git(self.dest, "add", "-f", ".claude/settings.local.json")
+        self.assertIn("tracked by git; write guard not applied", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(self.settings.read_text(), "{}")
+        self.git(self.dest, "rm", "-q", "--cached", ".claude/settings.local.json")
+        shutil.rmtree(self.dest / ".claude")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.dest / ".claude").symlink_to(outside)
+        self.assertIn("through a symlink", self.cli("guard", "app", check=0).stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_projects_without_a_deny_list_are_untouched(self):
+        (self.data / "host-config/app/claude-deny-write").unlink()
+        result = self.cli("up", "app", check=0)
+        self.assertNotIn("write guard", result.stdout + result.stderr)
+        self.assertFalse(self.settings.exists())
+        self.assertNotIn("app ->", self.cli("guard", "--all", check=0).stdout)
+
+
+class VaultTest(Fixture):
+    LISTING = '{"namespace": "app", "credentials": [{"ref": "vault://app/app-token"}], "databases": [{"ref": "vault://app/postgres/main"}]}'
+
+    def setUp(self):
+        super().setUp()
+        refs = "# comment\nAPP_TOKEN=vault://app/app-token\nDB_DSN=vault://app/postgres/main\nUNLISTED_KEY=vault://app/unlisted\n"
+        bare, _ = self.make_remote("app", {"dev/refs.env": refs})
+        self.write_manifest(
+            name="app",
+            repo=str(bare),
+            path="acme/app",
+            secrets=["APP_TOKEN", "DB_DSN", "UNLISTED_KEY", "PLAIN_KEY"],
+            vault={"refs": "dev/refs.env"},
+        )
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.config = self.tmp / "config"
+        self.token = self.config / "agent-vault/app.token"
+        self.token.parent.mkdir(parents=True)
+        self.token.write_text(SECRET_VALUE)
+        self.argv_log = self.tmp / "argv"
+        self.fake_vault(f"printf '%s' '{self.LISTING}'")
+        self.vault_env = {
+            **self.env,
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "XDG_CONFIG_HOME": str(self.config),
+            "AGENT_VAULT_ADDR": "vault.example.test:14322",
+        }
+
+    def fake_vault(self, body):
+        script = self.bin / "agent-vault"
+        script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{self.argv_log}"\n{body}\n')
+        script.chmod(0o755)
+
+    def missing_line(self, result):
+        return next(line for line in result.stderr.splitlines() if "missing secrets" in line)
+
+    def test_only_refs_the_vault_lists_count_as_provided(self):
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        missing = self.missing_line(result)
+        self.assertIn("UNLISTED_KEY", missing)
+        self.assertIn("PLAIN_KEY", missing)
+        self.assertNotIn("APP_TOKEN", missing)
+        self.assertNotIn("DB_DSN", missing)
+        self.assertEqual(self.argv_log.read_text().split(), ["agent", "status", "--json", "--token-file", str(self.token)])
+        self.assertNotIn(SECRET_VALUE, result.stdout + result.stderr + self.argv_log.read_text())
+
+    def test_without_a_token_every_name_stays_missing_and_says_why(self):
+        self.token.unlink()
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("vault refs not checked (no agent token at", result.stderr)
+        self.assertIn("APP_TOKEN", self.missing_line(result))
+        self.assertFalse(self.argv_log.exists())
+
+    def test_without_an_address_the_vault_is_not_asked(self):
+        env = {key: value for key, value in self.vault_env.items() if key != "AGENT_VAULT_ADDR"}
+        result = self.cli("up", "app", check=0, env=env)
+        self.assertIn("AGENT_VAULT_ADDR is not set", result.stderr)
+        self.assertFalse(self.argv_log.exists())
+
+    def test_a_failing_vault_is_reported_not_fatal(self):
+        self.fake_vault("echo 'agent-vault: 401 token rejected' >&2; exit 3")
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("agent-vault status failed: agent-vault: 401 token rejected", result.stderr)
+        self.assertIn("DB_DSN", self.missing_line(result))
+
+    def test_a_token_path_in_the_manifest_wins(self):
+        other = self.tmp / "elsewhere.token"
+        other.write_text(SECRET_VALUE)
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        manifest["vault"]["token"] = str(other)
+        self.write_manifest(**manifest)
+        self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn(str(other), self.argv_log.read_text())
+
+    def test_vault_table_is_validated_and_round_trips(self):
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        self.assertEqual(manifest["vault"], {"refs": "dev/refs.env"})
+        for vault, problem in (({}, "needs 'refs'"), ({"refs": "../x"}, "must stay inside"), ({"refs": "a", "extra": "b"}, "unknown key 'extra'")):
+            with self.assertRaisesRegex(project.ProjectError, problem):
+                project.validate_manifest({**manifest, "vault": vault}, "app.toml")
 
 
 class CaptureTest(Fixture):

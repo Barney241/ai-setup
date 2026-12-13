@@ -26,6 +26,20 @@ lists missing secret names, runs `setup`, then prints the T3 hint: call
 must run outside the Claude sandbox. Add `--data --from <host>` only when the
 user asks for the data dirs.
 
+A project whose keys live in agent-vault has a `[vault]` table pointing at its
+repo refs file. `up` asks `agent-vault agent status` which of those refs the
+vault lists and stops reporting them as missing. A missing key that the refs
+file maps is one the user still has to add in the vault UI; never ask for its
+value or put it in a file. Token files under `~/.config/agent-vault` are
+hidden from agents; in a sandboxed session the check reports no token, so
+leave the vault check to the user's own shell.
+
+`up` also runs `host-config/<name>/install.sh` from the private repo. It
+writes `~/.config/<name>`, which agents cannot write, so in a sandboxed
+session it warns; tell the user to run the printed command themselves.
+A `claude-deny-write` list next to it makes `up` deny agents writes to those
+repo paths in the checkout and all its worktrees; never remove those rules.
+
 ## Capture local changes
 
 `ai-setup project capture <name>` shows which overlay files differ from the

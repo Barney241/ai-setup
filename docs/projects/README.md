@@ -10,6 +10,7 @@ names a real host, repo or org; see [`examples/`](examples).
   fleet.toml               hosts and the orgs you own
   projects/<name>.toml     one manifest per project
   overlays/<name>/<path>   gitignored local files to carry, by relative path
+  host-config/<name>/       per-user files outside the checkout; `up` runs its install.sh
   services/<name>.toml     shared stacks (owned by `ai-setup stack`)
 ```
 
@@ -50,6 +51,7 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 | `secrets` | list | env var **names** the project needs; values are never stored or copied |
 | `t3` | bool | print the T3 registration hint |
 | `[stack]` | table | shared stack settings, owned by `ai-setup stack` |
+| `[vault]` | table | `refs`: repo file of `NAME=vault://...` lines; `token`: agent token file (default `~/.config/agent-vault/<name>.token`). `up` counts a name as present when `agent-vault agent status` lists its ref |
 
 ## Archetypes
 
@@ -90,6 +92,20 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
   `user:pass@`, or a high-entropy token. It also stops when the private
   overlay folder has uncommitted changes.
 - `up` never writes an overlay file through a symlink.
+- `up` runs `host-config/<name>/install.sh`, when present, on every run; it
+  installs into `~/.config/<name>` and a failure is a warning. `ai-setup sync`
+  adds a sandbox `denyWrite` for `~/.config/<name>` per host-config folder, so
+  agents cannot change those hooks; run the install from your own shell.
+- `up`, `guard <name>|--all` and `ai-setup sync` read
+  `host-config/<name>/claude-deny-write` (one repo-relative path per line,
+  optional trailing `/**`) and merge `Edit(/<path>)` deny rules and sandbox
+  `denyWrite` `./<path>` entries into the main checkout's
+  `.claude/settings.local.json`, keeping existing entries. Claude Code reads
+  that file for sessions in every worktree too and anchors the paths at the
+  session's worktree, so new worktrees are covered with no hook. The file
+  itself is denied as well. It is never written when tracked or reached
+  through a symlink, and is added to `.git/info/exclude` when not ignored.
+  The file is part of a project's overlay, so `capture` stores the rules.
 - `up` never overwrites a local file that differs from the overlay; it reports
   the drift instead.
 - `park` refuses, before anything is pushed, untracked, changed or
