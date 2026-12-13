@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -16,8 +17,12 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "bin" / "context-probe.py"
 FAKE_CLAUDE = REPO / "tests" / "context-probe" / "fake-claude"
 COMMITTED_BASELINE = REPO / "tests" / "context-probe" / "baseline.json"
-HOOKS = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "true"},
-                                                {"type": "command", "command": "true"}]}]}}
+HOOKS = {"hooks": {"SessionStart": [{"hooks": [
+    {"type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/direnv.sh"'},
+    {"type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/context.sh"'},
+]}]}}
+ISOLATED_GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+sys.dont_write_bytecode = True
 
 
 def load_probe():
@@ -31,7 +36,7 @@ probe = load_probe()
 
 
 def git(root, *args):
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, env={**os.environ, **ISOLATED_GIT})
 
 
 def write(path, text):
@@ -47,6 +52,7 @@ def make_candidate(root):
         write(root / "skills" / name / "SKILL.md", f"---\nname: {name}\ndescription: Use when {name}.\n---\n")
     write(root / "agents" / "helper.md", "---\nname: helper\ndescription: helps\n---\n")
     write(root / "plugin" / "hooks" / "hooks.json", json.dumps(HOOKS))
+    write(root / "plugin" / ".claude-plugin" / "plugin.json", json.dumps({"name": "ai-setup"}))
     write(root / "docs" / "notes.md", "notes\n")
     git(root, "init", "-q", "-b", "main")
     git(root, "-c", "user.email=t@example.com", "-c", "user.name=t", "add", ".")
@@ -76,6 +82,7 @@ class ProbeCase(unittest.TestCase):
             "ANTHROPIC_AUTH_TOKEN": "fixture-token",
             "T3CODE_THREAD_ID": "thread",
             "CLAUDE_CODE_ENTRYPOINT": "t3-code",
+            **ISOLATED_GIT,
         }
 
     def live(self, extra=(), scenario=None):
@@ -106,6 +113,8 @@ class OverlayTest(ProbeCase):
         self.assertEqual(record["context"]["user_skills"], ["alpha", "beta"])
         self.assertTrue(record["candidate_plugin_loaded"])
         self.assertEqual(record["session_start_hooks"], {"seen": 2, "failed": 0})
+        self.assertEqual(record["context"]["builtin_skills"], ["simplify"])
+        self.assertEqual(record["expected"]["session_start_hooks"], ["context.sh", "direnv.sh"])
 
     def test_benign_candidate_skill_is_seen_and_stays_within_tolerance(self):
         baseline = self.baseline_from(self.live())
@@ -141,6 +150,13 @@ class OverlayTest(ProbeCase):
         self.assertIsNone(probe.candidate_identity(self.root)["dirty_digest"])
         write(self.root / "skills" / "gamma" / "SKILL.md", "---\nname: gamma\n---\n")
         self.assertIsNotNone(probe.candidate_identity(self.root)["dirty_digest"])
+        shutil.rmtree(self.root / "skills" / "gamma")
+        write(self.root / "skills" / "alpha" / "SKILL.md", "---\nname: alpha\ndescription: one\n---\n")
+        first = probe.candidate_identity(self.root)["dirty_digest"]
+        write(self.root / "skills" / "alpha" / "SKILL.md", "---\nname: alpha\ndescription: two\n---\n")
+        second = probe.candidate_identity(self.root)["dirty_digest"]
+        self.assertIsNotNone(first)
+        self.assertNotEqual(first, second)
 
     def test_removed_tool_fails(self):
         baseline = self.baseline_from(self.live())
@@ -214,7 +230,77 @@ class OverlayTest(ProbeCase):
         write(self.root / "plugin" / "hooks" / "hooks.json", json.dumps({"hooks": {}}))
         result = self.status(self.live(), baseline)
         self.assertEqual(result["status"], "FAIL")
-        self.assertIn("SessionStart hooks ran 0, baseline 2; rebaseline if intended", result["fail"])
+        self.assertEqual(result["fail"],
+                         ["SessionStart hooks in the baseline but not configured: context.sh, direnv.sh; rebaseline if intended"])
+
+    def test_hook_replaced_with_a_no_op_fails(self):
+        baseline = self.baseline_from(self.live())
+        hooks = copy.deepcopy(HOOKS)
+        hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] = "true"
+        write(self.root / "plugin" / "hooks" / "hooks.json", json.dumps(hooks))
+        result = self.status(self.live(), baseline)
+        self.assertEqual(result["fail"],
+                         ["SessionStart hooks in the baseline but not configured: direnv.sh; rebaseline if intended"])
+
+    def test_built_in_skill_turned_off_fails(self):
+        baseline = self.baseline_from(self.live())
+        result = self.status(self.live(scenario={"no_builtin": True}), baseline)
+        self.assertEqual(result["fail"], ["built-in skills in the baseline but not loaded: simplify; rebaseline if intended"])
+
+    def test_a_later_run_losing_a_capability_is_caught(self):
+        baseline = self.baseline_from(self.live())
+        lost_tool = self.status(self.live(scenario={"runs": {"3": {"drop_tool": "Bash"}}}), baseline)
+        self.assertEqual((lost_tool["status"], lost_tool["fail"]), ("FAIL", ["tools missing: Bash"]))
+        lost_plugin = self.status(self.live(scenario={"runs": {"3": {"skip_plugin": True}}}), baseline)
+        self.assertEqual((lost_plugin["status"], lost_plugin["unverified"]),
+                         ("UNVERIFIED", ["ai-setup plugin did not load from the candidate checkout"]))
+        lost_hook = self.status(self.live(scenario={"runs": {"3": {"hooks_seen": 1}}}), baseline)
+        self.assertEqual((lost_hook["status"], lost_hook["fail"]), ("FAIL", ["SessionStart hooks ran 1 of 2"]))
+
+    def test_median_is_taken_across_unequal_runs(self):
+        plain = self.live()["input_total_median"]
+        runs = {"1": {"extra_tokens": 0}, "2": {"extra_tokens": 5000}, "3": {"extra_tokens": 100}}
+        self.assertEqual(self.live(scenario={"runs": runs})["input_total_median"], plain + 100)
+
+    def test_error_result_or_missing_identity_is_insufficient(self):
+        baseline = self.baseline_from(self.live())
+        errored = self.status(self.live(scenario={"runs": {"2": {"is_error": True}}}), baseline)
+        self.assertEqual(errored["status"], "INSUFFICIENT_DATA")
+        self.assertIn("run 2: reply was not OK", errored["insufficient"])
+        anonymous = {"runs": {str(n): {"model": None, "version": None} for n in (1, 2, 3)}}
+        record = self.live(scenario=anonymous)
+        self.assertEqual(self.status(record, baseline)["status"], "INSUFFICIENT_DATA")
+        self.assertIn("run 1: init event lacks model or CLI version", self.status(record, baseline)["insufficient"])
+        self.assertEqual(probe.verdict(record, None, 3, compare=False)["status"], "INSUFFICIENT_DATA")
+
+    def test_timeouts_are_reported_unavailable(self):
+        with mock.patch.object(probe, "RUN_TIMEOUT", 1):
+            record = self.live(scenario={"context_sleep": 3, "runs": {"1": {"sleep": 3}}})
+        self.assertIn("/context timed out", record["unavailable"])
+        self.assertIn("run 1: claude timed out", record["unavailable"])
+
+    def test_candidate_auth_settings_never_reach_the_overlay(self):
+        baseline = self.baseline_from(self.live())
+        write(self.root / "global" / "claude-settings.json",
+              json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "candidate-secret", "KEEP": "1"}}))
+        self.assertEqual(self.status(self.live(), baseline)["status"], "PASS")
+        with mock.patch.dict(os.environ, self.environment, clear=True):
+            probe.write_overlay(self.root, self.scratch / "overlay")
+        self.assertEqual(json.loads((self.scratch / "overlay" / "settings.json").read_text())["env"], {"KEEP": "1"})
+
+    def test_credentials_in_stderr_never_reach_the_record(self):
+        line = "401 Authorization: Bearer fixture-token rejected; key fixture-token, sk-ant-abc123 revoked"
+        record = self.live(scenario={"runs": {"1": {"exit": 1, "stderr": line}}})
+        published = json.dumps(record)
+        for secret in ("fixture-token", "sk-ant-abc123"):
+            self.assertNotIn(secret, published)
+
+    def test_renamed_candidate_plugin_is_unverified(self):
+        baseline = self.baseline_from(self.live())
+        write(self.root / "plugin" / ".claude-plugin" / "plugin.json", json.dumps({"name": "renamed"}))
+        result = self.status(self.live(), baseline)
+        self.assertEqual(result["status"], "UNVERIFIED")
+        self.assertIn("ai-setup plugin did not load from the candidate checkout", result["unverified"])
 
     def test_every_run_is_checked_not_only_the_first(self):
         baseline = self.baseline_from(self.live())
@@ -399,8 +485,9 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(probe.parse_context("Context: lots", Path("/r"), Path("/k")))
 
     def test_token_cells(self):
-        self.assertEqual([probe.parse_tokens(t) for t in ("1.6k", "~40", "< 20", "36", "1m")],
-                         [1600, 40, 20, 36, 1_000_000])
+        cells = ("1.6k", "~40", "< 20", "36", "1m", "21,500", "1,234,567", "3.2k tokens (1.6%)")
+        self.assertEqual([probe.parse_tokens(t) for t in cells], [1600, 40, 20, 36, 1_000_000, 21500, 1234567, 3200])
+        self.assertEqual([probe.parse_tokens(t) for t in ("21 500", "n/a", "12k+", "")], [None, None, None, None])
 
 
 class ChangedTest(ProbeCase):
@@ -468,6 +555,50 @@ class ChangedTest(ProbeCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL · candidate settings did not merge", output)
 
+    def test_invalid_hook_shapes_or_plugin_settings_fail_cleanly(self):
+        for document in ([], {"hooks": {"SessionStart": None}}, {"hooks": {"SessionStart": [{"hooks": [{}]}]}}):
+            write(self.root / "plugin" / "hooks" / "hooks.json", json.dumps(document))
+            code, output = self.run_main("--json", "run")
+            self.assertEqual((code, json.loads(output)["verdict"]["status"]), (1, "FAIL"), document)
+        write(self.root / "plugin" / "hooks" / "hooks.json", json.dumps(HOOKS))
+        write(self.root / "global" / "claude-settings.json", json.dumps({"enabledPlugins": ["example"]}))
+        code, output = self.run_main("--json", "run")
+        self.assertEqual((code, json.loads(output)["verdict"]["status"]), (1, "FAIL"))
+
+    def test_installed_settings_with_null_env_mean_no_auth(self):
+        write(Path(self.environment["CLAUDE_CONFIG_DIR"]) / "settings.json", json.dumps({"env": None}))
+        del self.environment["ANTHROPIC_AUTH_TOKEN"]
+        code, output = self.run_main("--json", "run")
+        self.assertEqual(code, 3)
+        self.assertIn("no token or API key", json.loads(output)["verdict"]["reason"])
+
+    def test_incomplete_baselines_are_refused_not_crashed_on(self):
+        baseline = self.scratch / "baseline.json"
+        baseline.write_text('{"profiles": {}}')
+        code, output = self.run_main("--baseline", str(baseline), "--json", "rebaseline")
+        self.assertEqual((code, baseline.read_text()), (1, '{"profiles": {}}'))
+        baseline.write_text(json.dumps({"tolerance": {"ratio": 0.02, "min_tokens": 500}, "profiles": {"cli/empty-dir": {}}}))
+        code, output = self.run_main("--baseline", str(baseline), "--json", "run")
+        self.assertEqual(code, 3)
+        self.assertIn("baseline for profile cli/empty-dir is incomplete; rebaseline",
+                      json.loads(output)["verdict"]["insufficient"])
+
+    def test_malformed_saved_record_is_insufficient(self):
+        saved = self.scratch / "record.json"
+        saved.write_text(json.dumps({"record": {"profile": 1}}))
+        code, output = self.run_main("--json", "check", str(saved))
+        self.assertEqual((code, json.loads(output)["verdict"]["status"]), (3, "INSUFFICIENT_DATA"))
+
+    def test_linked_skill_and_marketplace_root_count(self):
+        (self.root / "skills" / "gamma").symlink_to("../docs")
+        self.assertIn("skills/gamma", probe.harness_changes(self.root, "main"))
+        self.assertIsNotNone(probe.candidate_identity(self.root)["dirty_digest"])
+        self.environment["PATH"] = str(self.without_claude)
+        with mock.patch.object(probe, "harness_changes", return_value=[".claude-plugin"]), \
+                mock.patch.object(probe, "probe_or_finish", return_value=(None, 3)) as probed:
+            self.run_main("run", "--base", "main")
+        self.assertEqual(probed.call_args.args[1], ["marketplace manifest changed; the overlay loads plugin/ directly"])
+
     def test_changed_with_unresolvable_base_is_an_error(self):
         code, output = self.run_main("changed", "--base", "no-such-ref")
         self.assertEqual(code, 1)
@@ -523,6 +654,7 @@ class CommittedBaselineTest(unittest.TestCase):
         profile = json.loads(text)["profiles"]["cli/empty-dir"]
         self.assertTrue({"Bash", "Read", "Edit", "Write", "Skill"} <= set(profile["tools"]))
         self.assertGreater(profile["input_total_median"], profile["loaded_estimate"] // 2)
+        self.assertLessEqual(set(probe.PROFILE_KEYS), set(profile))
 
     def test_baseline_identities_still_exist_in_this_checkout(self):
         profile = json.loads(COMMITTED_BASELINE.read_text())["profiles"]["cli/empty-dir"]

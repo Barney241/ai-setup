@@ -12,7 +12,7 @@
         "auth": "auth-token",
         "endpoint": "custom"
       },
-      "input_total_median": 24371,
+      "input_total_median": 24373,
       "loaded_estimate": 21354,
       "deferred_estimate": 13000,
       "tools": [
@@ -40,7 +40,10 @@
         "Workflow",
         "Write"
       ],
-      "session_start_hooks": 2,
+      "session_start_hooks": [
+        "load-project-direnv.sh",
+        "session-context.sh"
+      ],
       "memory": [
         "ai-setup:global/AGENTS.md",
         "user:CLAUDE.md"
@@ -74,11 +77,15 @@
         "stacks",
         "t3code"
       ],
+      "builtin_skills": [
+        "claude-api",
+        "dataviz"
+      ],
       "agents": [
         "ci-digest"
       ],
       "measured_on": {
-        "head": "a595299a901f",
+        "head": "0443266ffecb",
         "dirty": true
       }
     }

@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,10 +20,11 @@ PROFILE = "cli/empty-dir"
 MIN_RUNS = 3
 HARNESS_PREFIXES = ("global/", "plugin/", ".claude-plugin/", "agents/")
 HARNESS_FILES = ("bin/context-probe.py", "tests/context-probe/baseline.json")
-HARNESS_PATHSPECS = ("global", "plugin", ".claude-plugin", "agents", ":(glob)skills/*/SKILL.md", *HARNESS_FILES)
+HARNESS_PATHSPECS = ("global", "plugin", ".claude-plugin", "agents", ":(glob)skills/*", ":(glob)skills/*/SKILL.md",
+                     *HARNESS_FILES)
 MARKETPLACE_PREFIX = ".claude-plugin/"
 UNMEASURED_PROFILES = ("t3",)
-SKILL_METADATA = re.compile(r"^skills/[^/]+/SKILL\.md$")
+SKILL_METADATA = re.compile(r"^skills/[^/]+(/SKILL\.md)?$")
 AUTH_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 SCRUBBED_PREFIXES = ("T3CODE_", "CLAUDE_CODE_")
 SCRUBBED_KEYS = ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_EFFORT")
@@ -32,9 +35,14 @@ EXPECTED_MEMORY = ["ai-setup:global/AGENTS.md", "user:CLAUDE.md"]
 EXIT = {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "UNVERIFIED": 3, "INSUFFICIENT_DATA": 3}
 RUN_TIMEOUT = 240
 STDERR_LIMIT = 200
+SECRET_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+PROFILE_KEYS = ("cli_version", "model", "account", "input_total_median", "loaded_estimate", "tools",
+                "session_start_hooks", "memory", "skills", "builtin_skills", "agents")
 
 
 REDACTIONS = (
+    (re.compile(r"\b(bearer|basic)\s+\S+", re.I), r"\1 <secret>"),
+    (re.compile(r"\bsk-ant-[\w-]+"), "<secret>"),
     (re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I), "<url>"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "<ip>"),
     (re.compile(r"(?<![\w.<])[~/][^\s:'\"]*/[^\s:'\"]*"), "<path>"),
@@ -91,7 +99,11 @@ def candidate_identity(root):
     changes = [tracked]
     for name in sorted(git_paths(root, "ls-files", "--others", "--exclude-standard")):
         path = root / name
-        if is_harness_path(name) and path.is_file() and not path.is_symlink():
+        if not is_harness_path(name):
+            continue
+        if path.is_symlink():
+            changes.append(name.encode() + b"\0" + os.readlink(path).encode())
+        elif path.is_file():
             changes.append(name.encode() + b"\0" + path.read_bytes())
     dirty = any(changes)
     digest = hashlib.sha256(b"\0".join(changes)).hexdigest()[:16]
@@ -110,14 +122,28 @@ def read_json(path, what):
         raise CandidateError(f"{what} unreadable: {error}") from error
 
 
+def hook_label(command):
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    return Path(words[-1]).name if words else ""
+
+
 def session_start_hooks(root):
     path = root / "plugin" / "hooks" / "hooks.json"
     if not path.exists():
-        return 0
-    events = read_json(path, "plugin/hooks/hooks.json").get("hooks")
-    if not isinstance(events, dict):
-        raise CandidateError("plugin/hooks/hooks.json has no hooks object")
-    return sum(len(entry.get("hooks", [])) for entry in events.get("SessionStart", []) if isinstance(entry, dict))
+        return []
+    document = read_json(path, "plugin/hooks/hooks.json")
+    events = document.get("hooks") if isinstance(document, dict) else None
+    entries = events.get("SessionStart", []) if isinstance(events, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get("hooks", []), list)
+                                                for entry in entries):
+        raise CandidateError("plugin/hooks/hooks.json SessionStart hooks are not a list of hook groups")
+    hooks = [hook for entry in entries for hook in entry.get("hooks", [])]
+    if not all(isinstance(hook, dict) and isinstance(hook.get("command"), str) for hook in hooks):
+        raise CandidateError("plugin/hooks/hooks.json has a SessionStart hook without a command")
+    return sorted(hook_label(hook["command"]) for hook in hooks)
 
 
 def expected_identities(root):
@@ -130,11 +156,12 @@ def expected_identities(root):
 
 
 def parse_tokens(text):
-    match = re.search(r"([\d.]+)\s*([km]?)", text.strip().lower())
+    match = re.fullmatch(r"[~<>\s]*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([km]?)(?:\s*tokens?)?(?:\s*\([\d.]+%\))?\s*",
+                         text.lower())
     if not match:
         return None
     scale = {"": 1, "k": 1_000, "m": 1_000_000}[match.group(2)]
-    return round(float(match.group(1)) * scale)
+    return round(float(match.group(1).replace(",", "")) * scale)
 
 
 def markdown_tables(text):
@@ -192,6 +219,7 @@ def parse_context(text, root, config_dir):
         "foreign_memory": foreign_memory,
         "user_skills": sorted(name for name, source in sources("Skills") if source == "User"),
         "user_agents": sorted(name for name, source in sources("Custom Agents") if source == "User"),
+        "builtin_skills": sorted(name for name, source in sources("Skills") if source == "Built-in"),
         "other_skills": other_sources("Skills"),
         "other_agents": other_sources("Custom Agents"),
     }
@@ -216,6 +244,8 @@ def parse_stream(text):
     if init is None or result is None:
         run["problems"].append("stream missing init or result event")
         return run
+    if not init.get("model") or not init.get("claude_code_version"):
+        run["problems"].append("init event lacks model or CLI version")
     run["init"] = {
         "model": init.get("model"),
         "cli_version": init.get("claude_code_version"),
@@ -350,8 +380,8 @@ def candidate_findings(record, runs_required):
         hooks = record["session_start_hooks"]
         if hooks["failed"]:
             fails.append(f"{hooks['failed']} SessionStart hooks failed")
-        if hooks["seen"] < expected["session_start_hooks"]:
-            fails.append(f"SessionStart hooks ran {hooks['seen']} of {expected['session_start_hooks']}")
+        if hooks["seen"] < len(expected["session_start_hooks"]):
+            fails.append(f"SessionStart hooks ran {hooks['seen']} of {len(expected['session_start_hooks'])}")
     good_runs = sum(run["ok"] for run in record["runs"])
     if good_runs < runs_required:
         insufficient.append(f"{good_runs} of {runs_required} required runs succeeded")
@@ -362,22 +392,30 @@ def baseline_findings(record, baseline, runs_required):
     reference = (baseline or {}).get("profiles", {}).get(record["profile"])
     if reference is None:
         return [], [f"no baseline for profile {record['profile']}"]
+    if not isinstance(reference, dict) or any(key not in reference for key in PROFILE_KEYS):
+        return [], [f"baseline for profile {record['profile']} is incomplete; rebaseline"]
     fails, insufficient = [], []
     missing_tools = sorted(set(reference["tools"]) - set(record.get("tools", reference["tools"])))
     if missing_tools:
         fails.append(f"tools missing: {', '.join(missing_tools)}")
-    required_hooks = reference.get("session_start_hooks", 0)
-    if "session_start_hooks" in record and record["session_start_hooks"]["seen"] < required_hooks:
-        fails.append(f"SessionStart hooks ran {record['session_start_hooks']['seen']}, baseline "
-                     f"{required_hooks}; rebaseline if intended")
-    context = record.get("context")
-    if context:
-        for kind, loaded in (("memory", "memory"), ("skills", "user_skills"), ("agents", "user_agents")):
-            dropped = sorted(set(reference[kind]) - set(context[loaded]) - set(record["expected"][kind]))
-            if dropped:
-                fails.append(f"{kind} in the baseline but not loaded: {', '.join(dropped)}; rebaseline if intended")
+    dropped_hooks = sorted((Counter(reference["session_start_hooks"])
+                            - Counter(record["expected"]["session_start_hooks"])).elements())
+    if dropped_hooks:
+        fails.append(f"SessionStart hooks in the baseline but not configured: {', '.join(dropped_hooks)}; "
+                     "rebaseline if intended")
     drift = [key for key in ("cli_version", "model", "account")
              if record.get(key) is not None and record.get(key) != reference.get(key)]
+    context = record.get("context")
+    if context:
+        kinds = [("memory", "memory", "memory"), ("skills", "user_skills", "skills"), ("agents", "user_agents", "agents")]
+        if "cli_version" not in drift:
+            kinds.append(("built-in skills", "builtin_skills", None))
+        for label, loaded, kind in kinds:
+            reference_kind = "builtin_skills" if kind is None else kind
+            candidate = set(record["expected"][kind]) if kind else set()
+            dropped = sorted(set(reference[reference_kind]) - set(context[loaded]) - candidate)
+            if dropped:
+                fails.append(f"{label} in the baseline but not loaded: {', '.join(dropped)}; rebaseline if intended")
     measured = sum(run["ok"] for run in record["runs"]) >= runs_required and context_measured(record)
     if drift:
         insufficient.append("baseline taken with a different " + " and ".join(drift) + "; rebaseline on the base revision")
@@ -415,20 +453,21 @@ def probe_environment(config_dir):
     }
     installed = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
     try:
-        installed_env = json.loads(installed.read_text()).get("env", {})
+        installed_env = json.loads(installed.read_text()).get("env")
     except (OSError, ValueError, AttributeError):
-        installed_env = {}
+        installed_env = None
+    installed_env = installed_env if isinstance(installed_env, dict) else {}
     if not has_auth(environment):
         for key in AUTH_KEYS:
             environment.pop(key, None)
-            if installed_env.get(key):
+            if isinstance(installed_env.get(key), str) and installed_env[key]:
                 environment[key] = installed_env[key]
     environment["CLAUDE_CONFIG_DIR"] = str(config_dir)
     return environment
 
 
 def has_auth(environment):
-    return any(environment.get(key) for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"))
+    return any(environment.get(key) for key in SECRET_KEYS)
 
 
 def write_overlay(root, config_dir):
@@ -450,9 +489,15 @@ def write_overlay(root, config_dir):
         settings = None
     if not isinstance(settings, dict):
         raise CandidateError(f"candidate settings did not merge: {redact(merged.stderr)}")
-    enabled = sorted(name for name, on in (settings.get("enabledPlugins") or {}).items() if on)
+    enabled_plugins = settings.get("enabledPlugins") or {}
+    excludes = settings.get("claudeMdExcludes") or []
+    if not isinstance(enabled_plugins, dict) or not isinstance(excludes, list):
+        raise CandidateError("candidate settings have a non-object enabledPlugins or non-list claudeMdExcludes")
+    enabled = sorted(name for name, on in enabled_plugins.items() if on)
     settings["enabledPlugins"] = {}
-    settings["claudeMdExcludes"] = [*(settings.get("claudeMdExcludes") or []), str(Path.home() / ".claude" / "CLAUDE.md")]
+    settings["claudeMdExcludes"] = [*excludes, str(Path.home() / ".claude" / "CLAUDE.md")]
+    if isinstance(settings.get("env"), dict):
+        settings["env"] = {key: value for key, value in settings["env"].items() if key not in AUTH_KEYS}
     (config_dir / "settings.json").write_text(json.dumps(settings, indent=2))
     if enabled:
         return [f"candidate enables plugins the overlay does not install: {', '.join(enabled)}"]
@@ -466,7 +511,14 @@ def claude(arguments, cwd, environment, model, root, extra):
         result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
         return "", "", None
-    return result.stdout, result.stderr, result.returncode
+    return scrub(result.stdout, environment), scrub(result.stderr, environment), result.returncode
+
+
+def scrub(text, environment):
+    for key in SECRET_KEYS:
+        if environment.get(key):
+            text = text.replace(environment[key], "<secret>")
+    return text
 
 
 def live(root, runs, model, extra, unverified_inputs=()):
@@ -492,18 +544,26 @@ def live(root, runs, model, extra, unverified_inputs=()):
         return record, None
 
 
+def usable_baseline(baseline):
+    tolerance = baseline.get("tolerance") if isinstance(baseline, dict) else None
+    return (isinstance(tolerance, dict)
+            and all(isinstance(tolerance.get(key), (int, float)) for key in ("ratio", "min_tokens"))
+            and isinstance(baseline.get("profiles"), dict))
+
+
 def load_baseline(path):
     try:
-        return json.loads(Path(path).read_text())
+        baseline = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
+    return baseline if usable_baseline(baseline) else None
 
 
 def baseline_for_rewrite(path):
     if not Path(path).exists():
         return {"schema": 1, "tolerance": {"ratio": 0.02, "min_tokens": 500}, "profiles": {}}
     baseline = load_baseline(path)
-    if not isinstance(baseline, dict) or not isinstance(baseline.get("profiles"), dict):
+    if baseline is None:
         raise CandidateError(f"existing baseline {Path(path).name} is unreadable; fix or delete it first")
     return baseline
 
@@ -517,9 +577,10 @@ def baseline_entry(record):
         "loaded_estimate": record["context"]["loaded_estimate"],
         "deferred_estimate": record["context"]["deferred_estimate"],
         "tools": record.get("tools", []),
-        "session_start_hooks": record["session_start_hooks"]["seen"],
+        "session_start_hooks": record["expected"]["session_start_hooks"],
         "memory": record["context"]["memory"],
         "skills": record["context"]["user_skills"],
+        "builtin_skills": record["context"]["builtin_skills"],
         "agents": record["context"]["user_agents"],
         "measured_on": {"head": record["source"]["head"], "dirty": record["source"]["dirty_digest"] is not None},
     }
@@ -583,7 +644,7 @@ def command_run(args):
         paths = harness_changes(args.root, args.base)
         if paths == []:
             return finish("SKIPPED", f"no harness paths changed since {args.base}", args.json)
-        if any(path.startswith(MARKETPLACE_PREFIX) for path in paths or []):
+        if any((path + "/").startswith(MARKETPLACE_PREFIX) for path in paths or []):
             unverified_inputs.append("marketplace manifest changed; the overlay loads plugin/ directly")
     record, code = probe_or_finish(args, unverified_inputs)
     if record is None:
