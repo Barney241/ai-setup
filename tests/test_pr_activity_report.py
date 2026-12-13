@@ -231,6 +231,10 @@ def build_evidence(t):
     t.tool(green, 3.0, "mcp__t3-code__ci_logs", {"number": 31, "check": "lint"}, codex=True,
            output="conclusion: failure\nlint failed")
     t.request(green, 3.1, "0.80")
+    t.tool(green, 4.0, "mcp__t3-code__ci_logs", {"number": 31, "check": "lint"}, codex=True,
+           output="conclusion: success\nlint passed")
+    t.tool(green, 4.05, "Read", {"file_path": "b.go"})
+    t.request(green, 4.1, "0.15")
 
     replies = "failed-reply-session"
     t.context(replies, "replies")
@@ -241,6 +245,51 @@ def build_evidence(t):
            {"number": 51, "reviewThreadId": "F1", "body": "Declined: this is by design."})
     t.tool(replies, 2.0, "mcp__t3-code__pull_request_respond",
            {"number": 51, "reviewThreadId": "F1", "body": "Fixed in 9999999."}, success=False)
+
+
+def build_flags(t):
+    s = "flags-session"
+    t.context(s, "flags")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 7})
+    t.tool(s, 2.0, "exec_command",
+           {"cmd": "gh pr view --repo o/r 7 --json headRefOid; gh pr view --repo o/r 8 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "a" * 40 + '"}\n{"headRefOid":"' + "b" * 40 + '"}')
+    t.request(s, 2.1, "1.00")
+    t.tool(s, 3.0, "mcp__t3-code__pull_request_read", {"number": 9})
+    t.tool(s, 4.0, "exec_command",
+           {"cmd": "gh pr view --json headRefOid --jq .headRefOid; gh pr view 9 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "c" * 40 + '"}\n{"headRefOid":"' + "d" * 40 + '"}')
+    t.request(s, 4.1, "2.00")
+    t.tool(s, 5.0, "exec_command", {"cmd": "gh pr view --repo o/r 9 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "e" * 40 + '"}')
+    t.request(s, 5.1, "4.00")
+
+
+def build_cited(t):
+    s = "cited-session"
+    t.context(s, "cited")
+    t.tool(s, 1.0, "mcp__t3-code__pull_request_read", {"number": 61})
+    t.tool(s, 2.0, "exec_command", {"cmd": "gh pr view 61 --json headRefOid"}, codex=True,
+           output='{"headRefOid":"' + "f" * 40 + '"}')
+    t.tool(s, 3.0, "mcp__t3-code__pull_request_respond",
+           {"number": 61, "reviewThreadId": "C1", "body": "Round one was https://github.com/o/r/pull/61 head 5151515, now gone."})
+    t.tool(s, 3.05, "Edit", {"file_path": "a.go"})
+    t.request(s, 3.1, "1.00")
+
+
+def build_code_mode(t):
+    s = "code-mode-session"
+    t.context(s, "codemode")
+    t.tool(s, 2.5, "exec_command", {"cmd": "cat a.go"}, codex=True, output="package a", duration_ms=60000)
+    t.tool(s, 3.0, "exec", "await exec_command({cmd: 'cat a.go'})", codex=True, output="package a", duration_ms=120000)
+    t.tool(s, 10.0, "exec", "await view_image({path: 'shot.png'})", codex=True, output="ok", duration_ms=60000)
+
+    tie = "tie-session"
+    t.context(tie, "tie")
+    t.tool(tie, 10.0, "Bash", {"command": "ls"}, duration_ms=60000)
+    t.tool(tie, 10.0, "Agent", {"description": "Explore the layout", "prompt": "Map it."}, duration_ms=120000)
+    t.tool(tie, 20.0, "Read", {"file_path": "a.go"}, duration_ms=60000)
+    t.tool(tie, 20.0, "Agent", {"description": "Sol review", "prompt": "Review the diff."}, duration_ms=120000)
 
 
 def build_deep_nesting(t):
@@ -267,6 +316,10 @@ def build_defect(t):
            {"number": 5, "reviewThreadId": "D1", "body": "Not a bug, but fixed the wording anyway."})
     t.tool(s, 6.0, "mcp__t3-code__pull_request_respond",
            {"number": 5, "reviewThreadId": "D2", "body": "Pushed a change."})
+    t.tool(s, 7.0, "mcp__t3-code__pull_request_respond",
+           {"number": 5, "reviewThreadId": "D3", "body": "Agreed, but not fixed yet."})
+    t.tool(s, 8.0, "mcp__t3-code__pull_request_respond",
+           {"number": 5, "reviewThreadId": "D4", "body": "This hasn't been addressed yet."})
 
 
 def build_window(t):
@@ -290,8 +343,8 @@ class PrActivityReportTest(unittest.TestCase):
         cls.clickhouse(stdin=OTEL_TABLES + SCHEMA.read_text(), multiquery=True)
         base = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3)
         telemetry = Telemetry(base)
-        for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_deep_nesting,
-                      build_defect, build_window):
+        for build in (build_flow, build_replay, build_nested, build_switch, build_evidence, build_flags, build_cited,
+                      build_code_mode, build_deep_nesting, build_defect, build_window):
             build(telemetry)
         payload = "\n".join(json.dumps(row) for row in telemetry.rows)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin=payload)
@@ -371,7 +424,7 @@ class PrActivityReportTest(unittest.TestCase):
     def test_a_fix_commit_or_mixed_reply_does_not_confirm_a_defect(self):
         self.assertEqual(self.total("defect", "confirmed"), 0)
         self.assertEqual(self.total("defect", "rejected"), 0)
-        self.assertEqual(self.total("defect", "unresolved"), 2)
+        self.assertEqual(self.total("defect", "unresolved"), 4)
         self.assertEqual(self.rows_for("defect", head="4444444"), [])
 
     def test_unkeyed_repeats_stay_separate_and_only_exact_replays_collapse(self):
@@ -419,7 +472,35 @@ class PrActivityReportTest(unittest.TestCase):
     def test_green_ci_logs_are_verification_and_red_ones_are_repair(self):
         self.assertEqual(self.spend("evidence", pr="31", activity="verification", gate="checks"), Decimal("0.40"))
         self.assertEqual(self.spend("evidence", pr="31", activity="ci_repair", gate="ci"), Decimal("0.80"))
-        self.assertEqual(self.spend("evidence", pr="31", activity="unknown"), Decimal("0.10"))
+        self.assertEqual(self.spend("evidence", pr="31", activity="unknown"), Decimal("0.25"))
+
+    def test_flags_before_the_number_still_name_the_pull_request(self):
+        self.assertEqual(self.spend("flags", pr="unknown", head="unknown"), Decimal("1.00"))
+        self.assertEqual(self.rows_for("flags", head="aaaaaaa"), [])
+        self.assertEqual(self.rows_for("flags", head="bbbbbbb"), [])
+        self.assertEqual(self.spend("flags", pr="9", head="eeeeeee"), Decimal("4.00"))
+
+    def test_a_combined_view_never_guesses_which_head_is_whose(self):
+        self.assertEqual(self.spend("flags", pr="9", head="unknown"), Decimal("2.00"))
+        self.assertEqual(self.rows_for("flags", head="ccccccc"), [])
+        self.assertEqual(self.rows_for("flags", head="ddddddd"), [])
+
+    def test_a_reply_citing_an_old_head_keeps_the_current_one(self):
+        self.assertEqual(self.spend("cited", pr="61", head="fffffff"), Decimal("1.00"))
+        self.assertEqual(self.rows_for("cited", head="5151515"), [])
+
+    def test_codex_code_mode_counts_only_child_minutes(self):
+        row = self.one("codemode")
+        self.assertEqual(int(row["tool_calls"]), 3)
+        self.assertEqual(row["tool_minutes"], "2")
+
+    def test_a_child_ending_with_its_wrapper_is_still_its_child(self):
+        explore = self.one("tie", activity="new_work")
+        self.assertEqual(int(explore["tool_calls"]), 2)
+        self.assertEqual(explore["tool_minutes"], "1")
+        review = self.one("tie", activity="verification", gate="review")
+        self.assertEqual(int(review["tool_calls"]), 2)
+        self.assertEqual(review["tool_minutes"], "1")
 
     def test_a_failed_reply_neither_counts_nor_replaces_the_last_one(self):
         self.assertEqual(self.total("replies", "rejected"), 1)

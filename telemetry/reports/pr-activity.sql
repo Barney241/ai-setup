@@ -47,7 +47,8 @@ shaped AS
     SELECT
         *,
         is_call AND tool_name IN ('Bash', 'exec_command', 'exec', 'run_command', 'shell', 'run', 'run_shell_command') AS is_shell,
-        is_call AND tool_name IN ('Agent', 'Task') AS is_wrapper,
+        is_call AND tool_name IN ('Agent', 'Task') AS is_agent,
+        is_agent OR (is_call AND tool_name = 'exec') AS is_wrapper,
         if(tool_name = 'Skill', lower(JSONExtractString(tool_input, 'skill')), '') AS skill,
         lower(left(tool_input, 300)) AS opening,
         is_call AND tool_ok AND (match(tool_name, 'pull_request_create$') OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+create'))) AS is_create,
@@ -56,10 +57,11 @@ shaped AS
         length(arrayDistinct(arrayConcat(
             extractAll(tool_input, 'github\\.com/[^/\\s"]+/[^/\\s"]+/pull/(\\d+)'),
             extractAll(tool_input, 'repos/[^/\\s"]+/[^/\\s"]+/pulls/(\\d+)'),
-            extractAll(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)\\s+#?(\\d+)')
+            extractAll(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)(?:\\s+(?:-[\\w-]+(?:=\\S+)?|[^\\s\\d#;&|\\\\-][^\\s;&|\\\\]*))*\\s+#?(\\d+)(?:[\\s;&|)"\'\\\\]|$)')
         ))) > 1 AS names_several_prs,
-        regexpExtract(concat(tool_input, '\n', tool_output), '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 1) AS linked_pr,
-        regexpExtract(concat(tool_input, '\n', tool_output), '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 2) AS linked_sha
+        if(is_call, tool_output, tool_input) AS reported_text,
+        regexpExtract(reported_text, '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 1) AS linked_pr,
+        regexpExtract(reported_text, '(?i)/pull/(\\d+)\\b[^\\n]{0,120}?\\bhead\\b\\W{0,3}([0-9a-f]{7,40})\\b', 2) AS linked_sha
     FROM
     (
         SELECT * FROM tool_calls
@@ -82,15 +84,16 @@ signals AS
                 extract(tool_input, 'github\\.com/[^/\\s"]+/[^/\\s"]+/pull/(\\d+)'),
             extract(tool_input, 'repos/[^/\\s"]+/[^/\\s"]+/pulls/(\\d+)') != '',
                 extract(tool_input, 'repos/[^/\\s"]+/[^/\\s"]+/pulls/(\\d+)'),
-            is_shell AND extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)\\s+#?(\\d+)') != '',
-                extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)\\s+#?(\\d+)'),
+            is_shell AND extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)(?:\\s+(?:-[\\w-]+(?:=\\S+)?|[^\\s\\d#;&|\\\\-][^\\s;&|\\\\]*))*\\s+#?(\\d+)(?:[\\s;&|)"\'\\\\]|$)') != '',
+                extract(tool_input, 'gh\\s+pr\\s+(?:view|checks|diff|comment|review|edit|merge|ready|close|reopen)(?:\\s+(?:-[\\w-]+(?:=\\S+)?|[^\\s\\d#;&|\\\\-][^\\s;&|\\\\]*))*\\s+#?(\\d+)(?:[\\s;&|)"\'\\\\]|$)'),
             ''
         ) AS pr_seen,
-        extract(tool_output, '"headRefOid"\\s*:\\s*"([0-9a-f]{40})"') AS view_sha,
+        if(countMatches(tool_input, 'gh\\s+pr\\s+view') = 1 AND countMatches(tool_output, '"headRefOid"') = 1,
+            extract(tool_output, '"headRefOid"\\s*:\\s*"([0-9a-f]{40})"'), '') AS view_sha,
         match(tool_output, '(?i)\\b(success|successful|passed|pass)\\b')
             AND NOT match(tool_output, '(?i)\\b(fail|failed|failure|failing|error|errors|cancelled|timed out)\\b') AS shows_green,
         skill IN ('sol-loop', 'council', 'precision-review', 'review-pr', 'review-checklist', 'proof-check')
-            OR ((is_wrapper OR match(tool_name, '(delegate_task|spawn_agent)$'))
+            OR ((is_agent OR match(tool_name, '(delegate_task|spawn_agent)$'))
                 AND match(opening, '\\b(review|reviewer|sol-loop|council|precision-review|proof-check)\\b')) AS is_review_launch,
         is_call AND (
             match(tool_name, '(t3_background_wait|t3_thread_wait|task_status|watch_pull_request|wait_for)$')
@@ -120,7 +123,8 @@ evidence AS
                 OR match(tool_name, '(pull_request_respond|pull_request_review)$')
                 OR (match(tool_name, 'pull_request_read$') AND match(tool_input, '(?i)thread|review|comment'))
                 OR (is_shell AND match(tool_input, 'gh\\s+pr\\s+view[^|;&]*--comments|pulls/\\d+/(comments|reviews)')), 'review',
-            is_ci AND NOT is_green_ci, 'ci',
+            is_green_ci, 'green',
+            is_ci, 'ci',
             ''
         ) AS signal,
         multiIf(
@@ -154,13 +158,18 @@ parents AS
 (
     SELECT s.session_id AS session_id, s.wrapper_key AS call_key, true AS has_children
     FROM spans AS s
-    ASOF JOIN (SELECT session_id, at, call_key FROM evidence WHERE is_call) AS e
-        ON s.session_id = e.session_id AND s.started <= e.at
-    WHERE e.call_key != s.wrapper_key AND e.at < s.finished
+    ASOF JOIN
+    (
+        SELECT session_id, at, call_key, toInt128(toUnixTimestamp64Nano(at)) * 2 + is_wrapper AS position
+        FROM evidence
+        WHERE is_call
+    ) AS e
+        ON s.session_id = e.session_id AND toInt128(toUnixTimestamp64Nano(s.started)) * 2 <= e.position
+    WHERE e.call_key != s.wrapper_key AND e.at <= s.finished
 ),
 covered AS
 (
-    SELECT session_id, call_key, until > at AS in_verification, cover_gate
+    SELECT session_id, call_key, until >= at AS in_verification, cover_gate
     FROM
     (
         SELECT
@@ -285,7 +294,8 @@ replies AS
     SELECT
         *,
         match(tool_input, '(?i)\\b(declin\\w*|won\'?t fix|wontfix|not a bug|not an issue|not applicable|false positive|by design|intentional(ly)?|disagree|no change (needed|made)|out of scope|works as intended|not changing)\\b') AS says_rejected,
-        match(tool_input, '(?i)\\b(fixed|addressed|good catch|you\'re right|agreed|corrected)\\b') AS says_confirmed,
+        match(tool_input, '(?i)\\b(fixed|addressed|good catch|you\'re right|agreed|corrected)\\b')
+            AND NOT match(tool_input, '(?i)(\\b(not|never|isnt|wasnt|hasnt|havent|didnt|wont|will|to|needs?|yet)|n\'t)\\s+(?:(?:yet|be|been|get|got|being|it|this|that)\\s+)*(fixed|addressed|corrected)\\b') AS says_confirmed,
         row_number() OVER (
             PARTITION BY coalesce(nullIf(extract(tool_input, '"reviewThreadId"\\s*:\\s*"([^"]+)"'), ''), concat(session_id, call_key))
             ORDER BY at DESC, call_key DESC
