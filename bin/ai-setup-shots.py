@@ -183,7 +183,9 @@ def manifest_problem(layout, loaded):
     errors = loaded.get("errors", [])
     if not isinstance(errors, list) or not all(isinstance(item, dict) for item in errors):
         return "manifest.json is malformed"
-    kept = {entry.get("orig") for entry in images}
+    if not all(isinstance(entry.get("orig"), (str, type(None))) for entry in images):
+        return "manifest.json is malformed"
+    kept = {entry["orig"] for entry in images if entry.get("orig")}
     for path in layout.originals.iterdir():
         if not path.name.startswith(".tmp-") and stat.S_ISREG(os.lstat(path).st_mode) and layout.relative(path) not in kept:
             return "an original is not recorded in manifest.json"
@@ -336,6 +338,8 @@ def gray_alpha_plane(path):
 
 
 def sixteen_bit_digest(path, image, default, file_digest):
+    if "transparency" in image.info:
+        return "file:" + file_digest
     if image.mode.startswith("I"):
         return default
     if image.mode not in ("RGB", "RGBA") or image.width * image.height > LOSSLESS_MAX_PIXELS:

@@ -1000,5 +1000,52 @@ class GrayAlphaAndTailTest(ShotsTest):
             self.assertEqual(self.snapshot(), before)
 
 
+class TransparencyAndOrigTypeTest(ShotsTest):
+    def snapshot(self):
+        return {str(p.relative_to(self.out)): p.read_bytes() for p in sorted(self.out.rglob("*")) if p.is_file() and p.name != ".lock"}
+
+    def rgb16_with_trns(self, color, key=(0x1818, 0x4646, 0x7272)):
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+        row = b"\x00" + struct.pack(">HHH", *color) * 4
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 16, 2, 0, 0, 0))
+            + chunk(b"tRNS", struct.pack(">HHH", *key))
+            + chunk(b"IDAT", zlib.compress(row * 4))
+            + chunk(b"IEND", b"")
+        )
+
+    def test_trns_matching_and_non_matching_colors_are_never_merged(self):
+        paths = []
+        for name, key in (("t.png", (0x1818, 0x4646, 0x7272)), ("o.png", (0x1818, 0x4646, 0x7273))):
+            path = self.root / name
+            path.write_bytes(self.rgb16_with_trns((0x1818, 0x4646, 0x7272), key))
+            paths.append(path)
+        self.assertEqual(self.shots("add", self.out, *paths).returncode, 0)
+        self.assertEqual([e["status"] for e in self.manifest()["images"]], ["ok", "ok"])
+        out = self.root / "diffout"
+        self.assertEqual(self.shots("diff", out, *paths).returncode, 0)
+        self.assertNotEqual(json.loads((out / "manifest.json").read_text())["diffs"][0]["status"], "no-change")
+
+    def test_non_string_orig_is_refused_before_any_write(self):
+        for bad in ([], ["a"], {"a": 1}, 5, True):
+            out = self.root / f"o{abs(hash(json.dumps(bad)))}"
+            self.out = out
+            self.seed()
+            data = self.manifest()
+            data["images"][0]["orig"] = bad
+            (out / "manifest.json").write_text(json.dumps(data))
+            before = self.snapshot()
+            extra = self.save("n.png", page((310, 200)))
+            for command in (("add", out, extra), ("diff", out, extra, extra)):
+                result = self.shots(*command)
+                self.assertEqual(result.returncode, 3, f"{bad!r} {result.stdout}{result.stderr}")
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
