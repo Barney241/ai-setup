@@ -13,6 +13,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from project_name import project_for
+
 CLAUDE_SETTINGS = Path.home() / ".claude" / "settings.json"
 T3_STATE = Path.home() / ".t3" / "userdata" / "statev2.sqlite"
 CURSOR_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "ai-setup" / "antigravity-cursors"
@@ -78,39 +80,10 @@ def send_batch(target, service_records, timeout=2):
             urllib.request.urlopen(request, timeout=timeout).read()
 
 
-def is_scratch_path(cwd):
-    if not cwd:
-        return True
-    norm = os.path.normpath(cwd)
-    tmp_env = os.path.normpath(os.environ.get("TMPDIR") or "/tmp")
-    for prefix in ("/tmp", "/var/tmp", tmp_env):
-        if norm == prefix or norm.startswith(prefix + "/"):
-            return True
-    return False
-
-
 def git_info(cwd):
     if not cwd or not os.path.isdir(cwd):
         return "", ""
-    try:
-        common = subprocess.check_output(
-            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1,
-        ).strip()
-        if common.endswith("/.git"):
-            project = Path(common).parent.name
-        else:
-            project = ""
-    except (OSError, subprocess.SubprocessError):
-        project = ""
-    if not project:
-        wt_match = re.search(r"/\.t3/worktrees/([^/]+)(?:/|$)", cwd)
-        if wt_match:
-            project = wt_match.group(1)
-        elif not is_scratch_path(cwd):
-            project = Path(cwd).name
+    project = project_for(cwd)
     try:
         branch = subprocess.check_output(
             ["git", "-C", cwd, "branch", "--show-current"],

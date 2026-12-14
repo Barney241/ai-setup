@@ -229,7 +229,7 @@ SELECT
     req.session_id AS session_id,
     req.account AS account,
     req.model AS model,
-    req.source AS source,
+    if(req.model = 'codex-auto-review', 'approval_review', req.source) AS source,
     req.input_tokens AS input_tokens,
     req.cached_tokens AS cached_tokens,
     req.cache_write_tokens AS cache_write_tokens,
@@ -331,6 +331,7 @@ SELECT
     session_id,
     coalesce(
         nullIf(argMaxIf(raw_project, ts, raw_branch != ''), ''),
+        nullIf(argMaxIf(raw_project, ts, reported AND raw_project != '' AND NOT match(raw_project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
         nullIf(argMaxIf(raw_project, ts, raw_project != '' AND NOT match(raw_project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
         argMax(raw_project, ts)
     ) AS project,
@@ -345,21 +346,23 @@ FROM
         toString(project) AS raw_project,
         branch AS raw_branch,
         t3_thread_id AS raw_t3_thread_id,
-        t3_title AS raw_t3_title
+        t3_title AS raw_t3_title,
+        true AS reported
     FROM ai.event_log
     WHERE event = 'session_context'
     UNION ALL
     SELECT
         ts,
         session_id,
-        if(
-            extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '',
-            extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
+        multiIf(
+            extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '', extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
+            match(workdir, '^(/tmp|/var/tmp)(/|$)|/[.]t3/scratch(/|$)'), '',
             splitByChar('/', trimRight(workdir, '/'))[-1]
         ) AS raw_project,
         '' AS raw_branch,
         '' AS raw_t3_thread_id,
-        '' AS raw_t3_title
+        '' AS raw_t3_title,
+        false AS reported
     FROM
     (
         SELECT ts, session_id, JSONExtractString(input, 'workdir') AS workdir
@@ -494,7 +497,13 @@ SELECT
     s.agent AS agent,
     s.host AS host,
     s.account AS account,
-    if(c.project = '', 'unattributed', c.project) AS project,
+    multiIf(
+        r.requests = 0 AND s.prompts = 0, 'no-requests',
+        r.approval_review_only, 'side-call',
+        match(p.task, '^(Predict the next message the user will send|You generate concise git branch names|Generate a title that will help the user recognize|Reply with OK only[.]$)'), 'side-call',
+        c.project = '', 'unattributed',
+        c.project
+    ) AS project,
     c.branch AS branch,
     c.t3_title AS t3_title,
     p.task AS task,
@@ -557,6 +566,7 @@ LEFT JOIN
         sum(cache_write_tokens) AS session_cache_write,
         sum(output_tokens) AS session_output,
         sum(cost_usd) AS api_usd,
+        countIf(source = 'approval_review') = count() AS approval_review_only,
         argMinIf(
             input_tokens + cached_tokens + cache_write_tokens,
             ts,

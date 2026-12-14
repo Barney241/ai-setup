@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+WORKTREE_PATTERNS = (r"/\.t3/worktrees/([^/]+)(?:/|$)", r"/([^/]+)/\.claude/worktrees/")
+
+
+def scratch_roots():
+    roots = ("/tmp", "/var/tmp", os.environ.get("TMPDIR") or "/tmp", str(Path.home() / ".t3" / "scratch"))
+    return {os.path.normpath(root) for root in roots}
+
+
+def is_scratch(path):
+    norm = os.path.normpath(path)
+    return any(norm == root or norm.startswith(root + "/") for root in scratch_roots())
+
+
+def git(cwd, *args):
+    try:
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def repo_name(origin_url):
+    return re.sub(r"\.git$", "", origin_url.rstrip("/")).replace(":", "/").rsplit("/", 1)[-1]
+
+
+def project_for(cwd, origin_url=None):
+    if not cwd:
+        return ""
+    for pattern in WORKTREE_PATTERNS:
+        match = re.search(pattern, cwd)
+        if match:
+            return match.group(1)
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir") if os.path.isdir(cwd) else ""
+    checkout = str(Path(common).parent) if common.endswith("/.git") else ""
+    if checkout and not is_scratch(checkout):
+        return Path(checkout).name
+    if is_scratch(cwd):
+        url = git(cwd, "remote", "get-url", "origin") if origin_url is None else origin_url
+        return repo_name(url) if url else ""
+    return Path(checkout or cwd.rstrip("/")).name
+
+
+if __name__ == "__main__":
+    print(project_for(sys.argv[1] if len(sys.argv) > 1 else ""))

@@ -10,27 +10,7 @@ cwd=$(jq -r '.cwd // empty' <<<"$input")
 [ -n "$session" ] && [ -n "$cwd" ] || exit 0
 
 hook_dir="$(dirname "$0")"
-common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-project=""
-case "$common" in
-  */.git) project=$(basename "$(dirname "$common")") ;;
-  *)
-    if [[ "$cwd" =~ /\.t3/worktrees/([^/]+)(/|$) ]]; then
-      project="${BASH_REMATCH[1]}"
-    elif [[ "$cwd" =~ /([^/]+)/\.claude/worktrees/ ]]; then
-      project="${BASH_REMATCH[1]}"
-    else
-      project=$(python3 "$hook_dir/t3-title.py" --project 2>/dev/null)
-      if [ -z "$project" ]; then
-        tmp_base="${TMPDIR:-/tmp}"
-        case "$cwd" in
-          /tmp|/tmp/*|/var/tmp|/var/tmp/*|"$tmp_base"|"$tmp_base"/*) project="" ;;
-          *) project=$(basename "$cwd") ;;
-        esac
-      fi
-    fi
-    ;;
-esac
+project=$(python3 "$hook_dir/project_name.py" "$cwd" 2>/dev/null)
 [ -n "$project" ] || exit 0
 
 branch=$(git -C "$cwd" branch --show-current 2>/dev/null)
