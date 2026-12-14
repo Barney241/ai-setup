@@ -425,7 +425,7 @@ FROM
     UNION ALL
     SELECT session_id, ts, 'human_prompt' AS kind
     FROM ai.prompts
-    WHERE NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
+    WHERE prompt != '' AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
 )
 WHERE kind != ''
 GROUP BY session_id;
@@ -691,7 +691,7 @@ FROM ai.requests AS r
 LEFT JOIN
 (
     SELECT session_id, project
-    FROM ai.session_context
+    FROM ai.session_rollup FINAL
     WHERE session_id IN touched
 ) AS c ON r.session_id = c.session_id
 WHERE r.session_id IN touched
@@ -800,7 +800,7 @@ FROM
 LEFT JOIN
 (
     SELECT session_id, project
-    FROM ai.session_context
+    FROM ai.session_rollup FINAL
     WHERE session_id IN touched
 ) AS c ON u.session_id = c.session_id
 GROUP BY day, session_id;

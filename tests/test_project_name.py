@@ -56,6 +56,17 @@ class ProjectNameTest(unittest.TestCase):
         }
         self.assertEqual({cwd: project_name.project_for(cwd) for cwd in cases}, cases)
 
+    def test_project_for_plain_dir_prefers_t3_project_outside_scratch(self):
+        plain = self.home / "notes"
+        plain.mkdir()
+        self.assertEqual(
+            (
+                project_name.project_for(str(plain), t3_project="Parking API"),
+                project_name.project_for(str(self.home / ".t3" / "scratch" / "x"), t3_project="No project"),
+            ),
+            ("Parking API", ""),
+        )
+
     def test_project_for_deleted_scratch_clone_uses_recorded_origin(self):
         cwd = str(self.scratch / "gone" / "parking-api-wt")
         self.assertEqual(

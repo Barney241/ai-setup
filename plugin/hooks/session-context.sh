@@ -10,7 +10,8 @@ cwd=$(jq -r '.cwd // empty' <<<"$input")
 [ -n "$session" ] && [ -n "$cwd" ] || exit 0
 
 hook_dir="$(dirname "$0")"
-project=$(python3 "$hook_dir/project_name.py" "$cwd" 2>/dev/null)
+t3_project=$(python3 "$hook_dir/t3-title.py" --project 2>/dev/null)
+project=$(python3 "$hook_dir/project_name.py" "$cwd" "$t3_project" 2>/dev/null)
 [ -n "$project" ] || exit 0
 
 branch=$(git -C "$cwd" branch --show-current 2>/dev/null)

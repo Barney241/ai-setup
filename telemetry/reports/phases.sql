@@ -22,7 +22,7 @@ WITH milestones AS
                 ''
             ) AS kind
         FROM ai.tools
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2) AND session_id != ''
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE ts >= now() - toIntervalDay({days:UInt32}) AND session_id != '')
         UNION ALL
         SELECT
             session_id,
@@ -33,12 +33,12 @@ WITH milestones AS
                 ''
             ) AS kind
         FROM ai.skills
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2) AND session_id != ''
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE ts >= now() - toIntervalDay({days:UInt32}) AND session_id != '')
         UNION ALL
         SELECT session_id, ts, 'human_prompt' AS kind
         FROM ai.prompts
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2) AND session_id != ''
-            AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE ts >= now() - toIntervalDay({days:UInt32}) AND session_id != '')
+            AND prompt != '' AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
     )
     WHERE kind != ''
     GROUP BY session_id

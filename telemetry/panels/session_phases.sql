@@ -52,7 +52,7 @@ LEFT JOIN
         SELECT session_id, ts, 'human_prompt' AS kind
         FROM ai.prompts
         WHERE session_id = {session:String}
-            AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
+            AND prompt != '' AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
     )
     WHERE kind != ''
     GROUP BY session_id

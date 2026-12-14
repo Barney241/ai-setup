@@ -38,7 +38,7 @@ LEFT JOIN
                 ''
             ) AS kind
         FROM ai.tools
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE toDate(ts) > today() - {days:UInt32})
             AND (unfiltered AND session_id != '' OR session_id IN scoped)
         UNION ALL
         SELECT
@@ -50,14 +50,14 @@ LEFT JOIN
                 ''
             ) AS kind
         FROM ai.skills
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE toDate(ts) > today() - {days:UInt32})
             AND (unfiltered AND session_id != '' OR session_id IN scoped)
         UNION ALL
         SELECT session_id, ts, 'human_prompt' AS kind
         FROM ai.prompts
-        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
+        WHERE session_id IN (SELECT session_id FROM ai.event_log WHERE toDate(ts) > today() - {days:UInt32})
             AND (unfiltered AND session_id != '' OR session_id IN scoped)
-            AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
+            AND prompt != '' AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
     )
     WHERE kind != ''
     GROUP BY session_id

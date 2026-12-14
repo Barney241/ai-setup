@@ -29,7 +29,7 @@ def repo_name(origin_url):
     return re.sub(r"\.git$", "", origin_url.rstrip("/")).replace(":", "/").rsplit("/", 1)[-1]
 
 
-def project_for(cwd, origin_url=None):
+def project_for(cwd, origin_url=None, t3_project=""):
     if not cwd:
         return ""
     for pattern in WORKTREE_PATTERNS:
@@ -43,8 +43,8 @@ def project_for(cwd, origin_url=None):
     if is_scratch(cwd):
         url = git(cwd, "remote", "get-url", "origin") if origin_url is None else origin_url
         return repo_name(url) if url else ""
-    return Path(checkout or cwd.rstrip("/")).name
+    return t3_project or Path(checkout or cwd.rstrip("/")).name
 
 
 if __name__ == "__main__":
-    print(project_for(sys.argv[1] if len(sys.argv) > 1 else ""))
+    print(project_for(sys.argv[1] if len(sys.argv) > 1 else "", t3_project=sys.argv[2] if len(sys.argv) > 2 else ""))

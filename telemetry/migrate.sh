@@ -46,19 +46,21 @@ build_rollups() {
   echo "built rollups from all detail rows"
 }
 
-rebuild_session_rollup() {
-  local marker="rollups:session:$1"
+rebuild_rollups() {
+  local marker="rollups:rebuild:$1" rollup
   [ "$(ch --query "SELECT count() FROM ai.migrations FINAL WHERE name = '${marker}'")" = 0 ] || return 0
-  ch --query "INSERT INTO ai.session_rollup SELECT * FROM ai.session_rollup_source(window_minutes = 20000000)"
+  for rollup in session_rollup request_daily session_daily; do
+    ch --query "INSERT INTO ai.${rollup} SELECT * FROM ai.${rollup}_source(window_minutes = 20000000)"
+  done
   ch --query "INSERT INTO ai.migrations (name) VALUES ('${marker}')"
-  echo "rebuilt session_rollup for $1"
+  echo "rebuilt rollups for $1"
 }
 
 populate event_log_mv ai.event_log
 populate timing_log_mv ai.timing_log
 populate outcome_log_mv ai.outcome_log
 build_rollups
-rebuild_session_rollup side-calls-scratch-clones-follow-up
+rebuild_rollups side-calls-scratch-clones-follow-up
 
 set_ttl otel.otel_logs Timestamp "$retention_days"
 set_ttl otel.otel_traces Timestamp "$retention_days"
