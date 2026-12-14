@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ "${1:-}" = ci ]; then
+  shift
+  if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then
+    PATH="${PATH#"$AI_SETUP_RUNTIME_PATH":}"
+  fi
+  exec "${AI_SETUP_CI_PYTHON:-python3}" -I "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
+fi
+
 AI_SETUP_DIR="${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}"
 AI_SETUP_REPO="${AI_SETUP_REPO:-https://github.com/Barney241/ai-setup.git}"
 AI_SETUP_BRANCH="${AI_SETUP_BRANCH:-main}"
@@ -64,6 +72,10 @@ usage: ai-setup <command>
                   list the extra Claude accounts and who each is signed in as
   stack <up|use|done|down|ls|logs|reap|install-reaper> [name]
                   shared dev stacks that outlive the session that started them
+  ci run [--job J] [--step S] [--phase P] [--project N] -- <command>
+                  run a CI step and record what it cost
+  ci report [--days N] [--json] | ci export [--dry-run]
+                  summarise recorded steps, or send them to telemetry
   prune-worktrees [--dry-run] [--repo <path>] [--include-merged-dirty] [-v]
                   safely remove merged/closed worktrees under ~/.t3/worktrees
   project [scan|up|status|capture|park|resume|adopt] ...

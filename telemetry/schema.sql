@@ -12,6 +12,40 @@ SELECT
 FROM otel.otel_logs
 WHERE ServiceName = 'claude-code' OR ServiceName LIKE 'codex%' OR ServiceName = 'antigravity';
 
+CREATE OR REPLACE VIEW ai.ci_runs AS
+SELECT
+    Timestamp AS ts,
+    ResourceAttributes['host.name'] AS host,
+    LogAttributes['run_id'] AS run_id,
+    LogAttributes['job_run_id'] AS job_run_id,
+    LogAttributes['parent_run_id'] AS parent_run_id,
+    toUInt32OrZero(LogAttributes['depth']) AS depth,
+    LogAttributes['project'] AS project,
+    LogAttributes['job'] AS job,
+    LogAttributes['step'] AS step,
+    LogAttributes['phase'] AS phase,
+    LogAttributes['outcome'] AS outcome,
+    toInt32OrNull(LogAttributes['exit_code']) AS exit_code,
+    toInt32OrNull(LogAttributes['signal']) AS signal,
+    toFloat64OrNull(LogAttributes['queue_seconds']) AS queue_seconds,
+    toFloat64OrNull(LogAttributes['elapsed_seconds']) AS elapsed_seconds,
+    toFloat64OrNull(LogAttributes['cpu_user_seconds']) AS cpu_user_seconds,
+    toFloat64OrNull(LogAttributes['cpu_system_seconds']) AS cpu_system_seconds,
+    toUInt64OrNull(LogAttributes['tree_rss_peak_bytes']) AS tree_rss_peak_bytes,
+    toUInt64OrNull(LogAttributes['max_process_rss_bytes']) AS max_process_rss_bytes,
+    toUInt64OrNull(LogAttributes['read_bytes']) AS read_bytes,
+    toUInt64OrNull(LogAttributes['write_bytes']) AS write_bytes,
+    LogAttributes['cpu_limit_state'] AS cpu_limit_state,
+    toFloat64OrNull(LogAttributes['cpu_limit_cores']) AS cpu_limit_cores,
+    LogAttributes['memory_limit_state'] AS memory_limit_state,
+    toUInt64OrNull(LogAttributes['memory_limit_bytes']) AS memory_limit_bytes,
+    toUInt32OrNull(LogAttributes['cpus_available']) AS cpus_available,
+    LogAttributes['unavailable'] AS unavailable
+FROM otel.otel_logs
+WHERE ServiceName = 'ai-setup' AND Body = 'ci_run' AND LogAttributes['schema'] = '1'
+ORDER BY Timestamp
+LIMIT 1 BY run_id;
+
 CREATE TABLE IF NOT EXISTS ai.model_pricing
 (
     model String,
