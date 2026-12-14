@@ -26,7 +26,7 @@ if scenario.get("rate_limited") and args[1:2] != ["rate_limit"]:
     sys.stderr.write("gh: API rate limit exceeded for user ID 1 (HTTP 403)\\n")
     sys.exit(1)
 if scenario.get("rate_limited_graphql") and args[:2] == ["api", "graphql"]:
-    sys.stderr.write("gh: API rate limit exceeded for user ID 1 (HTTP 403)\\n")
+    print(json.dumps({"data": None, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for user ID 1."}]}))
     sys.exit(1)
 if args[:2] == ["api", "user"]:
     print(scenario["me"])
@@ -50,6 +50,9 @@ elif args[:2] == ["api", "graphql"]:
     fields = {a.split("=")[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
     number = fields["number"]
     print(json.dumps({"data": {"repository": {"pullRequest": scenario["prs"].get(number)}}}))
+    if number not in scenario["prs"]:
+        sys.stderr.write("gh: GraphQL: Could not resolve to a PullRequest\\n")
+        sys.exit(1)
 else:
     sys.stderr.write("fake gh: unexpected " + " ".join(args) + "\\n")
     sys.exit(1)

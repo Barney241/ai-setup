@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-RATE_LIMITED = re.compile(r"rate limit", re.I)
+RATE_LIMITED = re.compile(r"rate.?limit", re.I)
 MARKER = re.compile(r"<!--\s*review-inbox\s+verdict=(clean|changes)\b")
 CHANGES_WORDING = re.compile(r"needs changes|after fixes|request(?:s|ed)? changes|still open", re.I)
 BOT_PING = re.compile(r"^\s*@\w+(?:\[bot\])?\s+(?:review|resolve|full review|pause|resume)\b", re.I)
@@ -35,6 +35,20 @@ def gh(*args):
     return result.stdout
 
 
+def graphql(*fields):
+    result = subprocess.run(["gh", "api", "graphql", *fields], capture_output=True, text=True)
+    detail = (result.stderr + result.stdout).strip()
+    if RATE_LIMITED.search(detail):
+        raise RuntimeError(f"gh api graphql: {detail}")
+    try:
+        data = json.loads(result.stdout).get("data")
+    except ValueError:
+        data = None
+    if result.returncode != 0 and not data:
+        raise RuntimeError(f"gh api graphql: {detail}")
+    return data or {}
+
+
 def search(query):
     out = gh("api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=100",
              "--jq", "[.items[].html_url]")
@@ -53,9 +67,8 @@ def parse_url(url):
 
 def fetch(url):
     owner, name, number = parse_url(url)
-    out = gh("api", "graphql", "-f", f"query={PR_QUERY}", "-F", f"owner={owner}",
-             "-F", f"name={name}", "-F", f"number={number}")
-    repository = json.loads(out)["data"]["repository"] or {}
+    data = graphql("-f", f"query={PR_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}")
+    repository = data.get("repository") or {}
     return owner, name, number, repository.get("pullRequest")
 
 
@@ -72,14 +85,11 @@ def freshness_query(urls):
 
 
 def freshness_data(chunk):
-    result = subprocess.run(["gh", "api", "graphql", "-f", f"query={freshness_query(chunk)}"],
-                            capture_output=True, text=True)
     try:
-        return json.loads(result.stdout)["data"] or {}
-    except (ValueError, KeyError, TypeError):
-        message = result.stderr.strip() or result.stdout.strip()
-        if RATE_LIMITED.search(message):
-            raise RuntimeError(f"gh api graphql: {message}")
+        return graphql("-f", f"query={freshness_query(chunk)}")
+    except RuntimeError as err:
+        if RATE_LIMITED.search(str(err)):
+            raise
         return {}
 
 
