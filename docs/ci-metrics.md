@@ -102,6 +102,7 @@ The telemetry dashboard has a "CI & Performance" page that reads `ai.ci_runs`. I
 - Totals, trends and the breakdown use `depth = 0`. Nested runs appear as their own rows and in the drilldown.
 - A job run is one `job_run_id`. Set `AI_SETUP_CI_JOB_RUN` once per job, or each command counts as its own job run.
 - Durations use runs that passed or failed. Pass rate leaves out cancelled runs and counts `spawn_error` as failed.
+- Records older than the retention are ignored even before ClickHouse deletes them.
 - Days and times are UTC. Runs per day is averaged over the range, or over the retention when the range is longer.
 - Every figure that can be unknown shows how many runs measured it, and an unknown one shows as `–`.
 - Changes compare with the window before. A step is listed as slower when the median of its passed runs grew by at least 20% and 1 s, with at least 5 passed runs in each window.

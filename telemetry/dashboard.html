@@ -1993,7 +1993,7 @@ function ciIo(row, readField, writeField) {
 function ciChange(row, comparable) {
   if (!comparable) return "no baseline";
   if (row.passed < CI_MIN_SAMPLE || row.previous_passed < CI_MIN_SAMPLE) return element("div", {}, element("div", { textContent: "too few" }), noteText(`${row.passed} now, ${row.previous_passed} before`));
-  return element("div", {}, deltaNode(row.passed_p50_seconds, row.previous_passed_p50_seconds, "down", false), noteText(`${formatDuration(row.previous_passed_p50_seconds)} → ${formatDuration(row.passed_p50_seconds)}`));
+  return element("div", {}, deltaNode(row.passed_p50_seconds, row.previous_passed_p50_seconds, "down", false), noteText(`${formatDuration(row.previous_passed_p50_seconds)} → ${formatDuration(row.passed_p50_seconds)}`), noteText(`n=${formatCount(row.passed)} now, ${formatCount(row.previous_passed)} before`));
 }
 
 function ciRegressed(row) {

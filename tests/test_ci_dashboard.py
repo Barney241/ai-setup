@@ -93,7 +93,7 @@ class PanelTests(unittest.TestCase):
         """
 
     def panel(self, panel_name, days=7, timezone="UTC", **filters):
-        values = {"project": "", "host": "", "job": "", "step": "", "kind": "", "name": "", **filters, "days": days, "retention": 90}
+        values = {"project": "", "host": "", "job": "", "step": "", "kind": "", "name": "", "retention": 90, **filters, "days": days}
         sql = self.setup_sql + (PANELS / "ci_scope.sql").read_text() + (PANELS / f"{panel_name}.sql").read_text() + " FORMAT JSONEachRow;"
         command = ["clickhouse", "local", "--multiquery", "--output_format_json_quote_64bit_integers=0", f"--session_timezone={timezone}", "--query", sql]
         command += [f"--param_{key}={value}" for key, value in values.items()]
@@ -147,6 +147,12 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(days, [utc(2, "%Y-%m-%d"), utc(1, "%Y-%m-%d")], timezone)
             latest = self.panel("ci_runs", timezone=timezone)[0]["at"]
             self.assertEqual(latest[:13], utc(1, "%Y-%m-%d %H"), timezone)
+
+    def test_rows_past_retention_are_ignored_before_the_store_deletes_them(self):
+        self.assertEqual(self.panel("ci_summary", days=365)[0]["runs"], 6)
+        self.assertEqual(self.panel("ci_summary", days=365, retention=30)[0]["runs"], 5)
+        self.assertEqual(sum(row["runs"] for row in self.panel("ci_daily", days=365, retention=30)), 5)
+        self.assertEqual(self.panel("ci_job_run", retention=30, name=f"{6:032x}"), [])
 
     def test_filter_options_name_unlabelled_values_and_the_retention(self):
         options = {(row["dimension"], row["value"]) for row in self.panel("ci_filters")}

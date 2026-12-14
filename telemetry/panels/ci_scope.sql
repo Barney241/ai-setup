@@ -13,11 +13,11 @@ ci AS
         outcome IN ('failure', 'spawn_error') AS is_failed,
         outcome IN ('success', 'failure') AS is_finished
     FROM ai.ci_runs
-    WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
+    WHERE ts >= now() - toIntervalDay(least({days:UInt32} * 2, {retention:UInt32}))
 ),
 scoped_ci AS
 (
-    SELECT *, ts >= now() - toIntervalDay({days:UInt32}) AS is_current
+    SELECT *, ts >= now() - toIntervalDay(least({days:UInt32}, {retention:UInt32})) AS is_current
     FROM ci
     WHERE ({project:String} = '' OR project_key = {project:String})
         AND ({host:String} = '' OR host_key = {host:String})
