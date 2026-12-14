@@ -3,10 +3,11 @@ set -euo pipefail
 
 if [ "${1:-}" = ci ]; then
   shift
-  if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then
-    PATH="${PATH#"$AI_SETUP_RUNTIME_PATH":}"
-  fi
   exec "${AI_SETUP_CI_PYTHON:-python3}" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
+fi
+
+if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then
+  export PATH="$AI_SETUP_RUNTIME_PATH${PATH:+:$PATH}"
 fi
 
 AI_SETUP_DIR="${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}"

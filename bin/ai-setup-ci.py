@@ -18,6 +18,10 @@ import time
 SCHEMA = 1
 PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+CREDENTIAL = re.compile(
+    r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|AKIA[0-9A-Z]{16}|x(key|smtp)sib-[A-Za-z0-9-]{20,}|eyJ[A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}"
+)
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 PR_SET_PDEATHSIG = 1
 PR_SET_CHILD_SUBREAPER = 36
@@ -60,13 +64,33 @@ def original_environment():
         return dict(os.environb)
 
 
+def safe(value):
+    return bool(value) and LABEL.fullmatch(value) is not None and CREDENTIAL.search(value) is None
+
+
 def label(kind, value):
     if not value:
         return None
-    if LABEL.fullmatch(value):
+    if safe(value):
         return value
-    warn(f"ignoring {kind}: use 1-64 letters, digits, dot, dash or underscore")
+    warn(f"ignoring {kind}: use 1-64 letters, digits, dot, dash or underscore, and no credentials")
     return None
+
+
+def readable(descriptor, seconds):
+    poller = select.poll()
+    poller.register(descriptor, select.POLLIN)
+    return bool(poller.poll(max(0.0, seconds) * 1000))
+
+
+def run_unsupervised(command, environ):
+    for name in ("SIGPIPE", "SIGXFSZ"):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+    try:
+        os.execvpe(command[0], command, environ)
+    except OSError as error:
+        warn(f"cannot run command: {error.strerror}")
+        sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
 
 
 def parse_moment(text):
@@ -181,9 +205,7 @@ class Sentinel:
             return False
         deadline = time.monotonic() + GROUP_SIGNAL_WINDOW_SECONDS
         while True:
-            remaining = max(0.0, deadline - time.monotonic())
-            ready, _, _ = select.select([self.reader], [], [], remaining)
-            if not ready:
+            if not readable(self.reader, deadline - time.monotonic()):
                 return False
             received = os.read(self.reader, 64)
             if not received:
@@ -209,6 +231,7 @@ class Supervisor:
         self.environ = environ
         self.grace = grace
         self.received = []
+        self.degraded = False
         self.cancel_signal = None
         self.status = None
         self.cpu_user = 0.0
@@ -220,17 +243,19 @@ class Supervisor:
         self.left_running = 0
         self.can_walk = os.path.exists(f"/proc/self/task/{os.getpid()}/children")
 
-    def run(self):
+    def prepare(self):
         prctl(PR_SET_CHILD_SUBREAPER, 1)
-        wake_reader, wake_writer = os.pipe()
-        os.set_blocking(wake_reader, False)
+        self.wake_reader, wake_writer = os.pipe()
+        os.set_blocking(self.wake_reader, False)
         os.set_blocking(wake_writer, False)
         signal.set_wakeup_fd(wake_writer, warn_on_full_buffer=False)
         signal.signal(signal.SIGCHLD, lambda *_: None)
-        handled = [s for s in CANCEL_SIGNALS if signal.getsignal(s) != signal.SIG_IGN]
-        sentinel = Sentinel(handled)
-        for signum in handled:
+        self.signums = [s for s in CANCEL_SIGNALS if signal.getsignal(s) != signal.SIG_IGN]
+        self.sentinel = Sentinel(self.signums)
+        for signum in self.signums:
             signal.signal(signum, lambda number, _: self.received.append(number))
+
+    def run(self):
         try:
             early = len(self.received)
             process = subprocess.Popen(
@@ -239,13 +264,23 @@ class Supervisor:
                 close_fds=False,
                 preexec_fn=lambda: prctl(PR_SET_PDEATHSIG, signal.SIGTERM),
             )
-            self.supervise(process, sentinel, wake_reader, early)
+            try:
+                self.supervise(process, self.sentinel, self.wake_reader, early)
+            except Exception as error:
+                warn(f"supervision failed: {type(error).__name__}")
+                self.degraded = True
+                self.follow(process.pid)
             process.returncode = self.status
         finally:
-            sentinel.close()
+            self.sentinel.close()
             signal.set_wakeup_fd(-1)
-            os.close(wake_reader)
-            os.close(wake_writer)
+
+    def follow(self, child):
+        for signum in self.signums:
+            signal.signal(signum, lambda number, _: send_signal([child], number))
+        if self.status is None:
+            send_signal([child], self.received[-1]) if self.received else None
+            self.status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
 
     def reap(self, child):
         while True:
@@ -300,8 +335,7 @@ class Supervisor:
                 return
             if kill_at is not None and time.monotonic() >= kill_at:
                 send_signal(tree, signal.SIGKILL)
-            ready, _, _ = select.select([wake_reader], [], [], max(interval, cost * 20))
-            if ready:
+            if readable(wake_reader, max(interval, cost * 20)):
                 os.read(wake_reader, 512)
             interval = min(SAMPLE_SECONDS, interval * 1.5)
 
@@ -348,7 +382,7 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup"):
 
 def job_run_id(environ, run_id):
     inherited = environ.get("AI_SETUP_CI_JOB_RUN")
-    if inherited and LABEL.fullmatch(inherited):
+    if safe(inherited):
         return inherited
     if environ.get("GITHUB_RUN_ID"):
         parts = [environ.get(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "RUNNER_NAME")]
@@ -358,7 +392,7 @@ def job_run_id(environ, run_id):
 
 def identity(options, environ, run_id):
     parent = environ.get("AI_SETUP_CI_PARENT")
-    parent = parent if parent and LABEL.fullmatch(parent) else None
+    parent = parent if safe(parent) else None
     try:
         depth = int(environ.get("AI_SETUP_CI_DEPTH", "0")) if parent else 0
     except ValueError:
@@ -472,6 +506,11 @@ def cmd_run(options):
         grace = DEFAULT_GRACE_SECONDS
     supervisor = Supervisor(command, child_environ, grace)
     wrapper_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    try:
+        supervisor.prepare()
+    except Exception as error:
+        warn(f"running without metrics: {type(error).__name__}")
+        run_unsupervised(command, child_environ)
     io_before = read_io()
     clock = time.monotonic()
     spawn_error = None
@@ -484,6 +523,9 @@ def cmd_run(options):
         supervisor.status = 127 if isinstance(error, FileNotFoundError) else 126
         warn(f"cannot run command: {error.strerror}")
     status = supervisor.status
+    if supervisor.degraded:
+        warn("metrics not recorded")
+        exit_like(status)
     try:
         record["elapsed_seconds"] = round(time.monotonic() - clock, 4)
         io_after = read_io()

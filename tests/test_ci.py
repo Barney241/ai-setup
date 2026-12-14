@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import pty
+import resource
 import shutil
 import signal
 import subprocess
@@ -102,6 +103,51 @@ class RunTests(Case):
         self.assertEqual((cwd, seen), (expected_cwd, expected_env))
         self.assertEqual(sorted(added), ["AI_SETUP_CI_DEPTH", "AI_SETUP_CI_JOB_RUN", "AI_SETUP_CI_PARENT"])
         self.assertEqual(self.records()[0]["outcome"], "failure")
+
+    def test_exit_code_survives_many_inherited_descriptors(self):
+        def crowd():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+            null = os.open(os.devnull, os.O_RDONLY)
+            for fd in range(3, 1100):
+                os.dup2(null, fd)
+
+        result = self.ci("run", "--", "sh", "-c", "exit 42", preexec_fn=crowd, close_fds=False)
+        self.assertEqual((result.returncode, result.stderr), (42, ""))
+
+    def test_command_runs_when_supervision_breaks(self):
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('ci', sys.argv.pop(1))\n"
+            "ci = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(ci)\n"
+            "def broken(*args, **kwargs): raise ValueError('boom')\n"
+            "setattr(ci.Supervisor, sys.argv.pop(1), broken)\n"
+            "ci.main()\n"
+        )
+        for method in ("supervise", "prepare"):
+            with self.subTest(method=method):
+                result = subprocess.run(
+                    [sys.executable, str(driver), str(SCRIPT), method, "run", "--", "sh", "-c", "echo ran; exit 9"],
+                    env=self.env, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual((result.returncode, result.stdout), (9, "ran\n"), result.stderr)
+
+    def test_shell_front_end_leaves_an_unset_path_unset(self):
+        env = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable, "AI_SETUP_CI_SCRIPT": str(SCRIPT)}
+        probe = "import os; print(os.environ.get('PATH'))"
+        result = subprocess.run(
+            [shutil.which("bash"), str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-c", probe],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, "None\n"), result.stderr)
+
+    def test_credential_shaped_labels_are_dropped(self):
+        token = "ghp_" + "a1" * 20
+        result = self.ci("run", "--job", token, "--step", "AKIA" + "Q" * 16, "--", "true", env=dict(self.env, AI_SETUP_CI_PROJECT="sk-" + "z9" * 16))
+        record = self.records()[0]
+        self.assertEqual((result.returncode, record["job"], record["step"], record["project"]), (0, None, None, None))
+        self.assertNotIn(token, result.stderr + json.dumps(record))
 
     def test_stdin_passes_through(self):
         self.assertEqual(self.ci("run", "--", "cat", input="piped").stdout, "piped")
