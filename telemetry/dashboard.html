@@ -94,6 +94,7 @@ input[type="search"].field { max-width: 260px; }
 .status.good { color: var(--good); }
 .status.watch { color: var(--watch); }
 .status.poor { color: var(--poor); }
+#ci-tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .spark { width: 48px; height: 20px; flex: none; }
 .spread { display: grid; gap: 8px; margin-top: 6px; }
 .spread-head { display: grid; grid-template-columns: 62px 1fr 1fr; gap: 12px; color: var(--muted); font-size: 11.5px; font-weight: 500; padding: 0 4px 6px; border-bottom: 1px solid var(--line); }
@@ -200,6 +201,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
       <div class="segmented" id="metrics" role="group" aria-label="Chart metric"></div>
       <select class="field" id="filter-project" aria-label="Project"></select>
       <select class="field" id="filter-host" aria-label="Host"></select>
+      <select class="field" id="filter-job" aria-label="Job" hidden></select>
       <button class="ghost" id="clear" hidden>Clear filters</button>
     </div>
     <div id="error" hidden class="banner error" role="alert"></div>
@@ -437,6 +439,73 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
         <div class="scroll" id="t3"></div>
       </section>
     </div>
+    <div class="banner" id="ci-note" data-page="ci" hidden></div>
+    <section data-page="ci" hidden>
+      <div class="tiles" id="ci-tiles"></div>
+    </section>
+    <div class="columns" data-page="ci" hidden>
+      <section class="card">
+        <h2>Runs per day</h2>
+        <p class="note">Top-level commands by outcome.</p>
+        <div class="chart" id="ci-runs-chart"></div>
+        <div class="legend" id="ci-runs-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Duration per day</h2>
+        <p class="note">Runs that passed or failed.</p>
+        <div class="chart" id="ci-duration-chart"></div>
+        <div class="legend" id="ci-duration-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Queue time per day</h2>
+        <p class="note">Only runs whose caller supplied a queue time.</p>
+        <div class="chart" id="ci-queue-chart"></div>
+        <div class="legend" id="ci-queue-legend"></div>
+      </section>
+      <section class="card">
+        <h2>CPU time per day</h2>
+        <p class="note">User and system time of measured runs.</p>
+        <div class="chart" id="ci-cpu-chart"></div>
+        <div class="legend" id="ci-cpu-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Peak RSS per day</h2>
+        <p class="note">Largest sampled process tree.</p>
+        <div class="chart" id="ci-rss-chart"></div>
+        <div class="legend" id="ci-rss-legend"></div>
+      </section>
+      <section class="card">
+        <h2>Disk I/O per day</h2>
+        <p class="note">Bytes read from and written to disk.</p>
+        <div class="chart" id="ci-io-chart"></div>
+        <div class="legend" id="ci-io-legend"></div>
+      </section>
+    </div>
+    <section data-page="ci" class="card" hidden>
+      <h2>Slower than before</h2>
+      <p class="note">Median of passed runs against the same job and step in the prior window.</p>
+      <div class="scroll" id="ci-regressions"></div>
+    </section>
+    <section data-page="ci" class="card" hidden>
+      <h2>Jobs and steps</h2>
+      <p class="note">Largest total time first. Nested rows are shown on their own and are not part of the totals above. Click a row for its runs.</p>
+      <div class="scroll" id="ci-groups"></div>
+    </section>
+    <section data-page="ci" class="card" hidden>
+      <div class="top">
+        <div>
+          <h2>Breakdown</h2>
+          <p class="note">Top-level commands. Click a row to filter by it.</p>
+        </div>
+        <div class="segmented" id="ci-dimensions" role="group" aria-label="Break down by"></div>
+      </div>
+      <div class="scroll" id="ci-breakdown"></div>
+    </section>
+    <section data-page="ci" class="card" hidden>
+      <h2>Recent runs</h2>
+      <p class="note" id="ci-recent-count"></p>
+      <div class="scroll" id="ci-recent"></div>
+    </section>
   </main>
 </div>
 <dialog id="drawer" aria-labelledby="drawer-title">
@@ -462,6 +531,7 @@ const PAGES = [
   { id: "trends", label: "Trends", icon: ["M3 17l6-6 4 4 8-8", "M15 7h6v6"], sub: "All time, week by week", allTime: true },
   { id: "reliability", label: "Reliability", icon: ["M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", "M9 12l2 2 4-4"], sub: "Failures, guard blocks and permission decisions" },
   { id: "tasks", label: "Tasks", icon: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"], sub: "One row per session" },
+  { id: "ci", label: "CI & Performance", icon: ["M12 3a9 9 0 1 0 9 9", "M12 7v5l3 2", "M16 3h5v5"], sub: "Commands wrapped by ai-setup-ci on local and fleet hosts" },
   { id: "fleet", label: "Fleet", icon: ["M4 5h16v6H4z", "M4 13h16v6H4z", "M8 8h.01", "M8 16h.01"], sub: "Hosts, agents and T3 runs" },
 ];
 const AGENTS = [["", "All", "var(--previous)"], ["claude", "Claude", "var(--claude)"], ["codex", "Codex", "var(--codex)"], ["antigravity", "Antigravity", "var(--antigravity)"]];
@@ -504,6 +574,8 @@ const state = {
   host: initial.get("host") ?? "",
   agent: initial.get("agent") ?? "",
   session: initial.get("session") ?? "",
+  ci: { project: initial.get("ci_project") ?? "", host: initial.get("ci_host") ?? "", job: initial.get("ci_job") ?? "" },
+  ciDimension: "project",
   metric: "tokens",
   taskSearch: "",
 };
@@ -553,9 +625,10 @@ function drawIcon(svg, paths) {
   svg.replaceChildren(...paths.map((d) => svgNode("path", { d })));
 }
 
-function scopeParams(extra = {}) {
+function scopeParams(name, extra = {}) {
   const params = new URLSearchParams({ days: state.days });
-  ["project", "host", "agent"].forEach((field) => { if (state[field]) params.set(field, state[field]); });
+  const selected = name.startsWith("ci_") ? Object.entries(state.ci) : ["project", "host", "agent"].map((field) => [field, state[field]]);
+  selected.forEach(([field, value]) => { if (value) params.set(field, value); });
   Object.entries(extra).forEach(([field, value]) => params.set(field, value));
   return params;
 }
@@ -565,16 +638,20 @@ let loadController = new AbortController();
 let loadGeneration = 0;
 
 async function panel(name, extra, { abortable = false } = {}) {
-  const params = scopeParams(extra);
+  const params = scopeParams(name, extra);
   if (freshness.bypassCache) params.set("fresh", "1");
   const response = await fetch(`/api/${name}?${params}`, abortable ? { signal: loadController.signal } : {});
-  if (!response.ok) throw new Error(`${name}: ${await response.text()}`);
+  if (!response.ok) {
+    const reason = await response.text();
+    throw new Error(reason === "ci_view_missing" ? "CI data is not set up on this server: telemetry/schema.sql has not been applied." : `${name}: ${reason}`);
+  }
   freshness.oldestSeconds = Math.max(freshness.oldestSeconds, Number(response.headers.get("X-Data-Age")) || 0);
   return response.json();
 }
 
 function syncUrl() {
-  const params = scopeParams();
+  const params = scopeParams("");
+  Object.entries(state.ci).forEach(([field, value]) => { if (value) params.set(`ci_${field}`, value); });
   if (state.session) params.set("session", state.session);
   history.replaceState(null, "", `?${params}#${state.page}`);
 }
@@ -1282,7 +1359,9 @@ function renderTrends(rows) {
 }
 
 function emptyChart(id, text) {
-  document.getElementById(`${id}-chart`).replaceChildren(element("div", { className: "empty", textContent: text }));
+  const chart = document.getElementById(`${id}-chart`);
+  chart._spec = null;
+  chart.replaceChildren(element("div", { className: "empty", textContent: text }));
   document.getElementById(`${id}-legend`).replaceChildren();
 }
 
@@ -1738,22 +1817,42 @@ function renderChrome() {
   document.querySelectorAll("#agents button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.agent === state.agent)));
   document.querySelectorAll("#ranges button").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.days) === state.days)));
   document.querySelectorAll("#metrics button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.metric === state.metric)));
-  document.getElementById("clear").hidden = !(state.project || state.host);
-  document.getElementById("filter-project").value = state.project;
-  document.getElementById("filter-host").value = state.host;
+  document.getElementById("agents").hidden = state.page === "ci";
+  document.getElementById("clear").hidden = !Object.values(pageFilters()).some(Boolean);
+  fillFilters();
   syncUrl();
+}
+
+const filterOptions = { agents: [], ci: [] };
+
+function pageFilters() {
+  return state.page === "ci" ? state.ci : { project: state.project, host: state.host };
+}
+
+function setPageFilter(field, value) {
+  if (state.page === "ci") state.ci[field] = value;
+  else state[field] = value;
+  load();
+}
+
+function fillFilters() {
+  const rows = filterOptions[state.page === "ci" ? "ci" : "agents"];
+  const selected = pageFilters();
+  [["project", "All projects"], ["host", "All hosts"], ["job", "All jobs"]].forEach(([dimension, allLabel]) => {
+    const select = document.getElementById(`filter-${dimension}`);
+    select.hidden = !(dimension in selected);
+    if (select.hidden) return;
+    const values = rows.filter((row) => row.dimension === dimension).map((row) => row.value);
+    if (selected[dimension] && !values.includes(selected[dimension])) values.unshift(selected[dimension]);
+    select.replaceChildren(element("option", { value: "", textContent: allLabel }), ...values.map((value) => element("option", { value, textContent: value })));
+    select.value = selected[dimension];
+  });
 }
 
 async function loadFilters() {
   try {
-    const rows = await panel("filters");
-    [["project", "All projects"], ["host", "All hosts"]].forEach(([dimension, allLabel]) => {
-      const select = document.getElementById(`filter-${dimension}`);
-      const values = rows.filter((row) => row.dimension === dimension).map((row) => row.value);
-      if (state[dimension] && !values.includes(state[dimension])) values.unshift(state[dimension]);
-      select.replaceChildren(element("option", { value: "", textContent: allLabel }), ...values.map((value) => element("option", { value, textContent: value })));
-      select.value = state[dimension];
-    });
+    filterOptions.agents = await panel("filters");
+    fillFilters();
   } catch (error) {
     showError(error);
   }
@@ -1781,6 +1880,232 @@ function cardLoader(generation) {
       })
       .finally(() => { if (generation === loadGeneration) targets.forEach((target) => target.classList.remove("pending")); });
   };
+}
+
+const CI_MIN_SAMPLE = 5;
+const CI_REGRESSION_RATIO = 1.2;
+const CI_REGRESSION_SECONDS = 1;
+const CI_RECENT_RUNS = 25;
+const CI_DIMENSIONS = [["project", "Project"], ["job", "Job"], ["host", "Host"]];
+const CI_CHARTS = [
+  { id: "ci-runs", kind: "bars", format: formatCount, sample: "runs", series: [["Passed", "passed", "var(--good)"], ["Failed", "failed", "var(--critical)"], ["Cancelled", "cancelled", "var(--previous)"]] },
+  { id: "ci-duration", format: formatDuration, sample: "finished", series: [["p50", "p50_seconds", "var(--series-1)"], ["p95", "p95_seconds", "var(--series-2)"]] },
+  { id: "ci-queue", format: formatDuration, sample: "queue_measured", series: [["p50 queue", "p50_queue_seconds", "var(--series-3)"]] },
+  { id: "ci-cpu", kind: "bars", format: formatDuration, sample: "cpu_measured", series: [["CPU time", "cpu_total_seconds", "var(--series-1)"]] },
+  { id: "ci-rss", format: formatBytes, sample: "tree_rss_measured", series: [["Peak RSS", "peak_tree_rss_bytes", "var(--series-5)"]] },
+  { id: "ci-io", format: formatBytes, sample: "io_measured", series: [["Read", "read_total_bytes", "var(--series-1)"], ["Written", "write_total_bytes", "var(--series-2)"]] },
+];
+let ciBreakdownRows = [];
+
+function formatDuration(value) {
+  if (value == null) return "–";
+  if (value === 0) return "0 s";
+  return value < 1 ? `${Math.round(value * 1000)} ms` : formatSeconds(value);
+}
+
+function formatBytes(value) {
+  if (value == null) return "–";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const power = value < 1 ? 0 : Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
+  const scaled = value / 1024 ** power;
+  return `${scaled >= 100 || power === 0 ? Math.round(scaled) : scaled.toFixed(1)} ${units[power]}`;
+}
+
+function ciWindow(filterRows) {
+  const retention = Number(filterRows.find((row) => row.dimension === "retention")?.value);
+  return { retention, comparable: state.days * 2 <= retention };
+}
+
+function sampled(text, count, total) {
+  return element("div", {}, element("div", { textContent: text }), noteText(total == null ? `n=${formatCount(count)}` : `${formatCount(count)} of ${formatCount(total)}`));
+}
+
+function renderCiNote(filterRows) {
+  filterOptions.ci = filterRows;
+  if (state.page === "ci") fillFilters();
+  const { retention, comparable } = ciWindow(filterRows);
+  document.getElementById("ci-note").textContent = [
+    "Totals count top-level commands only, because nested runs are already inside their parent.",
+    "Durations cover runs that passed or failed, and pass rate leaves out cancelled runs.",
+    `Records are kept ${retention} days${state.days > retention ? ", so this range is cut short" : ""}.`,
+    comparable ? `Changes compare with the prior ${state.days} days.` : `No baseline: a comparison needs ${state.days * 2} days of records.`,
+  ].join(" ");
+}
+
+function ciTile(label, value, hint, delta) {
+  return element("div", { className: "tile ci-tile" },
+    element("div", { className: "label" }, element("span", { textContent: label })),
+    element("div", { className: "value", textContent: value }),
+    noteText(hint),
+    element("div", { className: "row" }, delta ?? ""));
+}
+
+function renderCiTiles(summary, filterRows) {
+  const host = document.getElementById("ci-tiles");
+  const { comparable } = ciWindow(filterRows);
+  const now = summary.find((row) => row.period === "current");
+  if (!now?.runs) {
+    host.replaceChildren(element("div", { className: "empty", textContent: now?.nested_runs
+      ? `Only nested runs match (${formatCount(now.nested_runs)}). Their parents are outside these filters or this window.`
+      : "No CI runs match. Wrap a command with ai-setup-ci run, then send the records with ai-setup-ci export." }));
+    return;
+  }
+  const then = (comparable && summary.find((row) => row.period === "previous")) || {};
+  const delta = (current, previous, better, usePoints) => comparable ? deltaNode(current, previous ?? null, better, usePoints) : element("span", { className: "delta", textContent: "no baseline" });
+  const passRate = (row) => ratio(row.passed, (row.passed ?? 0) + (row.failed ?? 0));
+  host.replaceChildren(
+    ciTile("Runs", formatCount(now.runs), `${(now.runs / state.days).toFixed(1)} per day · ${formatCount(now.job_runs)} job runs · ${formatCount(now.nested_runs)} nested not counted`, delta(now.runs, then.runs, "", false)),
+    ciTile("Pass rate", formatPercent(passRate(now)), `${formatCount(now.passed)} of ${formatCount(now.passed + now.failed)} passed · ${formatCount(now.cancelled)} cancelled`, delta(passRate(now), passRate(then), "up", true)),
+    ciTile("Duration p50", formatDuration(now.p50_seconds), `p95 ${formatDuration(now.p95_seconds)} · n=${formatCount(now.finished)}`, delta(now.p50_seconds, then.p50_seconds, "down", false)),
+    ciTile("Queue p50", formatDuration(now.p50_queue_seconds), `p95 ${formatDuration(now.p95_queue_seconds)} · ${formatCount(now.queue_measured)} of ${formatCount(now.runs)} report it`, delta(now.p50_queue_seconds, then.p50_queue_seconds, "down", false)),
+    ciTile("CPU time", formatDuration(now.cpu_total_seconds), `${formatCount(now.cpu_measured)} of ${formatCount(now.runs)} measured`),
+    ciTile("Peak RSS", formatBytes(now.peak_tree_rss_bytes), `sampled process tree, ${formatCount(now.tree_rss_measured)} of ${formatCount(now.runs)} · largest process ${formatBytes(now.peak_process_rss_bytes)}, ${formatCount(now.process_rss_measured)} of ${formatCount(now.runs)}`),
+    ciTile("Disk I/O", `${formatBytes(now.read_total_bytes)} read`, `${formatBytes(now.write_total_bytes)} written · ${formatCount(now.io_measured)} of ${formatCount(now.runs)} measured`),
+  );
+}
+
+function renderCiChart(chart, daily) {
+  const labels = dayList(state.days + 1, 0);
+  const byDay = new Map(daily.map((row) => [row.day, row]));
+  const series = chart.series.map(([name, field, color]) => ({ name, color, values: labels.map((day) => byDay.get(day)?.[field] ?? null) }));
+  if (series.every((line) => line.values.every((value) => value == null))) { emptyChart(chart.id, "Not measured in this window."); return; }
+  drawChart(document.getElementById(`${chart.id}-chart`), { kind: chart.kind, label: chart.id, labels, format: chart.format, series });
+  const sample = chart.sample === "runs" ? `n=${formatCount(sum(daily, "runs"))} runs` : `n=${formatCount(sum(daily, chart.sample))} of ${formatCount(sum(daily, "runs"))} runs`;
+  legend(document.getElementById(`${chart.id}-legend`), [...series.map(({ name, color }) => ({ name, color, block: chart.kind === "bars" })), { name: sample, color: "transparent" }]);
+}
+
+function ciName(row) {
+  return element("div", {},
+    element("span", {}, `${row.project} · ${row.job} · ${row.step}`,
+      row.phase === "(none)" ? "" : element("span", { className: "chip", textContent: row.phase }),
+      row.nested || row.depth ? element("span", { className: "chip", textContent: "nested" }) : ""));
+}
+
+function ciIo(row, readField, writeField) {
+  return row[readField] == null ? "–" : `${formatBytes(row[readField])} / ${formatBytes(row[writeField])}`;
+}
+
+function ciChange(row, comparable) {
+  if (!comparable) return "no baseline";
+  if (row.passed < CI_MIN_SAMPLE || row.previous_passed < CI_MIN_SAMPLE) return sampled("too few", `${row.passed} now, ${row.previous_passed} before`);
+  return element("div", {}, deltaNode(row.passed_p50_seconds, row.previous_passed_p50_seconds, "down", false), noteText(`${formatDuration(row.previous_passed_p50_seconds)} → ${formatDuration(row.passed_p50_seconds)}`));
+}
+
+function ciRegressed(row) {
+  return row.passed >= CI_MIN_SAMPLE && row.previous_passed >= CI_MIN_SAMPLE
+    && row.passed_p50_seconds >= row.previous_passed_p50_seconds * CI_REGRESSION_RATIO
+    && row.passed_p50_seconds - row.previous_passed_p50_seconds >= CI_REGRESSION_SECONDS;
+}
+
+function ciGroupColumns(comparable) {
+  return [
+    { title: "Project · job · step", wide: true, render: ciName, sort: (row) => `${row.project} ${row.job} ${row.step}` },
+    { title: "Runs", number: true, render: (row) => formatCount(row.runs), sort: (row) => row.runs },
+    { title: "Passed", number: true, render: (row) => sampled(formatPercent(ratio(row.passed, row.passed + row.failed)), row.passed, row.passed + row.failed), sort: (row) => ratio(row.passed, row.passed + row.failed) ?? -1 },
+    { title: "p50", number: true, render: (row) => sampled(formatDuration(row.p50_seconds), row.finished), sort: (row) => row.p50_seconds ?? -1 },
+    { title: "p95", number: true, render: (row) => formatDuration(row.p95_seconds), sort: (row) => row.p95_seconds ?? -1 },
+    { title: "Total time", number: true, render: (row) => formatDuration(row.total_seconds), sort: (row) => row.total_seconds ?? -1 },
+    { title: "Passed p50 change", number: true, render: (row) => ciChange(row, comparable), sort: (row) => ratio(row.passed_p50_seconds, row.previous_passed_p50_seconds) ?? -1 },
+    { title: "Queue p50", number: true, render: (row) => sampled(formatDuration(row.p50_queue_seconds), row.queue_measured, row.runs), sort: (row) => row.p50_queue_seconds ?? -1 },
+    { title: "CPU time", number: true, render: (row) => sampled(formatDuration(row.cpu_total_seconds), row.cpu_measured, row.runs), sort: (row) => row.cpu_total_seconds ?? -1 },
+    { title: "Peak RSS", number: true, render: (row) => sampled(formatBytes(row.peak_tree_rss_bytes), row.tree_rss_measured, row.runs), sort: (row) => row.peak_tree_rss_bytes ?? -1 },
+    { title: "Read / written", number: true, render: (row) => sampled(ciIo(row, "read_total_bytes", "write_total_bytes"), row.io_measured, row.runs), sort: (row) => row.read_total_bytes ?? -1 },
+  ];
+}
+
+function renderCiGroups(rows, filterRows) {
+  renderTable(document.getElementById("ci-groups"), "ci-groups", ciGroupColumns(ciWindow(filterRows).comparable), rows, { onRow: openCiGroup, empty: "No jobs match." });
+}
+
+function renderCiRegressions(rows, filterRows) {
+  const { comparable } = ciWindow(filterRows);
+  const slower = comparable ? rows.filter(ciRegressed).sort((left, right) => right.passed_p50_seconds / right.previous_passed_p50_seconds - left.passed_p50_seconds / left.previous_passed_p50_seconds) : [];
+  renderTable(document.getElementById("ci-regressions"), "ci-regressions", ciGroupColumns(comparable).filter((column) => ["Project · job · step", "Passed p50 change", "Runs"].includes(column.title)), slower, {
+    onRow: openCiGroup,
+    empty: comparable ? `No job or step is both 20% and 1 s slower. A comparison needs ${CI_MIN_SAMPLE} passed runs in each window.` : `No baseline: a comparison needs ${state.days * 2} days of records.`,
+  });
+}
+
+function renderCiBreakdown(rows) {
+  ciBreakdownRows = rows;
+  document.getElementById("ci-dimensions").replaceChildren(...CI_DIMENSIONS.map(([dimension, label]) => {
+    const button = element("button", { textContent: label, onclick: () => { state.ciDimension = dimension; renderCiBreakdown(ciBreakdownRows); } });
+    button.setAttribute("aria-pressed", String(state.ciDimension === dimension));
+    return button;
+  }));
+  const dimension = state.ciDimension;
+  renderTable(document.getElementById("ci-breakdown"), `ci-by-${dimension}`, [
+    { title: CI_DIMENSIONS.find(([id]) => id === dimension)[1], wide: true, render: (row) => row.value, sort: (row) => row.value },
+    { title: "Runs", number: true, render: (row) => formatCount(row.runs), sort: (row) => row.runs },
+    { title: "Passed", number: true, render: (row) => sampled(formatPercent(ratio(row.passed, row.passed + row.failed)), row.passed, row.passed + row.failed), sort: (row) => ratio(row.passed, row.passed + row.failed) ?? -1 },
+    { title: "p50", number: true, render: (row) => sampled(formatDuration(row.p50_seconds), row.finished), sort: (row) => row.p50_seconds ?? -1 },
+    { title: "p95", number: true, render: (row) => formatDuration(row.p95_seconds), sort: (row) => row.p95_seconds ?? -1 },
+    { title: "Queue p50", number: true, render: (row) => sampled(formatDuration(row.p50_queue_seconds), row.queue_measured, row.runs), sort: (row) => row.p50_queue_seconds ?? -1 },
+    { title: "CPU time", number: true, render: (row) => sampled(formatDuration(row.cpu_total_seconds), row.cpu_measured, row.runs), sort: (row) => row.cpu_total_seconds ?? -1 },
+    { title: "Peak RSS", number: true, render: (row) => sampled(formatBytes(row.peak_tree_rss_bytes), row.tree_rss_measured, row.runs), sort: (row) => row.peak_tree_rss_bytes ?? -1 },
+    { title: "Read / written", number: true, render: (row) => sampled(ciIo(row, "read_total_bytes", "write_total_bytes"), row.io_measured, row.runs), sort: (row) => row.read_total_bytes ?? -1 },
+  ], rows.filter((row) => row.dimension === dimension), { onRow: (row) => setPageFilter(dimension, row.value), empty: "No runs match." });
+}
+
+function ciOutcome(run) {
+  const detail = run.signal != null ? ` · signal ${run.signal}` : run.exit_code ? ` · exit ${run.exit_code}` : "";
+  return element("span", { className: run.outcome === "failure" || run.outcome === "spawn_error" ? "chip warn" : "chip", textContent: `${run.outcome}${detail}` });
+}
+
+function ciRunColumns() {
+  return [
+    { title: "When (UTC)", render: (run) => noteText(run.at), sort: (run) => run.at },
+    { title: "Run", wide: true, render: (run) => element("div", { style: `padding-left:${Math.min(run.depth, 6) * 14}px` }, ciName(run), noteText(run.host)), sort: (run) => `${run.job} ${run.step}` },
+    { title: "Outcome", render: ciOutcome, sort: (run) => run.outcome },
+    { title: "Queue", number: true, render: (run) => formatDuration(run.queue_seconds), sort: (run) => run.queue_seconds ?? -1 },
+    { title: "Duration", number: true, render: (run) => formatDuration(run.elapsed_seconds), sort: (run) => run.elapsed_seconds ?? -1 },
+    { title: "CPU time", number: true, render: (run) => formatDuration(run.cpu_seconds), sort: (run) => run.cpu_seconds ?? -1 },
+    { title: "Peak RSS", number: true, render: (run) => formatBytes(run.tree_rss_peak_bytes), sort: (run) => run.tree_rss_peak_bytes ?? -1 },
+    { title: "Read / written", number: true, render: (run) => ciIo(run, "read_bytes", "write_bytes"), sort: (run) => run.read_bytes ?? -1 },
+  ];
+}
+
+function shownOf(rows) {
+  const total = rows[0]?.total ?? 0;
+  return total > rows.length ? `${formatCount(total)} runs, ${rows.length} shown` : `${formatCount(total)} runs`;
+}
+
+function renderCiRecent(found) {
+  const rows = found.slice(0, CI_RECENT_RUNS);
+  document.getElementById("ci-recent-count").textContent = `${shownOf(rows)}, newest first, nested runs included. Click one for its whole job run.`;
+  renderTable(document.getElementById("ci-recent"), "ci-recent", ciRunColumns(), rows, { onRow: (run) => openCiJobRun(run.job_run_id), empty: "No runs match." });
+}
+
+async function openCiGroup(row) {
+  const title = `${row.job} · ${row.step}`;
+  openDrawer(title, "Loading runs", loadingRows());
+  try {
+    const runs = await panel("ci_runs", { project: row.project, job: row.job, step: row.step, kind: row.phase, name: row.nested ? "nested" : "top" });
+    const holder = element("div", { className: "scroll" });
+    renderTable(holder, "ci-group-runs", ciRunColumns(), runs, { onRow: (run) => openCiJobRun(run.job_run_id, () => openCiGroup(row)), empty: "No runs." });
+    openDrawer(title, `${row.project} · ${shownOf(runs)} in the last ${state.days} days`, [holder]);
+  } catch (error) { drawerError(error); }
+}
+
+function ciLimit(state, value, format) {
+  return state === "limited" ? format(value) : state === "unlimited" ? "unlimited" : "–";
+}
+
+async function openCiJobRun(jobRunId, back) {
+  openDrawer("Job run", "Loading", loadingRows(), back);
+  try {
+    const runs = await panel("ci_job_run", { name: jobRunId });
+    const top = runs.find((run) => !run.depth) ?? runs[0];
+    const holder = element("div", { className: "scroll" });
+    renderTable(holder, "ci-job-run", ciRunColumns(), runs, { empty: "No runs." });
+    openDrawer("Job run", `${jobRunId} · ${shownOf(runs)}`, top ? [
+      element("div", { className: "facts" },
+        fact("CPU limit", ciLimit(top.cpu_limit_state, top.cpu_limit_cores, (value) => `${value} cores`)),
+        fact("memory limit", ciLimit(top.memory_limit_state, top.memory_limit_bytes, formatBytes)),
+        fact("CPUs available", formatCount(top.cpus_available))),
+      holder,
+    ] : [holder], back);
+  } catch (error) { drawerError(error); }
 }
 
 const currentSummary = (rows) => rows.find((row) => row.period === "current") ?? {};
@@ -1819,6 +2144,15 @@ const loaders = {
   ],
   tasks: (card) => [
     card(["tasks"], ["tasks"], (rows) => { latestTasks = rows; renderTasks(); }),
+  ],
+  ci: (card) => [
+    card(["ci-note"], ["ci_filters"], renderCiNote),
+    card(["ci-tiles"], ["ci_summary", "ci_filters"], renderCiTiles),
+    ...CI_CHARTS.map((chart) => card([`${chart.id}-chart`], ["ci_daily"], (daily) => renderCiChart(chart, daily))),
+    card(["ci-regressions"], ["ci_groups", "ci_filters"], renderCiRegressions),
+    card(["ci-groups"], ["ci_groups", "ci_filters"], renderCiGroups),
+    card(["ci-breakdown"], ["ci_breakdown"], renderCiBreakdown),
+    card(["ci-recent"], ["ci_runs"], renderCiRecent),
   ],
   fleet: (card) => [
     card(["fleet"], ["fleet"], renderFleet),
@@ -1869,9 +2203,12 @@ function setup() {
     button.dataset.metric = key;
     return button;
   }));
-  document.getElementById("filter-project").onchange = (event) => setFilter("project", event.target.value);
-  document.getElementById("filter-host").onchange = (event) => setFilter("host", event.target.value);
-  document.getElementById("clear").onclick = () => { state.project = ""; state.host = ""; load(); };
+  ["project", "host", "job"].forEach((field) => { document.getElementById(`filter-${field}`).onchange = (event) => setPageFilter(field, event.target.value); });
+  document.getElementById("clear").onclick = () => {
+    if (state.page === "ci") state.ci = { project: "", host: "", job: "" };
+    else { state.project = ""; state.host = ""; }
+    load();
+  };
   document.getElementById("refresh").onclick = () => load(true);
   document.getElementById("task-search").oninput = (event) => { state.taskSearch = event.target.value; renderTasks(); };
   window.addEventListener("hashchange", () => { const page = location.hash.slice(1); if (PAGES.some((candidate) => candidate.id === page) && page !== state.page) { state.page = page; load(); } });
