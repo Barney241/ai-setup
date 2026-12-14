@@ -62,6 +62,14 @@ def signal_group(pid, signum):
         pass
 
 
+def unblock_interrupts():
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
+
+
+def valid_argv(argv):
+    return isinstance(argv, list) and all(isinstance(item, str) and "\0" not in item for item in argv)
+
+
 def set_handlers(handler):
     for signum in INTERRUPTS:
         signal.signal(signum, handler)
@@ -82,13 +90,21 @@ def stop_group(process):
 def execute(argv):
     if shutil.which(argv[0]) is None:
         return "missing-tool", None
+    signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     try:
         process = subprocess.Popen(
-            argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=2, start_new_session=True
+            argv,
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=2,
+            start_new_session=True,
+            preexec_fn=unblock_interrupts,
         )
-    except OSError:
+    except (OSError, ValueError):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
         return "unrunnable", None
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
         code = process.wait()
     except Interrupted:
         stop_group(process)
@@ -100,8 +116,8 @@ def execute(argv):
 def run_check(name, variable, argv, required):
     if not argv:
         status, code = ("unset", None) if required else ("skipped", None)
-    elif not (isinstance(argv, list) and all(isinstance(item, str) for item in argv)):
-        status, code = "invalid", None
+    elif not valid_argv(argv):
+        status, code, argv = "invalid", None, repr(argv)
     else:
         status, code = execute(argv)
     return {"name": name, "config": variable, "argv": argv, "status": status, "exit": code}
@@ -117,13 +133,13 @@ def verdict(checks):
 
 
 def show(argv):
-    return shlex.join(argv) if isinstance(argv, list) and all(isinstance(i, str) for i in argv) else repr(argv)
+    return shlex.join(argv) if valid_argv(argv) else repr(argv)
 
 
 def explain(as_json):
     plans = {
         mode: [
-            {"name": name, "config": variable, "argv": argv, "required": required}
+            {"name": name, "config": variable, "argv": argv if valid_argv(argv) else repr(argv), "required": required}
             for name, variable, argv, required in plan
         ]
         for mode, plan in PLANS.items()

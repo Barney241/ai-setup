@@ -151,11 +151,15 @@ class VerifyTemplate(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "unrunnable")
 
     def test_malformed_config_is_insufficient(self):
-        self.configure(QUICK='[["true"], ["true"]]')
-        result = self.verify("fast", "--json")
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "invalid")
-        self.assertEqual(self.verify("explain").returncode, 0)
+        for config in ('[["true"], ["true"]]', '[b"true"]', '["tr\\u0000ue"]', '"true"'):
+            with self.subTest(config=config):
+                self.script.write_text(TEMPLATE.read_text())
+                self.configure(QUICK=config)
+                result = self.verify("fast", "--json")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "invalid")
+                self.assertEqual(self.verify("explain").returncode, 0)
+                self.assertEqual(self.verify("explain", "--json").returncode, 0)
 
     def interrupt_stubborn(self, *signals):
         stubborn = (
