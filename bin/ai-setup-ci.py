@@ -21,6 +21,7 @@ PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CREDENTIAL = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{35}"
     r"|AKIA[0-9A-Z]{16}|x(key|smtp)sib-[A-Za-z0-9-]{20,}|eyJ[A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}"
 )
 OPAQUE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{20,}")
@@ -63,6 +64,14 @@ def store_dir(environ):
 
 
 def original_environment():
+    descriptor = os.environ.get("AI_SETUP_CI_ENVIRON_FD", "")
+    if descriptor.isdigit() and int(descriptor) > 2:
+        try:
+            with os.fdopen(int(descriptor), "rb") as handle:
+                entries = handle.read().split(b"\0")
+            return dict(entry.split(b"=", 1) for entry in entries if b"=" in entry)
+        except OSError:
+            pass
     try:
         with open("/proc/self/environ", "rb") as handle:
             entries = handle.read().split(b"\0")
@@ -71,8 +80,12 @@ def original_environment():
         return dict(os.environb)
 
 
+def credential_like(value):
+    return bool(CREDENTIAL.search(value) or OPAQUE.search(value))
+
+
 def safe(value):
-    return bool(value) and LABEL.fullmatch(value) is not None and not (CREDENTIAL.search(value) or OPAQUE.search(value))
+    return bool(value) and LABEL.fullmatch(value) is not None and not credential_like(value)
 
 
 def label(kind, value):
@@ -508,9 +521,6 @@ def cmd_run(options):
     record["started_at"] = round(started, 3)
     record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
     child_environ = dict(raw_environ)
-    for name in child_environ.pop(b"AI_SETUP_CI_ADDED_BY_SHELL", b"").split():
-        if name in (b"PATH", b"PWD", b"SHLVL"):
-            child_environ.pop(name, None)
     child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
     child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
     child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
@@ -687,7 +697,7 @@ def send(endpoint, payload):
 
 
 def cmd_export(options):
-    if not HOST.fullmatch(options.host) or CREDENTIAL.search(options.host):
+    if not HOST.fullmatch(options.host) or credential_like(options.host):
         sys.exit("ai-setup ci: --host must be a host name")
     directory = store_dir(os.environ)
     records, skipped = load_records(directory, 0)

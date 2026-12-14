@@ -4,15 +4,12 @@ set -euo pipefail
 if [ "${1:-}" = ci ]; then
   shift
   ai_setup_python="${AI_SETUP_CI_PYTHON:-$(command -v python3 || echo python3)}"
-  declare -A ai_setup_inherited=()
-  while IFS= read -r -d '' ai_setup_entry; do
-    [ -z "${ai_setup_entry%%=*}" ] || ai_setup_inherited["${ai_setup_entry%%=*}"]=1
-  done <"/proc/$$/environ"
-  ai_setup_added=""
-  for ai_setup_name in PATH PWD SHLVL; do
-    [ -n "${ai_setup_inherited[$ai_setup_name]:-}" ] || ai_setup_added="$ai_setup_added $ai_setup_name"
-  done
-  AI_SETUP_CI_ADDED_BY_SHELL="$ai_setup_added" exec "$ai_setup_python" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
+  unset AI_SETUP_CI_ENVIRON_FD
+  mapfile -d '' ai_setup_environ <"/proc/$$/environ"
+  if { exec {ai_setup_fd}< <(printf '%s\0' "${ai_setup_environ[@]}"); } 2>/dev/null; then
+    export AI_SETUP_CI_ENVIRON_FD="$ai_setup_fd"
+  fi
+  exec "$ai_setup_python" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
 fi
 
 if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then

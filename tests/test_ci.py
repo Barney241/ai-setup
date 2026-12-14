@@ -136,7 +136,8 @@ class RunTests(Case):
     def test_shell_front_end_hands_the_environment_over_unchanged(self):
         base = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable, "AI_SETUP_CI_SCRIPT": str(SCRIPT)}
         probe = "import json,sys; print(json.dumps(sorted(e.split('=')[0] + '=' + e.split('=', 1)[1] for e in open('/proc/self/environ').read().split(chr(0)) if e and not e.startswith(('_=', 'AI_SETUP_CI_')))))"
-        for extra in ({}, {"PATH": "/no-such-path"}, {"PATH": "", "SHLVL": "3", "PWD": str(ROOT)}):
+        rewritten = {"PATH": "", "SHLVL": "3", "PWD": "/not/the/cwd", "OLDPWD": "/not/a/directory", "IFS": "x", "UID": "nobody", "PPID": "0"}
+        for extra in ({}, {"PATH": "/no-such-path"}, rewritten):
             with self.subTest(extra=extra):
                 env = dict(base, **extra)
                 front = 'export PATH="$PATH"; source "$0" "$@"'
@@ -169,10 +170,10 @@ class RunTests(Case):
         for token in ("npm_" + "a1B2" * 9, "glpat-" + "x9Y8z7" * 4, "4f9a2c1e" * 4):
             with self.subTest(token=token[:4]):
                 self.ci("run", "--step", token, "--", "true")
-                self.assertIsNone(self.records()[-1]["step"])
+                self.assertEqual({r["step"] for r in self.records()}, {None})
         self.ci("run", "--job", "integration-tests-linux", "--step", "py3.12-unit", "--", "true")
         self.assertIn(("integration-tests-linux", "py3.12-unit"), {(r["job"], r["step"]) for r in self.records()})
-        for host in (str(self.tmp), "npm_" + "a1B2" * 9):
+        for host in (str(self.tmp), "npm_" + "a1B2" * 9, "glpat-" + "x9Y8z7" * 4, "glpat-" + "abcd-" * 5, "4f9a2c1e" * 4):
             result = self.ci("export", "--dry-run", "--host", host)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn(host, result.stdout + result.stderr)

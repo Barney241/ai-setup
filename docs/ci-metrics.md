@@ -90,7 +90,7 @@ Both group by `project`, `job`, `step`, `phase` and `nested`, and give the same 
 
 ## Export
 
-`ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name).
+`ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name and pass the same token filter as labels).
 It sends nothing on its own; `ci run` never touches the network.
 
 - Exported runs get an `.exported` marker and are skipped next time. `--all` resends them.
