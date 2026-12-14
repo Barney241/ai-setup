@@ -134,6 +134,30 @@ class VerifyTemplate(unittest.TestCase):
             self.assertEqual(result.returncode, 2, args)
             self.assertIn("usage:", result.stderr)
 
+    def test_unstartable_command_is_insufficient(self):
+        broken = self.project / "broken.sh"
+        broken.write_text("#!/no/such/interpreter\n")
+        broken.chmod(0o755)
+        self.configure(QUICK=argv("./broken.sh"))
+        result = self.verify("fast", "--json")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "unrunnable")
+
+    def test_interrupt_kills_process_that_ignores_term(self):
+        stubborn = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        (self.project / "stubborn.py").write_text(stubborn)
+        self.configure(QUICK=argv(PYTHON, "stubborn.py"))
+        process = subprocess.Popen([str(self.script), "fast"], cwd=self.project, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(process.stderr.readline().strip(), "ready")
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+
     def test_interrupt_stops_descendants(self):
         pidfile = self.project / "grandchild.pid"
         hang = (
