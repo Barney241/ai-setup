@@ -29,7 +29,7 @@ RUN_ID = re.compile(r"[0-9a-f]{32}")
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 SHORTAGES = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN)
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-NAME = "ai-setup-ci"
+WRAPPER_NAME = b"ai-setup-ci:run"
 PR_SET_PDEATHSIG = 1
 PR_SET_NAME = 15
 PR_SET_CHILD_SUBREAPER = 36
@@ -38,6 +38,7 @@ GROUP_SIGNAL_WINDOW_SECONDS = 0.1
 DEFAULT_GRACE_SECONDS = 10.0
 FIRST_SAMPLE_SECONDS = 0.01
 SAMPLE_SECONDS = 0.2
+FOLLOW_SECONDS = 0.05
 EXPORT_BATCH = 500
 SENT_MARKERS = ("exported", "partial")
 INHERITED_SIGCHLD = signal.getsignal(signal.SIGCHLD)
@@ -71,14 +72,14 @@ def prepare_child():
 
 def process_name(pid):
     try:
-        with open(f"/proc/{pid}/comm") as handle:
-            return handle.read().rstrip("\n")
+        with open(f"/proc/{pid}/comm", "rb") as handle:
+            return handle.read().rstrip(b"\n")
     except OSError:
         return None
 
 
 def forwardable(tree):
-    wrappers = {pid for pid in tree if process_name(pid) == NAME}
+    wrappers = {pid for pid in tree if process_name(pid) == WRAPPER_NAME}
 
     def owned_by_nested_wrapper(pid):
         parent = tree[pid][0]
@@ -254,7 +255,7 @@ class Sentinel:
         finally:
             os._exit(0)
 
-    def saw(self, signum):
+    def saw(self, signum, still_pending=0):
         if self.reader is None:
             return False
         deadline = time.monotonic() + GROUP_SIGNAL_WINDOW_SECONDS
@@ -266,6 +267,13 @@ class Sentinel:
                 return False
             self.unmatched += received
         self.unmatched.remove(signum)
+        while readable(self.reader, 0):
+            received = os.read(self.reader, 64)
+            if not received:
+                break
+            self.unmatched += received
+        while self.unmatched.count(signum) > still_pending:
+            self.unmatched.remove(signum)
         return True
 
     def close(self):
@@ -311,6 +319,7 @@ class Supervisor:
         self.sentinel = Sentinel(self.signums)
         for signum in self.signums:
             signal.signal(signum, lambda number, _: self.received.append(number))
+        prctl(PR_SET_NAME, WRAPPER_NAME)
 
     def run(self):
         try:
@@ -341,10 +350,30 @@ class Supervisor:
 
     def follow(self, child):
         for signum in self.signums:
-            signal.signal(signum, lambda number, _: send_signal([child], number))
-        if self.status is None:
-            send_signal([child], self.received[-1]) if self.received else None
-            self.status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+            signal.signal(signum, lambda number, _: (self.received.append(number), send_signal([child], number)))
+        if self.status is not None:
+            return
+        if self.received:
+            send_signal([child], self.received[-1])
+        kill_at = None
+        while True:
+            pid, status = os.waitpid(child, os.WNOHANG)
+            if pid:
+                break
+            if self.received:
+                kill_at = kill_at or time.monotonic() + self.grace
+            if kill_at is not None and time.monotonic() >= kill_at:
+                self.kill_all(child)
+            time.sleep(FOLLOW_SECONDS)
+        self.status = os.waitstatus_to_exitcode(status)
+
+    def kill_all(self, child):
+        try:
+            excluded = {self.sentinel.pid} if self.sentinel.pid else set()
+            send_signal(descendants(process_table(), os.getpid(), excluded), signal.SIGKILL)
+        except Exception:
+            pass
+        send_signal([child], signal.SIGKILL)
 
     def reap(self, child):
         while True:
@@ -383,7 +412,7 @@ class Supervisor:
         while True:
             while handled < len(self.received):
                 signum = self.received[handled]
-                grouped = sentinel.saw(signum) and handled >= early
+                grouped = sentinel.saw(signum, self.received[handled + 1 :].count(signum)) and handled >= early
                 handled += 1
                 self.cancel_signal = self.cancel_signal or signum
                 kill_at = kill_at or time.monotonic() + self.grace
@@ -413,6 +442,10 @@ def read_io():
         return None
 
 
+def unescaped(field):
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field)
+
+
 def mounted_root(mount_point, mounts):
     found = "/"
     try:
@@ -420,8 +453,8 @@ def mounted_root(mount_point, mounts):
             for line in handle:
                 left, _, right = line.partition(" - ")
                 fields = left.split()
-                if len(fields) > 4 and fields[4] == mount_point and right.split()[:1] == ["cgroup2"]:
-                    found = fields[3]
+                if len(fields) > 4 and unescaped(fields[4]) == mount_point and right.split()[:1] == ["cgroup2"]:
+                    found = unescaped(fields[3])
     except OSError:
         pass
     return found
@@ -584,26 +617,28 @@ def cmd_run(options):
     if not command:
         sys.exit("usage: ai-setup-ci run [--job J] [--step S] [--phase P] -- command [args...]")
     raw_environ = original_environment()
-    environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
-    record = identity(options, environ, os.urandom(16).hex())
-    unavailable = {}
-    started = time.time()
-    record["started_at"] = round(started, 3)
-    record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
     child_environ = dict(raw_environ)
-    child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
-    child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
-    child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
-    grace = grace_seconds(environ.get("AI_SETUP_CI_GRACE_SECONDS"))
-    supervisor = Supervisor(command, child_environ, grace)
-    wrapper_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    supervisor = None
     try:
+        environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
+        record = identity(options, environ, os.urandom(16).hex())
+        unavailable = {}
+        started = time.time()
+        record["started_at"] = round(started, 3)
+        record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
+        child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
+        child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
+        child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
+        supervisor = Supervisor(command, child_environ, grace_seconds(environ.get("AI_SETUP_CI_GRACE_SECONDS")))
+        wrapper_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         supervisor.prepare()
+        io_before = read_io()
+        clock = time.monotonic()
     except Exception as error:
         warn(f"running without metrics: {type(error).__name__}")
-        run_unsupervised(command, child_environ)
-    io_before = read_io()
-    clock = time.monotonic()
+        if supervisor and supervisor.sentinel:
+            supervisor.release()
+        run_unsupervised(command, child_environ, supervisor.received if supervisor else ())
     spawn_error = None
     try:
         supervisor.run()
@@ -619,6 +654,7 @@ def cmd_run(options):
             warn(f"cannot run command: {error.strerror}")
         else:
             warn(f"running without metrics: {type(error).__name__}")
+            supervisor.release()
             run_unsupervised(command, child_environ, supervisor.received)
     status = supervisor.status
     if supervisor.degraded:
@@ -649,11 +685,11 @@ def identifier(value):
 
 
 def whole(value):
-    return type(value) is int and value >= 0
+    return type(value) is int and 0 <= value < 2**63
 
 
 def amount(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    return type(value) in (int, float) and 0 <= value < 1e15
 
 
 def name(value):
@@ -665,9 +701,12 @@ def one_of(*choices):
 
 
 def reasons(value):
-    return isinstance(value, dict) and all(key in FIELDS and name(reason) for key, reason in value.items())
+    return isinstance(value, dict) and all(key in FIELDS and isinstance(reason, str) and reason in REASONS for key, reason in value.items())
 
 
+REASONS = frozenset(
+    {"nested_run", "not_supplied", "invalid_timestamp", "out_of_range", "below_wrapper_floor", "proc_unreadable", "never_sampled", "proc_io_unreadable"}
+)
 FIELDS = {
     "schema": lambda value: type(value) is int and value == SCHEMA,
     "run_id": identifier,
@@ -888,7 +927,6 @@ def parse(argv):
 
 
 def main():
-    prctl(PR_SET_NAME, NAME.encode())
     options = parse(sys.argv[1:])
     options.handler(options)
 

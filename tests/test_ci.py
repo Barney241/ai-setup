@@ -137,7 +137,7 @@ class RunTests(Case):
         self.ci("run", "--step", "honest", "--", "true")
         honest = self.records()[0]
         token = "ghp_" + "a1" * 20
-        changes = ({"step": token}, {"depth": "1"}, {"elapsed_seconds": float("nan")}, {"outcome": token}, {"unavailable": {"read_bytes": token}}, {"run_id": "../escape"})
+        changes = ({"step": token}, {"unavailable": {"read_bytes": "fake-private-value"}}, {"elapsed_seconds": 10**400}, {"depth": "1"}, {"elapsed_seconds": float("nan")}, {"outcome": token}, {"unavailable": {"read_bytes": token}}, {"run_id": "../escape"})
         for number, change in enumerate(changes):
             record = dict(honest, run_id=f"{number:032x}", **{k: v for k, v in change.items() if k != "run_id"})
             record.update({k: v for k, v in change.items() if k == "run_id"})
@@ -147,7 +147,7 @@ class RunTests(Case):
         report = json.loads(self.ci("report", "--json").stdout)
         payload = self.ci("export", "--dry-run").stdout
         self.assertEqual((report["skipped_records"], sum(row["runs"] for row in report["rows"])), (len(changes), 2))
-        for text in (token, "/private/path", "argv", "escape"):
+        for text in (token, "fake-private-value", "/private/path", "argv", "escape"):
             self.assertNotIn(text, payload)
 
     def test_unusable_grace_periods_fall_back_to_the_default(self):
@@ -158,14 +158,14 @@ class RunTests(Case):
     def test_command_runs_when_supervision_breaks(self):
         driver = self.tmp / "driver.py"
         driver.write_text(
-            "import importlib.machinery, importlib.util, sys\n"
+            "import functools, importlib.machinery, importlib.util, sys\n"
             "loader = importlib.machinery.SourceFileLoader('ci', sys.argv.pop(1))\n"
             "ci = importlib.util.module_from_spec(importlib.util.spec_from_loader('ci', loader))\n"
             "loader.exec_module(ci)\n"
             "failure = {'ValueError': ValueError, 'MemoryError': MemoryError, 'OSError': OSError}[sys.argv.pop(1)]\n"
             "def broken(*args, **kwargs): raise failure('boom')\n"
-            "owner, method = sys.argv.pop(1).split('.')\n"
-            "setattr(getattr(ci, owner), method, broken)\n"
+            "*path, method = sys.argv.pop(1).split('.')\n"
+            "setattr(functools.reduce(getattr, path, ci), method, broken)\n"
             "ci.main()\n"
         )
         cases = (
@@ -174,11 +174,20 @@ class RunTests(Case):
             ("MemoryError", "Supervisor.run"),
             ("MemoryError", "subprocess.Popen"),
             ("OSError", "Sentinel.close"),
+            ("MemoryError", "read_io"),
+            ("MemoryError", "identity"),
+        )
+        job = (
+            "import os, sys\n"
+            "print('ran', flush=True)\n"
+            "try: os.waitpid(-1, os.WNOHANG); print('inherited a child')\n"
+            "except ChildProcessError: pass\n"
+            "sys.exit(9)\n"
         )
         for failure, target in cases:
             with self.subTest(target=target):
                 result = subprocess.run(
-                    [sys.executable, str(driver), str(SCRIPT), failure, target, "run", "--", "sh", "-c", "echo ran; exit 9"],
+                    [sys.executable, str(driver), str(SCRIPT), failure, target, "run", "--", sys.executable, "-I", "-c", job],
                     env=self.env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual((result.returncode, result.stdout), (9, "ran\n"), result.stderr)
@@ -319,6 +328,10 @@ class SentinelTests(Case):
         sentinel.reader, sentinel.unmatched = reader, bytearray()
         os.write(writer, bytes([signal.SIGHUP, signal.SIGTERM]))
         self.assertEqual([sentinel.saw(signal.SIGTERM), sentinel.saw(signal.SIGHUP), sentinel.saw(signal.SIGTERM)], [True, True, False])
+        os.write(writer, bytes([signal.SIGTERM, signal.SIGTERM]))
+        self.assertEqual([sentinel.saw(signal.SIGTERM), sentinel.saw(signal.SIGTERM)], [True, False])
+        os.write(writer, bytes([signal.SIGTERM, signal.SIGTERM]))
+        self.assertEqual([sentinel.saw(signal.SIGTERM, 1), sentinel.saw(signal.SIGTERM)], [True, True])
 
 
 class CancellationTests(Case):
@@ -362,6 +375,47 @@ class CancellationTests(Case):
         outer.send_signal(signal.SIGTERM)
         outer.wait(timeout=30)
         self.assertEqual((self.tmp / "grandchild").read_text().split(), [str(int(signal.SIGTERM))])
+
+    def test_descendants_of_oddly_named_processes_are_still_signalled(self):
+        counter = self.tmp / "counter.py"
+        counter.write_text(COUNTER)
+        for number, comm in enumerate((b"ai-setup-ci", b"\xff")):
+            with self.subTest(comm=comm):
+                role = f"grandchild{number}"
+                parent = (
+                    "import ctypes, signal, subprocess, sys\n"
+                    f"ctypes.CDLL(None).prctl(15, {comm!r})\n"
+                    "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+                    "subprocess.Popen([sys.executable, *sys.argv[1:]], start_new_session=True).wait()\n"
+                )
+                process = self.spawn("run", "--", sys.executable, "-I", "-c", parent, str(counter), str(self.tmp), role)
+                self.addCleanup(process.wait)
+                wait_for(lambda: (self.tmp / f"{role}.pid").exists())
+                time.sleep(0.2)
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=30)
+                self.assertEqual((self.tmp / role).read_text().split(), [str(int(signal.SIGTERM))])
+
+    def test_cancellation_is_enforced_when_supervision_breaks(self):
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            "import sys\n"
+            "from importlib.machinery import SourceFileLoader\n"
+            "ci = SourceFileLoader('ci', sys.argv.pop(1)).load_module()\n"
+            "def broken(*args, **kwargs): raise ValueError('boom')\n"
+            "ci.Supervisor.supervise = broken\n"
+            "ci.main()\n"
+        )
+        ready = self.tmp / "ready"
+        stubborn = f"import pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path({str(ready)!r}).touch(); time.sleep(60)"
+        env = dict(self.env, AI_SETUP_CI_GRACE_SECONDS="0.2")
+        process = subprocess.Popen(
+            [sys.executable, str(driver), str(SCRIPT), "run", "--", sys.executable, "-I", "-c", stubborn], env=env, stderr=subprocess.DEVNULL
+        )
+        self.addCleanup(process.wait)
+        wait_for(ready.exists)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=20), -signal.SIGKILL)
 
     def test_stubborn_grandchild_is_killed_after_grace(self):
         marker = self.tmp / "pid"
@@ -490,6 +544,8 @@ class LimitTests(Case):
         return ci.cgroup_limits(str(root), str(self.tmp / "membership"), str(self.tmp / "mounts"))
 
     def test_partial_mounts_read_the_leaf_and_never_claim_unlimited(self):
+        spaced = self.limits({"cpu.max": "200000 100000", "memory.max": "268435456"}, "0::/some job\n", "/some\\040job")
+        self.assertEqual(spaced, {"cpu": ("limited", 2.0), "memory": ("limited", 268435456)})
         capped = self.limits({"cpu.max": "200000 100000", "memory.max": "268435456"}, "0::/outer/leaf\n", "/outer/leaf")
         self.assertEqual(capped, {"cpu": ("limited", 2.0), "memory": ("limited", 268435456)})
         open_ended = self.limits({"cpu.max": "max 100000", "memory.max": "max"}, "0::/outer/leaf\n", "/outer/leaf")
