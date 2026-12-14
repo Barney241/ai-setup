@@ -1,31 +1,4 @@
-#!/usr/bin/env -S bash -p
-if [[ ${1:-} == ci ]]; then
-  set -euo pipefail
-  shift
-  ai_setup_python="${AI_SETUP_CI_PYTHON:-$(command -v python3 || echo python3)}"
-  unset AI_SETUP_CI_ENVIRON_FD
-  mapfile -d '' ai_setup_environ <"/proc/$$/environ"
-  if { exec {ai_setup_fd}< <(printf '%s\0' "${ai_setup_environ[@]}"); } 2>/dev/null; then
-    export AI_SETUP_CI_ENVIRON_FD="$ai_setup_fd"
-  fi
-  exec "$ai_setup_python" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
-fi
-
-if [[ ${1:-} == --ai-setup-startup-done ]]; then
-  shift
-elif [[ $- == *p* ]]; then
-  ai_setup_environ=()
-  ai_setup_restore=(/usr/bin/env -i --)
-  ai_setup_next=(bash "$0")
-  if { mapfile -d '' ai_setup_environ <"/proc/$$/environ"; } 2>/dev/null; then
-    for ai_setup_entry in "${ai_setup_environ[@]}"; do
-      [[ $ai_setup_entry != ?*=* ]] || ai_setup_restore+=("$ai_setup_entry")
-    done
-    exec "${ai_setup_restore[@]}" "${ai_setup_next[@]}" --ai-setup-startup-done "$@"
-  fi
-  set +p
-  exec "${ai_setup_next[@]}" --ai-setup-startup-done "$@"
-fi
+#!/usr/bin/env bash
 set -euo pipefail
 
 AI_SETUP_DIR="${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}"
@@ -91,10 +64,6 @@ usage: ai-setup <command>
                   list the extra Claude accounts and who each is signed in as
   stack <up|use|done|down|ls|logs|reap|install-reaper> [name]
                   shared dev stacks that outlive the session that started them
-  ci run [--job J] [--step S] [--phase P] [--project N] -- <command>
-                  run a CI step and record what it cost
-  ci report [--days N] [--json] | ci export [--dry-run]
-                  summarise recorded steps, or send them to telemetry
   prune-worktrees [--dry-run] [--repo <path>] [--include-merged-dirty] [-v]
                   safely remove merged/closed worktrees under ~/.t3/worktrees
   project [scan|up|status|capture|park|resume|adopt] ...

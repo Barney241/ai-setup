@@ -3,6 +3,8 @@
 let
   cfg = config.programs.ai-setup;
 
+  aiSetupScript = pkgs.callPackage ./package.nix { };
+
   playwrightChromium = pkgs.runCommand "playwright-chromium" { } ''
     ln -s ${pkgs.playwright-driver.browsers}/chromium-*/chrome-linux64/chrome $out
   '';
@@ -23,7 +25,16 @@ let
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = "${playwrightChromium}";
   };
 
-  aiSetup = pkgs.callPackage ./package.nix { environmentDefaults = aiSetupEnv // playwrightEnv; };
+  aiSetupCi = pkgs.callPackage ./ci.nix { };
+
+  aiSetup = pkgs.symlinkJoin {
+    name = "ai-setup";
+    paths = [ aiSetupScript ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/ai-setup ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "--set-default ${name} ${lib.escapeShellArg value}") (aiSetupEnv // playwrightEnv))}
+    '';
+  };
 
   toolchain = with pkgs; [ gh git jq python3 ripgrep (pkgs.callPackage ./shots.nix { }).shots ];
 
@@ -137,7 +148,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ aiSetup ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
+    home.packages = [ aiSetup aiSetupCi ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
 
     home.sessionVariables = aiSetupEnv // playwrightEnv;
 

@@ -3,26 +3,28 @@
 Wrap each CI step to learn what it costs, without changing what it does.
 
 ```sh
-ai-setup ci run --job unit --step go-test --phase test -- go test ./...
-ai-setup ci report --days 14
-ai-setup ci export
+ai-setup-ci run --job unit --step go-test --phase test -- go test ./...
+ai-setup-ci report --days 14
+ai-setup-ci export
 ai-setup report ci 14
 ```
 
-A runner without a checkout can use the package: `nix run github:Barney241/ai-setup -- ci run -- make test`.
-It needs Linux with `/proc`.
-The packaged `ai-setup` does not read `BASH_ENV` itself for `ci`: a Bash job reads it once, as it would without the wrapper, and other jobs not at all.
+`ai-setup-ci` is its own Python program. It does not go through `ai-setup` or a shell, so shell startup files such as `BASH_ENV` affect only a job that reads them itself.
+In a checkout it is `bin/ai-setup-ci`; the Home Manager module installs it next to `ai-setup`.
+A runner without a checkout can use the package: `nix run github:Barney241/ai-setup#ai-setup-ci -- run -- make test`.
+It needs Linux with `/proc` and Python 3.
+`ai-setup report ci` is the existing telemetry report command.
 
-## `ci run`
+## `run`
 
 - stdin, stdout, stderr, inherited file descriptors, the working directory and the environment go to the command unchanged. The only additions are `AI_SETUP_CI_JOB_RUN`, `AI_SETUP_CI_PARENT` and `AI_SETUP_CI_DEPTH`, which link nested runs.
-- When file descriptors, processes or memory run short, the command replaces `ci run` and no record is written.
-- The exit code is the command's. If the command dies from a signal, `ci run` dies from the same one. A command that cannot start gives 127 or 126.
+- When file descriptors, processes or memory run short, the command replaces `ai-setup-ci run` and no record is written.
+- The exit code is the command's. If the command dies from a signal, `ai-setup-ci run` dies from the same one. A command that cannot start gives 127 or 126.
 - A metrics failure prints a warning and never changes the exit status. If supervision itself cannot start or breaks, the command still runs or is still waited for, without metrics.
 
 | Option | Environment fallback | Value |
 |---|---|---|
-| `--job` | `AI_SETUP_CI_JOB`, `GITHUB_JOB` | label |
+| `--job` | `AI_SETUP_CI_JOB` | label |
 | `--step` | `AI_SETUP_CI_STEP` | label |
 | `--project` | `AI_SETUP_CI_PROJECT` | label |
 | `--phase` | `AI_SETUP_CI_PHASE` | `setup`, `build`, `test`, `lint`, `package`, `deploy`, `other` |
@@ -37,11 +39,11 @@ A step is identified by `project`, `job` and `step`: name your steps, or they ar
 
 `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` are passed on, unless they were already ignored.
 
-- Sent to `ci run` alone: every process below it gets the signal once.
-- Sent to its process group, such as Ctrl-C in a terminal: the group already has it, so only processes that left the group get it from `ci run`. A short-lived helper process in the group tells the two apart.
-- `ci run` then waits for the whole tree and kills what is left after `AI_SETUP_CI_GRACE_SECONDS` (default 10).
+- Sent to `ai-setup-ci run` alone: every process below it gets the signal once.
+- Sent to its process group, such as Ctrl-C in a terminal: the group already has it, so only processes that left the group get it from `ai-setup-ci run`. A short-lived helper process in the group tells the two apart.
+- `ai-setup-ci run` then waits for the whole tree and kills what is left after `AI_SETUP_CI_GRACE_SECONDS` (default 10).
 - After a normal exit, background processes the step started are left running and counted in `processes_left_running`.
-- `SIGKILL` of `ci run` cannot be caught: the direct child gets `SIGTERM`, deeper processes may survive, and no record is written.
+- `SIGKILL` of `ai-setup-ci run` cannot be caught: the direct child gets `SIGTERM`, deeper processes may survive, and no record is written.
 - A signal sent to the group in the milliseconds while the command is starting can be missed. The grace period then ends it.
 
 ## Record
@@ -52,15 +54,15 @@ Records hold no command, arguments, paths, environment or output. Nothing prunes
 | Field | Kind | Meaning |
 |---|---|---|
 | `schema` | | `1`. Readers skip versions they do not know. |
-| `run_id` | identity | unique per `ci run` |
-| `job_run_id` | identity | shared by nested runs; on GitHub Actions also by the steps of one job, as a hash of run, attempt, job and runner |
+| `run_id` | identity | unique per `ai-setup-ci run` |
+| `job_run_id` | identity | shared by nested runs |
 | `parent_run_id`, `depth` | identity | nesting |
 | `project`, `job`, `step`, `phase` | identity | labels |
 | `started_at` | exact | epoch seconds |
 | `queue_seconds` | supplied | start minus `--queued-at` |
 | `elapsed_seconds` | exact | monotonic clock |
 | `outcome` | | `success`, `failure`, `cancelled`, `spawn_error` |
-| `exit_code`, `signal`, `cancel_signal` | exact | command status, and the signal `ci run` received |
+| `exit_code`, `signal`, `cancel_signal` | exact | command status, and the signal `ai-setup-ci run` received |
 | `cpu_user_seconds`, `cpu_system_seconds` | exact for reaped processes | kernel accounting of every process that was waited for |
 | `max_process_rss_bytes` | exact | largest single process, not the sum. Unknown when smaller than the wrapper itself. |
 | `tree_rss_peak_bytes`, `rss_samples` | **sampled** | highest sum of resident memory seen, sampled every 0.2 s or slower. Misses short peaks and counts shared pages once per process. |
@@ -83,7 +85,7 @@ Both reports keep them on separate rows with `nested = 1`.
 
 ## Reports
 
-`ci report` reads local records; `ai-setup report ci` reads the telemetry store.
+`ai-setup-ci report` reads local records; `ai-setup report ci` reads the telemetry store.
 Both group by `project`, `job`, `step`, `phase` and `nested`, and give the same columns.
 
 - `*_measured` says how many runs the figure beside it covers. A figure nobody measured shows as `?` or `null`.
@@ -91,8 +93,8 @@ Both group by `project`, `job`, `step`, `phase` and `nested`, and give the same 
 
 ## Export
 
-`ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name and pass the same token filter as labels).
-It sends nothing on its own; `ci run` never touches the network.
+`ai-setup-ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name and pass the same token filter as labels).
+It sends nothing on its own; `ai-setup-ci run` never touches the network.
 
 - Exported runs get an `.exported` marker and are skipped next time. `--all` resends them.
 - `ai.ci_runs` keeps one row per `run_id`, so a resend or a retry cannot double count.
@@ -101,7 +103,7 @@ It sends nothing on its own; `ci run` never touches the network.
 
 ## Contract for later consumers
 
-- **Test adapters** run under `ci run` and may write their own records keyed by the `job_run_id` and `parent_run_id` they find in `AI_SETUP_CI_JOB_RUN` and `AI_SETUP_CI_PARENT`. They must not repeat the resource figures.
+- **Test adapters** run under `ai-setup-ci run` and may write their own records keyed by the `job_run_id` and `parent_run_id` they find in `AI_SETUP_CI_JOB_RUN` and `AI_SETUP_CI_PARENT`. They must not repeat the resource figures.
 - **A scheduler** reads `ai.ci_runs`. It should treat `null` as unknown, use `outcome = 'success'` rows for sizing, take memory from `tree_rss_peak_bytes` with headroom, and CPU from `cores_used` of runs whose limits did not throttle them.
 - **A dashboard** reads `ai.ci_runs` and filters `depth = 0` for totals.
 

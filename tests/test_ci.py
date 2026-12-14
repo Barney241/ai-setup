@@ -1,5 +1,6 @@
 import gzip
 import http.server
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -16,12 +17,12 @@ import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "bin" / "ai-setup-ci.py"
+SCRIPT = ROOT / "bin" / "ai-setup-ci"
 FIXTURES = ROOT / "tests" / "ci" / "runs.json"
 
-spec = importlib.util.spec_from_file_location("ai_setup_ci", SCRIPT)
-ci = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ci)
+loader = importlib.machinery.SourceFileLoader("ai_setup_ci", str(SCRIPT))
+ci = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(ci)
 
 COUNTER = """
 import os, pathlib, signal, subprocess, sys, time
@@ -117,10 +118,10 @@ class RunTests(Case):
     def test_command_runs_when_supervision_breaks(self):
         driver = self.tmp / "driver.py"
         driver.write_text(
-            "import importlib.util, sys\n"
-            "spec = importlib.util.spec_from_file_location('ci', sys.argv.pop(1))\n"
-            "ci = importlib.util.module_from_spec(spec)\n"
-            "spec.loader.exec_module(ci)\n"
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('ci', sys.argv.pop(1))\n"
+            "ci = importlib.util.module_from_spec(importlib.util.spec_from_loader('ci', loader))\n"
+            "loader.exec_module(ci)\n"
             "def broken(*args, **kwargs): raise ValueError('boom')\n"
             "setattr(ci.Supervisor, sys.argv.pop(1), broken)\n"
             "ci.main()\n"
@@ -133,22 +134,27 @@ class RunTests(Case):
                 )
                 self.assertEqual((result.returncode, result.stdout), (9, "ran\n"), result.stderr)
 
-    def test_shell_front_end_hands_the_environment_over_unchanged(self):
-        base = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable, "AI_SETUP_CI_SCRIPT": str(SCRIPT)}
-        probe = "import json,sys; print(json.dumps(sorted(e.split('=')[0] + '=' + e.split('=', 1)[1] for e in open('/proc/self/environ').read().split(chr(0)) if e and not e.startswith(('_=', 'AI_SETUP_CI_')))))"
-        rewritten = {"PATH": "", "SHLVL": "3", "PWD": "/not/the/cwd", "OLDPWD": "/not/a/directory", "IFS": "x", "UID": "nobody", "PPID": "0"}
-        for extra in ({}, {"PATH": "/no-such-path"}, rewritten):
+    @unittest.skipUnless(os.path.exists("/usr/bin/env"), "needs /usr/bin/env")
+    def test_executable_hands_the_environment_over_unchanged(self):
+        base = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "PATH": self.env["PATH"]}
+        probe = "import json; print(json.dumps(dict(e.split('=', 1) for e in open('/proc/self/environ').read().split(chr(0)) if e and not e.startswith(('_=', 'AI_SETUP_CI_')))))"
+        rewritten = {"SHLVL": "3", "PWD": "/not/the/cwd", "OLDPWD": "/not/a/directory", "IFS": "x", "UID": "nobody", "PPID": "0", "LANG": "C"}
+        for extra in ({}, rewritten):
             with self.subTest(extra=extra):
                 env = dict(base, **extra)
-                front = 'export PATH="$PATH"; source "$0" "$@"'
-                result = subprocess.run(
-                    [shutil.which("bash"), "--norc", "-c", front, str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-I", "-c", probe],
-                    env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
-                )
+                result = subprocess.run([str(SCRIPT), "run", "--", sys.executable, "-I", "-c", probe], env=env, cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                seen = dict(e.split("=", 1) for e in json.loads(result.stdout))
+                seen = json.loads(result.stdout)
                 seen.pop("LC_CTYPE", None)
-                self.assertEqual(seen, dict({"HOME": str(self.tmp)}, **extra))
+                expected = {k: v for k, v in env.items() if not k.startswith("AI_SETUP_CI_")}
+                self.assertEqual(seen, expected)
+
+    def test_hosted_ci_variables_are_not_collected(self):
+        env = dict(self.env, GITHUB_RUN_ID="4242", GITHUB_JOB="hosted-job", RUNNER_NAME="hosted-runner")
+        self.ci("run", "--", "true", env=env)
+        record = self.records()[0]
+        self.assertEqual((record["job_run_id"], record["job"]), (record["run_id"], None))
+        self.assertNotIn("hosted", json.dumps(record))
 
     def test_exit_code_survives_descriptor_shortage(self):
         for free in range(2, 9):
@@ -218,7 +224,7 @@ class RunTests(Case):
     def test_record_and_payload_hold_no_arguments_paths_environment_or_output(self):
         work = self.tmp / "CANARY-dir"
         work.mkdir()
-        env = dict(self.env, TOKEN="CANARY-env", GITHUB_RUN_ID="1", GITHUB_JOB="build", GITHUB_REPOSITORY="CANARY/repo")
+        env = dict(self.env, TOKEN="CANARY-env", AI_SETUP_CI_JOB="build", GITHUB_RUN_ID="1", GITHUB_JOB="CANARY-job", GITHUB_REPOSITORY="CANARY/repo")
         self.ci("run", "--", "sh", "-c", "echo CANARY-out; echo CANARY-err >&2", "CANARY-arg", env=env, cwd=work)
         payload = self.ci("export", "--dry-run", "--host", "h", env=env).stdout
         stored = "".join(p.read_text() for p in self.store.iterdir())
@@ -345,71 +351,45 @@ class CancellationTests(Case):
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
-def entry_points():
-    built = {name: os.environ.get(f"AI_SETUP_TEST_{name.upper()}") for name in ("package", "configured")}
-    if any(built.values()):
-        return {name: (path, {"package": 1, "configured": 2}[name]) for name, path in built.items() if path}
-    return {"source": (str(ROOT / "bin" / "ai-setup"), 1)}
-
-
 INHERITED = (
     {},
     {"AI_SETUP_REEXEC": "1"},
     {"SHELLOPTS": "braceexpand:hashall"},
     {"SHELLOPTS": "privileged"},
+    {"PWD": "/not/the/cwd", "OLDPWD": "/not/a/directory"},
     {"PATH": None, "SHELL": "/bin/sh"},
-    {"AI_SETUP_RUNTIME_PATH": "/inherited", "BASH_FUNC_printf%%": "() { echo hijacked; }"},
+    {"BASH_FUNC_printf%%": "() { echo hijacked; }"},
 )
 
 
-class StartupFileTests(Case):
-    def setUp(self):
-        super().setUp()
-        self.work = self.tmp / "work"
-        self.work.mkdir()
-        self.count = self.tmp / "count"
-        self.startup = self.tmp / "startup.sh"
-        self.startup.write_text(f"echo x >>{self.count}\necho STARTUP\ncd /\n")
-        self.shell_env = {
-            "PATH": self.env["PATH"], "HOME": str(self.tmp), "PWD": str(self.work), "SHLVL": "1", "BASH_ENV": str(self.startup),
-            "MARKER": "kept", "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable,
-            "AI_SETUP_CI_SCRIPT": str(SCRIPT),
-        }
-
-    def observe(self, argv, extra):
-        self.count.write_text("")
-        env = {key: value for key, value in dict(self.shell_env, **extra).items() if value is not None}
-        result = subprocess.run(argv, env=env, cwd=self.work, input="", capture_output=True, text=True, timeout=60)
-        output = [line for line in result.stdout.splitlines() if not line.startswith(("AI_SETUP_CI_PARENT=", "AI_SETUP_CI_JOB_RUN=", "AI_SETUP_CI_DEPTH=", "_="))]
-        return result.returncode, sorted(output), result.stderr, len(self.count.read_text().split())
-
-    def test_startup_file_affects_the_job_exactly_as_without_the_wrapper(self):
+class ParityTests(Case):
+    def test_bash_and_other_jobs_behave_as_without_the_wrapper(self):
+        built = os.environ.get("AI_SETUP_TEST_CI")
+        command = [built] if built else [sys.executable, "-IS", str(SCRIPT)]
+        work = self.tmp / "work"
+        work.mkdir()
+        count = self.tmp / "count"
+        startup = self.tmp / "startup.sh"
+        startup.write_text(f'echo x >>{count}\necho "STARTUP $# $*"\nexport AI_SETUP_DIR="${{AI_SETUP_DIR:-/from-startup}}"\ncd /\n')
+        base = {"PATH": self.env["PATH"], "HOME": str(self.tmp), "PWD": str(work), "SHLVL": "1", "BASH_ENV": str(startup), "AI_SETUP_CI_DIR": str(self.store)}
         jobs = {
             "not bash": [sys.executable, "-I", "-c", "import os; print(os.getcwd()); print(*(f'{k}={v}' for k, v in os.environ.items() if k != 'LC_CTYPE'), sep=chr(10)); raise SystemExit(3)"],
-            "bash": [shutil.which("bash"), "-c", "pwd; echo PWD=$PWD; echo MARKER=$MARKER; exit 3"],
+            "bash": [shutil.which("bash"), "-c", "pwd; echo PWD=$PWD; echo DIR=$AI_SETUP_DIR; echo ARGS=$# $*; exit 3"],
         }
-        for entry, (binary, _) in entry_points().items():
-            for name, job in jobs.items():
-                for extra in INHERITED:
-                    with self.subTest(entry=entry, job=name, extra=extra):
-                        direct = self.observe(job, extra)
-                        self.assertEqual(self.observe([binary, "ci", "run", "--", *job], extra), direct)
-                        self.assertEqual(direct[0], 3)
 
-    def test_other_commands_start_as_they_did_before(self):
-        for entry, (binary, startups) in entry_points().items():
+        def observe(argv, env):
+            count.write_text("")
+            result = subprocess.run(argv, env=env, cwd=work, input="", capture_output=True, text=True, timeout=60)
+            output = sorted(line for line in result.stdout.splitlines() if not line.startswith(("AI_SETUP_CI_PARENT=", "AI_SETUP_CI_JOB_RUN=", "AI_SETUP_CI_DEPTH=", "_=")))
+            return result.returncode, output, result.stderr, len(count.read_text().split())
+
+        for name, job in jobs.items():
             for extra in INHERITED:
-                with self.subTest(entry=entry, extra=extra):
-                    code, output, _, seen = self.observe([binary, "path"], extra)
-                    expected = 0 if extra.get("SHELLOPTS") == "privileged" else startups
-                    self.assertEqual((code, seen, output.count("STARTUP")), (0, expected, expected))
-
-    def test_startup_file_fallback_wins_over_the_default_directory(self):
-        self.startup.write_text('export AI_SETUP_DIR="${AI_SETUP_DIR:-/from-startup}"\n')
-        for entry, (binary, _) in entry_points().items():
-            for extra, expected in (({}, "/from-startup"), ({"AI_SETUP_REEXEC": "1"}, "/from-startup"), ({"AI_SETUP_DIR": "/explicit"}, "/explicit")):
-                with self.subTest(entry=entry, extra=extra):
-                    self.assertEqual(self.observe([binary, "path"], extra)[:2], (0, [expected]))
+                with self.subTest(job=name, extra=extra):
+                    env = {key: value for key, value in dict(base, **extra).items() if value is not None}
+                    direct = observe(job, env)
+                    self.assertEqual(observe([*command, "run", "--", *job], env), direct)
+                    self.assertEqual(direct[0], 3)
 
 
 class TreeTests(Case):
