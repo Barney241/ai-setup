@@ -25,6 +25,9 @@ with open(os.path.join(home, "calls.log"), "a") as log:
 if scenario.get("rate_limited") and args[1:2] != ["rate_limit"]:
     sys.stderr.write("gh: API rate limit exceeded for user ID 1 (HTTP 403)\\n")
     sys.exit(1)
+if scenario.get("rate_limited_graphql") and args[:2] == ["api", "graphql"]:
+    sys.stderr.write("gh: API rate limit exceeded for user ID 1 (HTTP 403)\\n")
+    sys.exit(1)
 if args[:2] == ["api", "user"]:
     print(scenario["me"])
 elif args[:2] == ["api", "rate_limit"]:
@@ -36,26 +39,29 @@ elif "search/issues" in args:
 elif args[:2] == ["api", "graphql"] and any("p0:" in a for a in args):
     query = next(a for a in args if a.startswith("query="))
     data = {}
-    for alias, owner, name, number in re.findall(r'(p\\d+): repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{pullRequest\\(number:(\\d+)\\)', query):
+    for alias, number, selection in re.findall(r'(p\\d+): repository\\([^)]*\\)\\{pullRequest\\(number:(\\d+)\\)\\{([^}]*)\\}', query):
         pr = scenario["prs"].get(number)
-        data[alias] = {"pullRequest": {k: pr[k] for k in ("updatedAt", "headRefOid", "state")} if pr else None}
+        data[alias] = {"pullRequest": {k: pr[k] for k in selection.split() if k in pr} if pr else None}
     print(json.dumps({"data": data}))
+    if any(value["pullRequest"] is None for value in data.values()):
+        sys.stderr.write("gh: GraphQL: Could not resolve to a PullRequest\\n")
+        sys.exit(1)
 elif args[:2] == ["api", "graphql"]:
     fields = {a.split("=")[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
     number = fields["number"]
-    print(json.dumps({"data": {"repository": {"pullRequest": scenario["prs"][number]}}}))
+    print(json.dumps({"data": {"repository": {"pullRequest": scenario["prs"].get(number)}}}))
 else:
     sys.stderr.write("fake gh: unexpected " + " ".join(args) + "\\n")
     sys.exit(1)
 '''
 
 
-def pull_request(number, updated_at, head="aaa", reviews=(), author="alice", comments=()):
+def pull_request(number, updated_at, head="aaa", reviews=(), author="alice", comments=(), state="OPEN"):
     return {
         "url": f"https://github.com/xtad/app/pull/{number}",
         "title": f"PR {number}",
         "isDraft": False,
-        "state": "OPEN",
+        "state": state,
         "headRefOid": head,
         "updatedAt": updated_at,
         "author": {"login": author},
@@ -167,8 +173,43 @@ class ReviewQueueCache(Harness):
         self.reset_calls()
         items = self.queue("--cached")
         self.assertEqual(items[0]["status"], "new")
+        self.assertTrue(items[0]["changed"])
         self.assertEqual(self.count("api graphql pr"), 1)
         self.assertEqual(self.count("api graphql batch"), 0)
+
+    def test_a_new_head_with_an_unchanged_timestamp_is_refetched(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.queue("--cached")
+        self.touch(1, "2026-12-14T10:00:00Z", head="bbb")
+        items = self.queue("--cached")
+        self.assertEqual(items[0]["head"], "bbb")
+        self.assertTrue(items[0]["changed"])
+
+    def test_a_pr_closed_without_a_new_timestamp_is_dropped(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.queue("--cached")
+        self.touch(1, "2026-12-14T10:00:00Z", state="CLOSED")
+        self.assertEqual(self.queue("--cached"), [])
+
+    def test_a_pr_that_cannot_be_resolved_does_not_discard_the_others(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.add(2, "2026-12-14T10:00:00Z")
+        self.queue("--cached")
+        del self.scenario["prs"]["2"]
+        self.save_scenario()
+        self.reset_calls()
+        items = self.queue("--cached")
+        self.assertEqual([i["number"] for i in items], [1])
+        self.assertEqual(self.count("api graphql pr"), 1)
+
+    def test_malformed_legacy_entries_are_ignored(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        url = "https://github.com/xtad/app/pull/1"
+        (self.home / "queue.json").write_text(json.dumps({
+            url: ["new", "aaa"], "https://github.com/xtad/app/pull/2": ["new"], "https://github.com/xtad/app/pull/3": None}))
+        items = self.queue("--cached")
+        self.assertEqual([i["number"] for i in items], [1])
+        self.assertFalse(items[0]["changed"])
 
     def test_without_cached_every_run_fetches_everything(self):
         self.add(1, "2026-12-14T10:00:00Z")
@@ -220,12 +261,13 @@ class ReviewQueueCache(Harness):
 class Webhook:
     def __init__(self):
         self.bodies = []
-        bodies = self.bodies
+        self.statuses = []
+        bodies, statuses = self.bodies, self.statuses
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                self.send_response(202)
+                self.send_response(statuses.pop(0) if statuses else 202)
                 self.end_headers()
 
             def log_message(self, *args):
@@ -249,9 +291,9 @@ class ReviewPoll(Harness):
         self.hook_file.write_text(self.webhook.url)
         self.backoff = self.home / "backoff"
 
-    def poll(self):
+    def poll(self, *args):
         return subprocess.run([str(POLL), "--webhook-file", str(self.hook_file), "--state-file", str(self.home / "poll.json"),
-                               "--backoff-file", str(self.backoff)],
+                               "--backoff-file", str(self.backoff), *args],
                               capture_output=True, text=True, env=self.env)
 
     def test_new_pr_triggers_once_and_idle_polls_stay_cheap(self):
@@ -300,14 +342,60 @@ class ReviewPoll(Harness):
         self.scenario["rate_limited"] = True
         self.scenario["rate_limit"] = {
             "core": {"remaining": 4000, "reset": now + 3000},
-            "search": {"remaining": 0, "reset": now + 30},
+            "search": {"remaining": 0, "reset": now + 300},
             "code_search": {"remaining": 0, "reset": now + 3600},
         }
         self.save_scenario()
         self.poll()
         until = float(self.backoff.read_text())
-        self.assertGreater(until, now + 30)
-        self.assertLess(until, now + 120)
+        self.assertGreater(until, now + 250)
+        self.assertLess(until, now + 400)
+
+    def test_rate_limit_on_the_freshness_check_backs_off_before_any_pr_fetch(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.poll()
+        self.touch(1, "2026-12-14T10:30:00Z", head="bbb")
+        self.scenario["rate_limited_graphql"] = True
+        self.scenario["rate_limit"] = {"graphql": {"remaining": 0, "reset": int(time.time()) + 600}}
+        self.save_scenario()
+        self.reset_calls()
+        result = self.poll()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("backing off", result.stdout)
+        self.assertTrue(self.backoff.exists())
+        self.assertEqual(self.count("api graphql pr"), 0)
+
+    def test_a_failed_webhook_is_retried_on_the_next_poll(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.webhook.statuses.append(503)
+        failed = self.poll()
+        self.assertEqual(failed.returncode, 2)
+        retried = self.poll()
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(len(self.webhook.bodies), 2)
+        self.assertEqual(self.webhook.bodies[0], self.webhook.bodies[1])
+
+    def test_an_unclearable_backoff_does_not_consume_the_trigger(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.backoff.mkdir()
+        self.assertEqual(self.poll().returncode, 2)
+        self.backoff.rmdir()
+        self.poll()
+        self.assertEqual(len(self.webhook.bodies), 1)
+
+    def test_a_non_finite_backoff_file_is_discarded(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.backoff.write_text("inf")
+        result = self.poll()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.webhook.bodies), 1)
+        self.assertFalse(self.backoff.exists())
+
+    def test_dry_run_keeps_an_expired_backoff_file(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        self.backoff.write_text(str(int(time.time()) - 10))
+        self.poll("--dry-run")
+        self.assertTrue(self.backoff.exists())
 
     def test_rate_limit_without_a_known_reset_uses_the_fallback(self):
         self.add(1, "2026-12-14T10:00:00Z")

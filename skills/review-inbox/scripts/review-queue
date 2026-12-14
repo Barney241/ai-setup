@@ -55,7 +55,8 @@ def fetch(url):
     owner, name, number = parse_url(url)
     out = gh("api", "graphql", "-f", f"query={PR_QUERY}", "-F", f"owner={owner}",
              "-F", f"name={name}", "-F", f"number={number}")
-    return owner, name, number, json.loads(out)["data"]["repository"]["pullRequest"]
+    repository = json.loads(out)["data"]["repository"] or {}
+    return owner, name, number, repository.get("pullRequest")
 
 
 FRESHNESS_CHUNK = 50
@@ -70,18 +71,25 @@ def freshness_query(urls):
     return "query{" + " ".join(fields) + "}"
 
 
+def freshness_data(chunk):
+    result = subprocess.run(["gh", "api", "graphql", "-f", f"query={freshness_query(chunk)}"],
+                            capture_output=True, text=True)
+    try:
+        return json.loads(result.stdout)["data"] or {}
+    except (ValueError, KeyError, TypeError):
+        message = result.stderr.strip() or result.stdout.strip()
+        if RATE_LIMITED.search(message):
+            raise RuntimeError(f"gh api graphql: {message}")
+        return {}
+
+
 def live_freshness(urls):
     live = {}
     for start in range(0, len(urls), FRESHNESS_CHUNK):
         chunk = urls[start:start + FRESHNESS_CHUNK]
-        try:
-            data = json.loads(gh("api", "graphql", "-f", f"query={freshness_query(chunk)}"))["data"]
-        except RuntimeError as err:
-            if RATE_LIMITED.search(str(err)):
-                raise
-            continue
+        data = freshness_data(chunk)
         for index, url in enumerate(chunk):
-            pull = ((data.get(f"p{index}") or {}).get("pullRequest"))
+            pull = (data.get(f"p{index}") or {}).get("pullRequest")
             if pull:
                 live[url] = pull
     return live
@@ -173,10 +181,11 @@ def load_state(path):
         raw = json.loads(path.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return {"me": None, "prs": {}}
-    if isinstance(raw, dict) and "prs" in raw:
-        return raw
+    if isinstance(raw, dict) and isinstance(raw.get("prs"), dict):
+        return {"me": raw.get("me"), "prs": {url: entry for url, entry in raw["prs"].items() if isinstance(entry, dict)}}
     legacy = raw if isinstance(raw, dict) else {}
-    return {"me": None, "prs": {url: {"status": pair[0], "head": pair[1]} for url, pair in legacy.items()}}
+    return {"me": None, "prs": {url: {"status": pair[0], "head": pair[1]} for url, pair in legacy.items()
+                                if isinstance(pair, list) and len(pair) >= 2}}
 
 
 def save_state(path, state):
@@ -186,9 +195,9 @@ def save_state(path, state):
 
 def cached_item(entry, live, max_age, now):
     item = entry.get("item")
-    if not item or not live:
+    if not item or not live or live["state"] != "OPEN":
         return None
-    if (item.get("updated_at"), item["head"]) != (live["updatedAt"], live["headRefOid"]):
+    if (item.get("updated_at"), item.get("head")) != (live["updatedAt"], live["headRefOid"]):
         return None
     if now - entry.get("fetched_at", 0) >= max_age:
         return None
@@ -216,7 +225,7 @@ def resolve_items(urls, previous, use_cache, max_age, me):
     with ThreadPoolExecutor(max_workers=6) as pool:
         fetched = list(pool.map(fetch, misses))
     for url, data in zip(misses, fetched):
-        if data[3]["state"] == "OPEN":
+        if data[3] and data[3]["state"] == "OPEN":
             entries[url] = {"item": classify(me, *data), "fetched_at": now}
     return entries
 
@@ -251,10 +260,11 @@ def main():
     entries = resolve_items(urls, previous, args.cached, args.max_age, me)
 
     ranked = sorted(entries.items(), key=lambda pair: (ORDER[pair[1]["item"]["status"]], pair[1]["item"]["repo"], pair[1]["item"]["number"]))
+    history = previous["prs"] if previous["me"] in (None, me) else {}
     items = []
     for url, entry in ranked:
         item = entry["item"]
-        before = previous["prs"].get(url, {})
+        before = history.get(url, {})
         items.append({**item, "changed": (before.get("status"), before.get("head")) != (item["status"], item["head"])})
     save_state(args.state_file, {"me": me, "prs": {
         url: {"status": entry["item"]["status"], "head": entry["item"]["head"],

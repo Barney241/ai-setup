@@ -47,7 +47,7 @@ def exhausted_until():
 
 def backoff_remaining(path):
     try:
-        return float(path.read_text().strip()) - time.time()
+        return int(path.read_text().strip()) - time.time()
     except (OSError, ValueError):
         return 0
 
@@ -76,6 +76,8 @@ def main():
     if remaining > 0:
         print(f"review-poll: GitHub rate limit, backing off for {int(remaining // 60) + 1} more minute(s)")
         return 0
+    if not args.dry_run:
+        args.backoff_file.unlink(missing_ok=True)
     previous = args.state_file.read_text() if args.state_file.exists() else None
     try:
         items = queue(args.state_file)
@@ -87,7 +89,6 @@ def main():
         reason = str(err).splitlines()[0][:120]
         print(f"review-poll: GitHub rate limit, backing off for {int((until - time.time()) // 60) + 1} minute(s): {reason}")
         return 0
-    args.backoff_file.unlink(missing_ok=True)
     due = [i["url"] for i in items if i["changed"] and i["status"] in NEEDS_REVIEW]
 
     def restore():
