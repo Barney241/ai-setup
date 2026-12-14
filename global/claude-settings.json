@@ -31,7 +31,12 @@
       "Bash(ai-setup hub*)"
     ],
     "deny": [
-      "Read(~/.config/agent-vault/**)"
+      "Read(~/.config/agent-vault/**)",
+      "Artifact",
+      "ReportFindings",
+      "ScheduleWakeup",
+      "EnterWorktree",
+      "ExitWorktree"
     ]
   },
   "sandbox": {

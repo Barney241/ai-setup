@@ -12,9 +12,9 @@
         "auth": "auth-token",
         "endpoint": "custom"
       },
-      "input_total_median": 24373,
-      "loaded_estimate": 21354,
-      "deferred_estimate": 13000,
+      "input_total_median": 21583,
+      "loaded_estimate": 18554,
+      "deferred_estimate": 11000,
       "tools": [
         "Bash",
         "CronCreate",
@@ -22,14 +22,10 @@
         "CronList",
         "DesignSync",
         "Edit",
-        "EnterWorktree",
-        "ExitWorktree",
         "ListAgents",
         "Monitor",
         "NotebookEdit",
         "Read",
-        "ReportFindings",
-        "ScheduleWakeup",
         "SendMessage",
         "Skill",
         "Task",
@@ -85,7 +81,7 @@
         "ci-digest"
       ],
       "measured_on": {
-        "head": "0443266ffecb",
+        "head": "32a1eb478122",
         "dirty": true
       }
     }
