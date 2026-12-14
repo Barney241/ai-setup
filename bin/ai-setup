@@ -6,7 +6,7 @@ if [ "${1:-}" = ci ]; then
   if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then
     PATH="${PATH#"$AI_SETUP_RUNTIME_PATH":}"
   fi
-  exec "${AI_SETUP_CI_PYTHON:-python3}" -I "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
+  exec "${AI_SETUP_CI_PYTHON:-python3}" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
 fi
 
 AI_SETUP_DIR="${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}"
