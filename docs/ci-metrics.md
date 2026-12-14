@@ -15,6 +15,7 @@ It needs Linux with `/proc`.
 ## `ci run`
 
 - stdin, stdout, stderr, inherited file descriptors, the working directory and the environment go to the command unchanged. The only additions are `AI_SETUP_CI_JOB_RUN`, `AI_SETUP_CI_PARENT` and `AI_SETUP_CI_DEPTH`, which link nested runs.
+- Through `ai-setup`, the shell in front sets `PWD` and `SHLVL` when the caller had neither.
 - The exit code is the command's. If the command dies from a signal, `ci run` dies from the same one. A command that cannot start gives 127 or 126.
 - A metrics failure prints a warning and never changes the exit status.
 
@@ -60,7 +61,7 @@ Records hold no command, arguments, paths, environment or output. Nothing prunes
 | `exit_code`, `signal`, `cancel_signal` | exact | command status, and the signal `ci run` received |
 | `cpu_user_seconds`, `cpu_system_seconds` | exact for reaped processes | kernel accounting of every process that was waited for |
 | `max_process_rss_bytes` | exact | largest single process, not the sum. Unknown when smaller than the wrapper itself. |
-| `tree_rss_peak_bytes`, `rss_samples` | **sampled** | highest sum of resident memory seen, every 0.2 s at most. Misses short peaks and counts shared pages once per process. |
+| `tree_rss_peak_bytes`, `rss_samples` | **sampled** | highest sum of resident memory seen, sampled every 0.2 s or slower. Misses short peaks and counts shared pages once per process. |
 | `read_bytes`, `write_bytes` | exact for reaped processes | storage I/O, not page cache hits |
 | `cpu_limit_state`, `cpu_limit_cores` | observed | `limited`, `unlimited` or `unavailable`, from cgroup v2 |
 | `memory_limit_state`, `memory_limit_bytes` | observed | same |

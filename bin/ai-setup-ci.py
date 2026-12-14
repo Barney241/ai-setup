@@ -2,7 +2,6 @@
 import argparse
 import ctypes
 import datetime
-import gzip
 import hashlib
 import json
 import os
@@ -15,8 +14,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.request
-import uuid
 
 SCHEMA = 1
 PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
@@ -83,18 +80,44 @@ def parse_moment(text):
     return moment.timestamp()
 
 
+def process_entry(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            fields = handle.read().rsplit(b")", 1)[1].split()
+        return (int(fields[1]), int(fields[2]), fields[0], int(fields[21]) * PAGE_SIZE)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def process_table():
-    table = {}
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
+    entries = {int(name): process_entry(name) for name in os.listdir("/proc") if name.isdigit()}
+    return {pid: entry for pid, entry in entries.items() if entry}
+
+
+def listed_children(pid):
+    found = []
+    try:
+        for thread in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{thread}/children", "rb") as handle:
+                found.extend(int(child) for child in handle.read().split())
+    except OSError:
+        pass
+    return found
+
+
+def walk_descendants(root, excluded):
+    found = {}
+    pending = listed_children(root)
+    while pending:
+        pid = pending.pop()
+        if pid in excluded or pid in found:
             continue
-        try:
-            with open(f"/proc/{name}/stat", "rb") as handle:
-                fields = handle.read().rsplit(b")", 1)[1].split()
-            table[int(name)] = (int(fields[1]), int(fields[2]), fields[0], int(fields[21]) * PAGE_SIZE)
-        except (OSError, IndexError, ValueError):
+        entry = process_entry(pid)
+        if entry is None or entry[2] == b"Z":
             continue
-    return table
+        found[pid] = entry
+        pending.extend(listed_children(pid))
+    return found
 
 
 def descendants(table, root, excluded):
@@ -195,6 +218,7 @@ class Supervisor:
         self.samples = 0
         self.sampling_failed = False
         self.left_running = 0
+        self.can_walk = os.path.exists(f"/proc/self/task/{os.getpid()}/children")
 
     def run(self):
         prctl(PR_SET_CHILD_SUBREAPER, 1)
@@ -237,9 +261,12 @@ class Supervisor:
             if pid == child:
                 self.status = os.waitstatus_to_exitcode(status)
 
-    def sample(self, excluded):
+    def sample(self, excluded, thorough=False):
         try:
-            tree = descendants(process_table(), os.getpid(), excluded)
+            if thorough or not self.can_walk:
+                tree = descendants(process_table(), os.getpid(), excluded)
+            else:
+                tree = walk_descendants(os.getpid(), excluded)
         except OSError:
             self.sampling_failed = True
             return {}
@@ -261,17 +288,19 @@ class Supervisor:
                 handled += 1
                 self.cancel_signal = self.cancel_signal or signum
                 kill_at = kill_at or time.monotonic() + self.grace
-                tree = self.sample(excluded)
+                tree = self.sample(excluded, thorough=True)
                 own_group = os.getpgrp()
                 send_signal([p for p, e in tree.items() if not (grouped and e[1] == own_group)], signum)
             self.reap(process.pid)
-            tree = self.sample(excluded)
+            began = time.monotonic()
+            tree = self.sample(excluded, thorough=self.cancel_signal is not None)
+            cost = time.monotonic() - began
             if self.status is not None and (self.cancel_signal is None or not tree):
                 self.left_running = len(tree)
                 return
             if kill_at is not None and time.monotonic() >= kill_at:
                 send_signal(tree, signal.SIGKILL)
-            ready, _, _ = select.select([wake_reader], [], [], interval)
+            ready, _, _ = select.select([wake_reader], [], [], max(interval, cost * 20))
             if ready:
                 os.read(wake_reader, 512)
             interval = min(SAMPLE_SECONDS, interval * 1.5)
@@ -428,7 +457,7 @@ def cmd_run(options):
         sys.exit("usage: ai-setup ci run [--job J] [--step S] [--phase P] -- command [args...]")
     raw_environ = original_environment()
     environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
-    record = identity(options, environ, uuid.uuid4().hex)
+    record = identity(options, environ, os.urandom(16).hex())
     unavailable = {}
     started = time.time()
     record["started_at"] = round(started, 3)
@@ -586,6 +615,9 @@ def otlp_payload(records, host):
 
 
 def send(endpoint, payload):
+    import gzip
+    import urllib.request
+
     request = urllib.request.Request(
         f"{endpoint.rstrip('/')}/v1/logs",
         data=gzip.compress(json.dumps(payload).encode()),

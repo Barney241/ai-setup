@@ -259,6 +259,16 @@ class CancellationTests(Case):
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
+class TreeTests(Case):
+    def test_cheap_walk_finds_the_same_tree_as_a_full_scan(self):
+        process = subprocess.Popen(["sh", "-c", "sh -c 'sleep 30 & wait' & wait"], start_new_session=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(os.killpg, process.pid, signal.SIGKILL)
+        wait_for(lambda: len(ci.walk_descendants(process.pid, set())) == 2)
+        full = ci.descendants(ci.process_table(), process.pid, set())
+        self.assertEqual(set(ci.walk_descendants(process.pid, set())), set(full))
+
+
 class LimitTests(Case):
     def limits(self, files, membership="0::/a/b\n"):
         root = self.tmp / "cg"
