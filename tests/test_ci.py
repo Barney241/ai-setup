@@ -345,6 +345,44 @@ class CancellationTests(Case):
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
+class StartupFileTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        self.count = self.tmp / "count"
+        startup = self.tmp / "startup.sh"
+        startup.write_text(f"echo x >>{self.count}\necho STARTUP\ncd /\n")
+        self.shell_env = {
+            "PATH": self.env["PATH"], "HOME": str(self.tmp), "PWD": str(self.work), "SHLVL": "1", "BASH_ENV": str(startup),
+            "MARKER": "kept", "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable,
+            "AI_SETUP_CI_SCRIPT": str(SCRIPT),
+        }
+
+    def observe(self, argv):
+        self.count.write_text("")
+        result = subprocess.run(argv, env=self.shell_env, cwd=self.work, input="", capture_output=True, text=True, timeout=60)
+        output = [line for line in result.stdout.splitlines() if not line.startswith(("AI_SETUP_CI_PARENT=", "AI_SETUP_CI_JOB_RUN=", "AI_SETUP_CI_DEPTH=", "_="))]
+        return result.returncode, sorted(output), result.stderr, len(self.count.read_text().split())
+
+    def test_startup_file_affects_the_job_exactly_as_without_the_wrapper(self):
+        jobs = {
+            "not bash": [sys.executable, "-I", "-c", "import os; print(os.getcwd()); print(*(f'{k}={v}' for k, v in os.environ.items() if k != 'LC_CTYPE'), sep=chr(10)); raise SystemExit(3)"],
+            "bash": [shutil.which("bash"), "-c", "pwd; echo PWD=$PWD; echo MARKER=$MARKER; exit 3"],
+        }
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                direct = self.observe(job)
+                wrapped = self.observe([str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", *job])
+                self.assertEqual(wrapped, direct)
+                self.assertEqual((direct[0], direct[3]), (3, 1 if name == "bash" else 0))
+
+    def test_other_commands_still_read_the_startup_file_once(self):
+        code, output, _, startups = self.observe([str(ROOT / "bin" / "ai-setup"), "path"])
+        self.assertEqual((code, startups), (0, 1))
+        self.assertIn("STARTUP", output)
+
+
 class TreeTests(Case):
     def test_cheap_walk_finds_the_same_tree_as_a_full_scan(self):
         process = subprocess.Popen(["sh", "-c", "sh -c 'sleep 30 & wait' & wait"], start_new_session=True)

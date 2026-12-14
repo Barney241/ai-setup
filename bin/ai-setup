@@ -1,4 +1,8 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S bash -p
+if [[ $- == *p* && ${1:-} != ci && -z ${AI_SETUP_REEXEC:-} ]]; then
+  AI_SETUP_REEXEC=1 exec "$BASH" +p "$0" "$@"
+fi
+unset AI_SETUP_REEXEC
 set -euo pipefail
 
 if [ "${1:-}" = ci ]; then

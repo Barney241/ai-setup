@@ -11,6 +11,7 @@ ai-setup report ci 14
 
 A runner without a checkout can use the package: `nix run github:Barney241/ai-setup -- ci run -- make test`.
 It needs Linux with `/proc`.
+The packaged `ai-setup` does not read `BASH_ENV` itself for `ci`: a Bash job reads it once, as it would without the wrapper, and other jobs not at all.
 
 ## `ci run`
 
