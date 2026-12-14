@@ -81,6 +81,13 @@ class VerifyTemplate(unittest.TestCase):
         self.assertEqual([c["status"] for c in report["checks"]], ["pass", "skipped", "pass"])
         self.assertNotIn("LOGNOISE", result.stdout)
 
+    def test_check_output_never_reaches_json_stdout(self):
+        self.configure(QUICK=argv(PYTHON, "-c", "print('LOGNOISE'); raise SystemExit(1)"))
+        result = self.verify("fast", "--json")
+        self.assertEqual(json.loads(result.stdout)["verdict"], "fail")
+        self.assertNotIn("LOGNOISE", result.stdout)
+        self.assertIn("LOGNOISE", result.stderr)
+
     def test_failed_assertion_fails(self):
         self.configure_sample()
         (self.project / "calc.py").write_text("def add(a, b):\n    return a - b\n")
