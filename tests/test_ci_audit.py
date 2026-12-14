@@ -1,0 +1,120 @@
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "skills" / "ci-audit" / "scripts" / "ci-compare"
+FIXTURES = pathlib.Path(__file__).resolve().parent / "ci_audit"
+MATCHED = ("--repeats", "3", "--tests-before", "80", "--tests-after", "80", "--cache-before", "warm", "--cache-after", "warm")
+
+
+def compare(*arguments):
+    return subprocess.run([sys.executable, str(SCRIPT), *map(str, arguments)], capture_output=True, text=True, timeout=60)
+
+
+class DiffTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = pathlib.Path(temporary.name)
+        self.before = json.loads((FIXTURES / "before.json").read_text())
+        self.after = json.loads((FIXTURES / "after.json").read_text())
+
+    def diff(self, *options, before=None, after=None):
+        for name, report in (("before", before or self.before), ("after", after or self.after)):
+            (self.tmp / f"{name}.json").write_text(json.dumps(report))
+        result = compare("diff", self.tmp / "before.json", self.tmp / "after.json", "--json", *(options or MATCHED))
+        return result.returncode, json.loads(result.stdout)
+
+    def steps(self, result):
+        return {step["step"]: step for step in result["steps"]}
+
+    def test_a_faster_step_does_not_hide_a_slower_job(self):
+        status, result = self.diff()
+        job = result["jobs"][0]
+        self.assertEqual((status, job["verdict"]), (0, "slower"))
+        self.assertEqual(job["step_seconds_per_repeat"], [100, 129])
+        self.assertEqual(job["cpu_seconds_per_repeat"], [80, 319 / 3])
+        self.assertEqual(job["read_bytes_per_repeat"], [8 * 1024**2, 12 * 1024**2])
+        self.assertEqual(self.steps(result)["setup"]["verdict"], "faster")
+        self.assertEqual(self.steps(result)["test"]["verdict"], "no clear change")
+        self.assertEqual(self.steps(result)["test"]["runs_per_repeat"], [1, 2])
+
+    def test_a_changed_or_unstated_workload_claims_nothing(self):
+        cases = {
+            "test count changed from 80 to 40": ("--repeats", "3", "--tests-before", "80", "--tests-after", "40", "--cache-before", "warm", "--cache-after", "warm"),
+            "cache state changed from cold to warm": ("--repeats", "3", "--tests-before", "80", "--tests-after", "80", "--cache-before", "cold", "--cache-after", "warm"),
+            "test count not stated, so the workloads may differ": ("--repeats", "3", "--cache-before", "warm", "--cache-after", "warm"),
+        }
+        for reason, options in cases.items():
+            status, result = self.diff(*options)
+            self.assertEqual(status, 3, reason)
+            self.assertEqual({entry["verdict"] for entry in result["jobs"] + result["steps"]}, {"uncertain"}, reason)
+            self.assertIn(reason, result["jobs"][0]["reasons"])
+
+    def test_failures_dropped_steps_and_few_runs_are_uncertain(self):
+        self.after["rows"][1]["failed"] = 1
+        status, result = self.diff()
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["1 failed runs after"]))
+        self.after["rows"][1]["failed"] = 0
+        del self.after["rows"][0]
+        status, result = self.diff()
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["steps added or removed: setup"]))
+        self.assertIn("not run after", self.steps(result)["setup"]["reasons"])
+        status, result = self.diff(*MATCHED, "--min-runs", "4")
+        self.assertIn("only 3 repeats", result["jobs"][0]["reasons"])
+        self.assertIn("only 3 runs before", self.steps(result)["test"]["reasons"])
+
+    def test_a_partly_measured_resource_stays_unknown(self):
+        self.after["rows"][1].update(cpu_measured=5, io_measured=0, read_bytes=None, tree_rss_measured=0, sampled_tree_rss_bytes=None)
+        _, result = self.diff()
+        job = result["jobs"][0]
+        self.assertEqual(job["cpu_seconds_per_repeat"], [80, None])
+        self.assertEqual((job["read_bytes_per_repeat"][1], job["tree_rss_bytes"][1]), (None, None))
+        self.assertIsNone(self.steps(result)["test"]["read_bytes_per_run"][1])
+
+    def test_more_time_with_the_same_cpu_points_at_waiting(self):
+        after = json.loads(json.dumps(self.before))
+        after["rows"][1].update(p50_seconds=90.0, total_seconds=270.0)
+        _, result = self.diff(after=after)
+        self.assertTrue(result["jobs"][0]["waiting_or_contention"])
+        self.assertTrue(self.steps(result)["test"]["waiting_or_contention"])
+        self.assertFalse(self.steps(result)["setup"]["waiting_or_contention"])
+
+    def test_timings_without_the_wrapper_report_time_only(self):
+        result = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.tsv", "--json", *MATCHED)
+        job = json.loads(result.stdout)["jobs"][0]
+        self.assertEqual((result.returncode, job["verdict"], job["step_seconds_per_repeat"]), (0, "faster", [21, 11]))
+        self.assertEqual((job["cpu_seconds_per_repeat"], job["tree_rss_bytes"], job["read_bytes_per_repeat"]), ([None, None], [None, None], [None, None]))
+        mixed = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.json", *MATCHED)
+        self.assertEqual(mixed.returncode, 3)
+        self.assertIn("one side was timed without ai-setup-ci", mixed.stdout)
+
+    def test_unreadable_input_is_refused(self):
+        for content in ("", "not a timing line", '{"schema": 2, "rows": []}', '{"schema": 1, "skipped_records": 0, "rows": [{}]}'):
+            (self.tmp / "bad").write_text(content)
+            result = compare("diff", self.tmp / "bad", FIXTURES / "after.json", *MATCHED)
+            self.assertEqual(result.returncode, 1, content)
+            self.assertTrue(result.stderr.startswith("ci-compare: "), result.stderr)
+        self.assertEqual(compare("diff", FIXTURES / "before.json", FIXTURES / "after.json", "--repeats", "0").returncode, 2)
+
+
+class RecordTests(unittest.TestCase):
+    def test_record_keeps_output_and_status_and_notes_only_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            timings = pathlib.Path(temporary) / "timings.tsv"
+            code = "import sys; print(sys.stdin.read().upper(), end=''); sys.exit(7)"
+            result = subprocess.run([sys.executable, str(SCRIPT), "record", "--file", str(timings), "--job", "unit", "--step", "test", "--", sys.executable, "-c", code], input="secret-input", capture_output=True, text=True, timeout=60)
+            self.assertEqual((result.returncode, result.stdout), (7, "SECRET-INPUT"))
+            missing = compare("record", "--file", timings, "--job", "unit", "--step", "test", "--", pathlib.Path(temporary) / "absent")
+            self.assertEqual(missing.returncode, 127)
+            lines = [line.split("\t") for line in timings.read_text().splitlines()]
+            self.assertEqual([(line[0], line[1], line[3]) for line in lines], [("unit", "test", "7"), ("unit", "test", "127")])
+            self.assertNotIn(code, timings.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

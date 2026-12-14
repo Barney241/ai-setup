@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import math
+import signal
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCHEMA = 1
+CLEAR_RATIO = 0.10
+CLEAR_SECONDS = 0.5
+UNCERTAIN_EXIT = 3
+STEP_KEY = ("project", "job", "step", "phase", "nested")
+
+
+class BadInput(Exception):
+    pass
+
+
+def record(options):
+    command = options.command[1:] if options.command[:1] == ["--"] else options.command
+    if not command or any(set("\t\n") & set(label) for label in (options.job, options.step)):
+        raise BadInput("record needs a command, and labels without tabs or newlines")
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(command)
+    except OSError as error:
+        print(f"ci-compare: cannot start: {error.strerror}", file=sys.stderr)
+        status = 127
+    else:
+        while True:
+            try:
+                status = process.wait()
+                break
+            except KeyboardInterrupt:
+                continue
+        status = 128 - status if status < 0 else status
+    with open(options.file, "a") as timings:
+        timings.write(f"{options.job}\t{options.step}\t{time.monotonic() - started:.3f}\t{status}\n")
+    return status
+
+
+def timing_rows(text):
+    groups = {}
+    for line in text.splitlines():
+        job, step, seconds, status = line.split("\t")
+        groups.setdefault((job, step), []).append((float(seconds), int(status)))
+    rows = []
+    for (job, step), runs in groups.items():
+        seconds = sorted(elapsed for elapsed, _ in runs)
+        interrupted = sum(status in (128 + signal.SIGINT, 128 + signal.SIGTERM) for _, status in runs)
+        rows.append({
+            "project": "",
+            "job": job,
+            "step": step,
+            "phase": "",
+            "nested": 0,
+            "runs": len(runs),
+            "failed": sum(status != 0 for _, status in runs) - interrupted,
+            "cancelled": interrupted,
+            "p50_seconds": statistics.median(seconds),
+            "p95_seconds": seconds[math.ceil(0.95 * len(seconds)) - 1],
+            "total_seconds": sum(seconds),
+        })
+    return rows
+
+
+def load(path):
+    try:
+        text = Path(path).read_text()
+        if not text.lstrip().startswith("{"):
+            return {"source": "timings", "skipped": 0, "rows": timing_rows(text)}
+        report = json.loads(text)
+        if report["schema"] != SCHEMA:
+            raise BadInput(f"{path}: unknown report schema {report['schema']}")
+        rows = report["rows"]
+        for row in rows:
+            for field in (*STEP_KEY, "runs", "failed", "cancelled", "p50_seconds", "total_seconds"):
+                row[field]
+        return {"source": "ai-setup-ci", "skipped": report["skipped_records"], "rows": rows}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise BadInput(f"{path}: not a report or timings file ({error!r})") from None
+
+
+def per_run(row, total, measured):
+    value, count = row.get(total), row.get(measured)
+    return value / count if value is not None and count else None
+
+
+def per_repeat(rows, field, measured, repeats):
+    if not rows or any(row.get(field) is None or (measured and row.get(measured) != row["runs"]) for row in rows):
+        return None
+    return sum(row[field] for row in rows) / repeats
+
+
+def highest(rows, field, measured):
+    if not rows or any(row.get(field) is None or row.get(measured) != row["runs"] for row in rows):
+        return None
+    return max(row[field] for row in rows)
+
+
+def moved(before, after):
+    if before is None or after is None:
+        return "unknown"
+    delta = after - before
+    if abs(delta) < CLEAR_SECONDS or abs(delta) < before * CLEAR_RATIO:
+        return "no clear change"
+    return "slower" if delta > 0 else "faster"
+
+
+def waiting(time_verdict, cpu_before, cpu_after):
+    if time_verdict != "slower" or not cpu_before or cpu_after is None:
+        return False
+    return cpu_after <= cpu_before * (1 + CLEAR_RATIO)
+
+
+def workload_reasons(options, before, after):
+    reasons = []
+    for label, name in (("test count", "tests"), ("cache state", "cache")):
+        old, new = getattr(options, f"{name}_before"), getattr(options, f"{name}_after")
+        if old is None or new is None:
+            reasons.append(f"{label} not stated, so the workloads may differ")
+        elif old != new:
+            reasons.append(f"{label} changed from {old} to {new}")
+    for side, report in (("before", before), ("after", after)):
+        if report["skipped"]:
+            reasons.append(f"{report['skipped']} unreadable records {side}")
+    if before["source"] != after["source"]:
+        reasons.append("one side was timed without ai-setup-ci")
+    return reasons
+
+
+def reliability_reasons(side, rows):
+    reasons = []
+    for field, word in (("failed", "failed"), ("cancelled", "cancelled")):
+        count = sum(row[field] for row in rows)
+        if count:
+            reasons.append(f"{count} {word} runs {side}")
+    return reasons
+
+
+def compare_step(key, old, new, options, shared_reasons):
+    reasons = list(shared_reasons)
+    for side, row in (("before", old), ("after", new)):
+        if row is None:
+            reasons.append(f"not run {side}")
+            continue
+        reasons += reliability_reasons(side, [row])
+        if row["runs"] < options.min_runs:
+            reasons.append(f"only {row['runs']} runs {side}")
+    old, new = old or {}, new or {}
+    cpu = [per_run(row, "cpu_seconds", "cpu_measured") for row in (old, new)]
+    time_verdict = moved(old.get("p50_seconds"), new.get("p50_seconds"))
+    return {
+        **dict(zip(STEP_KEY, key)),
+        "verdict": "uncertain" if reasons else time_verdict,
+        "reasons": reasons,
+        "waiting_or_contention": not reasons and waiting(time_verdict, *cpu),
+        "runs_per_repeat": [row.get("runs", 0) / options.repeats for row in (old, new)],
+        "p50_seconds": [old.get("p50_seconds"), new.get("p50_seconds")],
+        "p95_seconds": [old.get("p95_seconds"), new.get("p95_seconds")],
+        "p50_queue_seconds": [old.get("p50_queue_seconds"), new.get("p50_queue_seconds")],
+        "cpu_seconds_per_run": cpu,
+        "tree_rss_bytes": [old.get("sampled_tree_rss_bytes"), new.get("sampled_tree_rss_bytes")],
+        "read_bytes_per_run": [per_run(row, "read_bytes", "io_measured") for row in (old, new)],
+    }
+
+
+def compare_job(job, old, new, options, shared_reasons, changed_steps):
+    reasons = list(shared_reasons)
+    for side, rows in (("before", old), ("after", new)):
+        reasons += reliability_reasons(side, rows) if rows else [f"job not run {side}"]
+    if options.repeats < options.min_runs:
+        reasons.append(f"only {options.repeats} repeats")
+    if changed_steps:
+        reasons.append(f"steps added or removed: {', '.join(changed_steps)}")
+    seconds = [per_repeat(rows, "total_seconds", None, options.repeats) for rows in (old, new)]
+    cpu = [per_repeat(rows, "cpu_seconds", "cpu_measured", options.repeats) for rows in (old, new)]
+    time_verdict = moved(*seconds)
+    return {
+        "project": job[0],
+        "job": job[1],
+        "verdict": "uncertain" if reasons else time_verdict,
+        "reasons": reasons,
+        "waiting_or_contention": not reasons and waiting(time_verdict, *cpu),
+        "step_seconds_per_repeat": seconds,
+        "cpu_seconds_per_repeat": cpu,
+        "tree_rss_bytes": [highest(rows, "sampled_tree_rss_bytes", "tree_rss_measured") for rows in (old, new)],
+        "read_bytes_per_repeat": [per_repeat(rows, "read_bytes", "io_measured", options.repeats) for rows in (old, new)],
+    }
+
+
+def compare(options):
+    before, after = load(options.before), load(options.after)
+    if not before["rows"] or not after["rows"]:
+        raise BadInput("both sides need at least one recorded run")
+    shared = workload_reasons(options, before, after)
+    sides = [{tuple(row[field] for field in STEP_KEY): row for row in report["rows"]} for report in (before, after)]
+    keys = sorted({*sides[0], *sides[1]}, key=repr)
+    steps = [compare_step(key, sides[0].get(key), sides[1].get(key), options, shared) for key in keys]
+    jobs = []
+    for job in sorted({key[:2] for key in keys}, key=repr):
+        top = [[row for key, row in side.items() if key[:2] == job and not key[4]] for side in sides]
+        changed = sorted({key[2] or "(unnamed)" for key in keys if key[:2] == job and not key[4] and (key in sides[0]) != (key in sides[1])})
+        jobs.append(compare_job(job, *top, options, shared, changed))
+    return {"schema": SCHEMA, "sources": [before["source"], after["source"]], "jobs": jobs, "steps": steps}
+
+
+def shown(value, unit):
+    if value is None:
+        return "unknown"
+    if unit == "s":
+        return f"{value:.2f} s"
+    return f"{value / 1024 ** 2:.1f} MB"
+
+
+def pair(values, unit):
+    return f"{shown(values[0], unit)} -> {shown(values[1], unit)}"
+
+
+def lines(result):
+    yield f"measured by: {result['sources'][0]} -> {result['sources'][1]}"
+    for job in result["jobs"]:
+        yield f"job {job['job'] or '(unnamed)'}: {job['verdict']}"
+        yield f"  step time per repeat {pair(job['step_seconds_per_repeat'], 's')}"
+        yield f"  CPU per repeat {pair(job['cpu_seconds_per_repeat'], 's')}"
+        yield f"  sampled peak RSS {pair(job['tree_rss_bytes'], 'b')}; read per repeat {pair(job['read_bytes_per_repeat'], 'b')}"
+        yield from flags(job)
+    for step in result["steps"]:
+        nested = " (nested, already inside its parent)" if step["nested"] else ""
+        yield f"step {step['job'] or '(unnamed)'}/{step['step'] or '(unnamed)'}{nested}: {step['verdict']}"
+        yield f"  p50 {pair(step['p50_seconds'], 's')}; p95 {pair(step['p95_seconds'], 's')}; runs per repeat {step['runs_per_repeat'][0]:g} -> {step['runs_per_repeat'][1]:g}"
+        yield f"  CPU per run {pair(step['cpu_seconds_per_run'], 's')}; queue p50 {pair(step['p50_queue_seconds'], 's')}"
+        yield from flags(step)
+
+
+def flags(entry):
+    for reason in entry["reasons"]:
+        yield f"  uncertain: {reason}"
+    if entry["waiting_or_contention"]:
+        yield "  slower with no more CPU: look for waiting or contention"
+
+
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(prog="ci-compare", description="Compare two local CI measurements of the same workload.")
+    commands = parser.add_subparsers(dest="action", required=True)
+    timed = commands.add_parser("record", help="time a command where ai-setup-ci is not installed")
+    timed.add_argument("--file", required=True)
+    timed.add_argument("--job", required=True)
+    timed.add_argument("--step", required=True)
+    timed.add_argument("command", nargs=argparse.REMAINDER)
+    diff = commands.add_parser("diff", help="compare a before and an after measurement")
+    diff.add_argument("before", help="ai-setup-ci report --json output, or a record timings file")
+    diff.add_argument("after")
+    diff.add_argument("--repeats", type=positive, required=True, help="times the whole workload ran on each side")
+    diff.add_argument("--min-runs", type=positive, default=3)
+    for name in ("tests", "cache"):
+        kind = {"type": int} if name == "tests" else {"choices": ("cold", "warm")}
+        diff.add_argument(f"--{name}-before", **kind)
+        diff.add_argument(f"--{name}-after", **kind)
+    diff.add_argument("--json", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main():
+    options = parse(sys.argv[1:])
+    try:
+        if options.action == "record":
+            sys.exit(record(options))
+        result = compare(options)
+    except BadInput as error:
+        sys.exit(f"ci-compare: {error}")
+    print(json.dumps(result, indent=2) if options.json else "\n".join(lines(result)))
+    if any(entry["verdict"] == "uncertain" for entry in result["jobs"]):
+        sys.exit(UNCERTAIN_EXIT)
+
+
+if __name__ == "__main__":
+    main()

@@ -37,6 +37,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `retro` | "retro" | Why did the agent do that? A better next prompt, and a patch to the skill. |
 | `fleet-analytics` | "fleet analytics", "how much did I use" | Answers usage questions from the fleet telemetry store. |
 | `harness-audit` | "harness audit", "audit my ai usage" | Deep audit of token/context bloat, gate timelines, local transcripts, and global/repo AI setups. |
+| `ci-audit` | "ci audit" | Finds where a project's CI or local gates waste time or resources, and compares a matched before and after. Local only. |
 | `proxy-hub` | "proxy hub", "cliproxy" | Answers quota, usage and failure questions from CLIProxy Hub, my LLM proxy. |
 | `projects` | "set up <project> on this host", "capture my local files" | Drafts project manifests, brings a project up on any host, carries gitignored local files, reports dirty and unpushed repos. |
 | `stacks` | (automatic) | Start a project's dev stack or a shared service with `ai-setup stack use`, release it with `done`; never stop what another session holds. |
