@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -35,14 +36,16 @@ def gh(*args):
 
 def search(query):
     out = gh("api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=100",
-             "--jq", "[.items[] | .html_url]")
+             "--jq", "[.items[] | {url: .html_url, updated_at: .updated_at}]")
     return json.loads(out)
 
 
-def candidate_urls(me):
+def candidates(me):
     base = f"is:pr is:open archived:false -author:{me}"
-    urls = search(f"{base} user-review-requested:{me}") + search(f"{base} reviewed-by:{me}")
-    return list(dict.fromkeys(urls))
+    found = {}
+    for hit in search(f"{base} user-review-requested:{me}") + search(f"{base} reviewed-by:{me}"):
+        found[hit["url"]] = max(hit["updated_at"], found.get(hit["url"], ""))
+    return found
 
 
 def parse_url(url):
@@ -139,9 +142,13 @@ def load_config():
 
 def load_state(path):
     try:
-        return json.loads(path.read_text())
+        raw = json.loads(path.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+        return {"me": None, "prs": {}}
+    if isinstance(raw, dict) and "prs" in raw:
+        return raw
+    legacy = raw if isinstance(raw, dict) else {}
+    return {"me": None, "prs": {url: {"status": pair[0], "head": pair[1]} for url, pair in legacy.items()}}
 
 
 def save_state(path, state):
@@ -149,7 +156,39 @@ def save_state(path, state):
     path.write_text(json.dumps(state, indent=2))
 
 
+def cached_item(entry, updated_at, max_age, now):
+    if "item" not in entry or entry.get("updated_at") != updated_at:
+        return None
+    if now - entry.get("fetched_at", 0) >= max_age:
+        return None
+    return entry["item"]
+
+
+def in_scope(url, owners, excluded):
+    owner, name, _ = parse_url(url)
+    return (not owners or owner in owners) and f"{owner}/{name}" not in excluded
+
+
+def resolve_items(urls, found, previous, use_cache, max_age, me):
+    now = time.time()
+    entries, misses = {}, []
+    for url in urls:
+        previous_entry = previous["prs"].get(url, {})
+        item = cached_item(previous_entry, found[url], max_age, now) if use_cache else None
+        if item:
+            entries[url] = {"item": item, "fetched_at": previous_entry["fetched_at"]}
+        else:
+            misses.append(url)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        fetched = list(pool.map(fetch, misses))
+    for url, data in zip(misses, fetched):
+        if data[3]["state"] == "OPEN":
+            entries[url] = {"item": classify(me, *data), "fetched_at": now}
+    return entries
+
+
 ORDER = {"new": 0, "rereview": 1, "ready": 2, "waiting": 3, "approved": 4, "draft": 5}
+DEFAULT_MAX_AGE = 3600
 
 
 def main():
@@ -162,23 +201,32 @@ def main():
     parser.add_argument("--me", help="GitHub login (default: gh user)")
     parser.add_argument("--state-file", type=Path, default=STATE_FILE,
                         help=f"where `changed` is tracked between runs (default: {STATE_FILE})")
+    parser.add_argument("--cached", action="store_true",
+                        help="reuse the saved login and the saved classification of every PR whose search "
+                             "`updated_at` is unchanged, so an idle run costs two search calls")
+    parser.add_argument("--max-age", type=int, default=DEFAULT_MAX_AGE,
+                        help=f"with --cached, refetch a PR after this many seconds even if unchanged (default {DEFAULT_MAX_AGE})")
     args = parser.parse_args()
 
-    me = args.me or gh("api", "user", "--jq", ".login").strip()
+    previous = load_state(args.state_file)
+    me = args.me or (previous["me"] if args.cached else None) or gh("api", "user", "--jq", ".login").strip()
     config = load_config()
     owners = set(config.get("include_owners", [])) | {me}
     excluded = set(config.get("exclude_repos", []))
-    urls = [u for u in candidate_urls(me)
-            if (not owners or parse_url(u)[0] in owners) and "/".join(parse_url(u)[:2]) not in excluded]
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        fetched = list(pool.map(fetch, urls))
-    items = sorted((classify(me, *f) for f in fetched if f[3]["state"] == "OPEN"),
-                   key=lambda i: (ORDER[i["status"]], i["repo"], i["number"]))
+    found = candidates(me)
+    urls = [u for u in found if in_scope(u, owners, excluded)]
+    entries = resolve_items(urls, found, previous, args.cached, args.max_age, me)
 
-    previous = load_state(args.state_file)
-    for i in items:
-        i["changed"] = previous.get(i["url"]) != [i["status"], i["head"]]
-    save_state(args.state_file, {i["url"]: [i["status"], i["head"]] for i in items})
+    ranked = sorted(entries.items(), key=lambda pair: (ORDER[pair[1]["item"]["status"]], pair[1]["item"]["repo"], pair[1]["item"]["number"]))
+    items = []
+    for url, entry in ranked:
+        item = entry["item"]
+        before = previous["prs"].get(url, {})
+        items.append({**item, "changed": (before.get("status"), before.get("head")) != (item["status"], item["head"])})
+    save_state(args.state_file, {"me": me, "prs": {
+        url: {"status": entry["item"]["status"], "head": entry["item"]["head"], "updated_at": found[url],
+              "fetched_at": entry["fetched_at"], "item": entry["item"]}
+        for url, entry in entries.items()}})
 
     if args.json:
         print(json.dumps(items, indent=2))
