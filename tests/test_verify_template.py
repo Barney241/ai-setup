@@ -82,7 +82,7 @@ class VerifyTemplate(unittest.TestCase):
         self.assertNotIn("LOGNOISE", result.stdout)
 
     def test_check_output_never_reaches_json_stdout(self):
-        self.configure(QUICK=argv(PYTHON, "-c", "print('LOGNOISE'); raise SystemExit(1)"))
+        self.configure(QUICK=argv(PYTHON, "-c", "print('LOG' + 'NOISE'); raise SystemExit(1)"))
         result = self.verify("fast", "--json")
         self.assertEqual(json.loads(result.stdout)["verdict"], "fail")
         self.assertNotIn("LOGNOISE", result.stdout)
