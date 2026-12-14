@@ -41,6 +41,7 @@ say() { printf 'ai-setup: %s\n' "$*"; }
 warn() { printf 'ai-setup: warning: %s\n' "$*" >&2; }
 die() { printf 'ai-setup: error: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
+agy_serves_acp() { agy acp --help 2>&1 | grep -q '^Usage: agy acp'; }
 git_in() { git -C "$AI_SETUP_DIR" "$@"; }
 
 usage() {
@@ -506,6 +507,16 @@ sync_antigravity_telemetry() {
   [ -z "$out" ] || say "$out"
 }
 
+sync_codex_context() {
+  [ -n "$AI_SETUP_TELEMETRY_ENDPOINT" ] || return 0
+  local out
+  if out="$(AI_SETUP_TELEMETRY_ENDPOINT="$AI_SETUP_TELEMETRY_ENDPOINT" python3 "$AI_SETUP_DIR/plugin/hooks/codex-context.py" 2>&1)"; then
+    [ -z "$out" ] || say "$out"
+  else
+    warn "$out"
+  fi
+}
+
 cmd_prune_worktrees() {
   local script="$AI_SETUP_DIR/bin/prune-worktrees.py"
   [ -f "$script" ] || die "missing $script"
@@ -748,6 +759,7 @@ cmd_sync() {
   configure_codex_telemetry
   configure_antigravity_telemetry
   sync_antigravity_telemetry
+  sync_codex_context
   auto_prune_worktrees
   guard_project_checkouts
   sync_claude_accounts
@@ -795,10 +807,10 @@ cmd_setup() {
   printf '\nfleet\n'
   check_fleet_ssh
   printf '\nT3 Code\n'
-  if has agy_acp_server.par; then
-    printf '  ok    Antigravity ACP server on PATH; restart T3 Code, then sign in under Settings > Providers > Antigravity\n'
+  if agy_serves_acp; then
+    printf '  ok    agy serves ACP; restart T3 Code, then sign in under Settings > Providers > Antigravity\n'
   else
-    printf '  FAIL  agy_acp_server.par missing: enable roles.llm-tools in infinity-lab and rebuild\n'
+    printf '  FAIL  agy has no "acp" subcommand: upgrade antigravity-cli to 1.5.22 or later\n'
   fi
   printf '\n'
   cmd_doctor
@@ -878,9 +890,10 @@ check() {
 cmd_doctor() {
   local tool
   printf 'tools\n'
-  for tool in git gh jq python3 node playwright playwright-mcp claude codex agy agy_acp_server.par; do
+  for tool in git gh jq python3 node playwright playwright-mcp claude codex agy; do
     check "$tool" has "$tool"
   done
+  check "agy serves ACP for T3 Code" agy_serves_acp
   printf 'auth\n'
   check "gh auth" gh auth status
   has codex && check "codex login" codex login status

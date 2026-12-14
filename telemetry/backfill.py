@@ -8,10 +8,12 @@ import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "hooks"))
+from project_name import project_for
 
 DEFAULT_CONFIG_DIRS = ["~/.claude", "~/.claude-hub", "~/.claude-nextap"]
 BATCH_SIZE = 500
@@ -212,22 +214,6 @@ def load_recorded(telemetry, sessions, covered, window):
             f"SELECT DISTINCT tool_use_id FROM ai.event_log WHERE event = 'claude_code.tool_result' AND tool_use_id IN ({quoted})"
         )}
     return recorded
-
-
-def project_for(cwd):
-    match = re.search(r"/\.t3/worktrees/([^/]+)(/|$)", cwd) or re.search(r"/([^/]+)/\.claude/worktrees/", cwd)
-    if match:
-        return match.group(1)
-    if os.path.isdir(cwd):
-        common = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            capture_output=True, text=True,
-        ).stdout.strip()
-        if common.endswith("/.git"):
-            return os.path.basename(os.path.dirname(common))
-    if not cwd or cwd == "/tmp" or cwd.startswith(("/tmp/", "/var/tmp")):
-        return ""
-    return os.path.basename(cwd.rstrip("/"))
 
 
 def attribute(name, value):

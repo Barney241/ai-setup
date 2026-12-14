@@ -331,6 +331,8 @@ SELECT
     session_id,
     coalesce(
         nullIf(argMaxIf(raw_project, ts, raw_branch != ''), ''),
+        nullIf(argMaxIf(raw_project, ts, reported AND raw_project != '' AND NOT match(raw_project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
+        nullIf(argMaxIf(raw_project, ts, reported AND raw_project != ''), ''),
         nullIf(argMaxIf(raw_project, ts, raw_project != '' AND NOT match(raw_project, '^(t3-[0-9a-f]{8}|claude-[0-9]+|tmp[A-Za-z0-9_]+|logs|opus(-[ab])?|[0-9a-f]{8})$')), ''),
         argMax(raw_project, ts)
     ) AS project,
@@ -345,21 +347,23 @@ FROM
         toString(project) AS raw_project,
         branch AS raw_branch,
         t3_thread_id AS raw_t3_thread_id,
-        t3_title AS raw_t3_title
+        t3_title AS raw_t3_title,
+        true AS reported
     FROM ai.event_log
     WHERE event = 'session_context'
     UNION ALL
     SELECT
         ts,
         session_id,
-        if(
-            extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '',
-            extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
+        multiIf(
+            extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '', extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
+            match(workdir, '^(/tmp|/var/tmp)(/|$)|/[.]t3/scratch(/|$)'), '',
             splitByChar('/', trimRight(workdir, '/'))[-1]
         ) AS raw_project,
         '' AS raw_branch,
         '' AS raw_t3_thread_id,
-        '' AS raw_t3_title
+        '' AS raw_t3_title,
+        false AS reported
     FROM
     (
         SELECT ts, session_id, JSONExtractString(input, 'workdir') AS workdir
@@ -390,7 +394,8 @@ SELECT
     session_id,
     minIf(ts, kind = 'edit') AS t_edit,
     minIf(ts, kind = 'review') AS t_review,
-    minIf(ts, kind = 'pr') AS t_pr
+    minIf(ts, kind = 'pr') AS t_pr,
+    arrayMin(arrayFilter(x -> t_pr > toDateTime(0) AND x > t_pr, groupArrayIf(ts, kind = 'human_prompt'))) AS t_follow_up
 FROM
 (
     SELECT
@@ -417,6 +422,10 @@ FROM
             ''
         ) AS kind
     FROM ai.skills
+    UNION ALL
+    SELECT session_id, ts, 'human_prompt' AS kind
+    FROM ai.prompts
+    WHERE prompt != '' AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
 )
 WHERE kind != ''
 GROUP BY session_id;
@@ -477,7 +486,7 @@ partly_expired AS
     INNER JOIN
     (
         SELECT session_id, min(ts) AS first_detail
-        FROM ai.event_log
+        FROM ai.activity
         WHERE session_id IN (SELECT session_id FROM recent)
         GROUP BY session_id
     ) AS d ON d.session_id = r.session_id
@@ -494,7 +503,13 @@ SELECT
     s.agent AS agent,
     s.host AS host,
     s.account AS account,
-    if(c.project = '', 'unattributed', c.project) AS project,
+    multiIf(
+        r.requests = 0 AND s.prompts = 0, 'no-requests',
+        r.approval_review_only, 'side-call',
+        s.prompts <= 1 AND match(p.task, '^(Predict the next message the user will send|You generate concise git branch names|Generate a title that will help the user recognize|Reply with OK only[.]$)'), 'side-call',
+        c.project = '', 'unattributed',
+        c.project
+    ) AS project,
     c.branch AS branch,
     c.t3_title AS t3_title,
     p.task AS task,
@@ -557,6 +572,7 @@ LEFT JOIN
         sum(cache_write_tokens) AS session_cache_write,
         sum(output_tokens) AS session_output,
         sum(cost_usd) AS api_usd,
+        countIf(model = 'codex-auto-review') = count() AS approval_review_only,
         argMinIf(
             input_tokens + cached_tokens + cache_write_tokens,
             ts,
@@ -583,6 +599,7 @@ LEFT JOIN
             q.session_id AS session_id,
             multiIf(
                 q.source = 'compact', 'compaction',
+                m.t_follow_up > toDateTime(0) AND q.ts >= m.t_follow_up, 'follow_up',
                 m.t_pr > toDateTime(0) AND q.ts >= m.t_pr, 'post_pr',
                 m.t_review > toDateTime(0) AND q.ts >= m.t_review, 'review',
                 m.t_edit > toDateTime(0) AND q.ts >= m.t_edit, 'build',
@@ -593,7 +610,7 @@ LEFT JOIN
         FROM ai.requests AS q
         LEFT JOIN
         (
-            SELECT session_id, t_edit, t_review, t_pr
+            SELECT session_id, t_edit, t_review, t_pr, t_follow_up
             FROM ai.session_markers
             WHERE session_id IN touched
         ) AS m ON q.session_id = m.session_id
@@ -674,7 +691,7 @@ FROM ai.requests AS r
 LEFT JOIN
 (
     SELECT session_id, project
-    FROM ai.session_context
+    FROM ai.session_rollup FINAL
     WHERE session_id IN touched
 ) AS c ON r.session_id = c.session_id
 WHERE r.session_id IN touched
@@ -783,7 +800,7 @@ FROM
 LEFT JOIN
 (
     SELECT session_id, project
-    FROM ai.session_context
+    FROM ai.session_rollup FINAL
     WHERE session_id IN touched
 ) AS c ON u.session_id = c.session_id
 GROUP BY day, session_id;

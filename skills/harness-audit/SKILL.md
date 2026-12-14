@@ -25,7 +25,7 @@ Run against the requested window (default 7d for weekly runs, 30d for full audit
 
 ## Stage 2 — Lifecycle timelines, gates & blockers
 
-1. **Phase cost bloat & PR lifecycle split:** run `ai-setup report phases 7` to inspect total spend and `%` share across `explore`, `build`, `review`, `post_pr`, `compaction`, and `qa_only`; drill into the highest-cost phase(s) and top sessions driving bloat (`t_start` → `t_first_edit` → `t_first_review` → `t_first_pr` → `t_end`).
+1. **Phase cost bloat & PR lifecycle split:** run `ai-setup report phases 7` to inspect total spend and `%` share across `explore`, `build`, `review`, `post_pr` (autonomous CI/review after the PR), `follow_up` (work after the next human prompt), `compaction`, and `qa_only`; drill into the highest-cost phase(s) and top sessions driving bloat (`t_start` → `t_first_edit` → `t_first_review` → `t_first_pr` → `t_end`).
 2. **Gate workflow multiplier:** group sessions by skill combination (e.g. `review-swarm` vs `sol-loop` vs `watch-pr`) and compare median/avg USD, subagent spend, compactions, and hours open.
 3. **Tool, hook & failure hotspots:**
    - Classify `Bash` calls (read/search vs test vs build/lint vs git/gh vs polling `until`/`for`/`sleep` vs heredoc writes) vs native `Read`/`Grep`/`Glob`/`Edit`.
