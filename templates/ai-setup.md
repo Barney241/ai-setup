@@ -19,6 +19,10 @@ the full row before calling the work done.
 |---|---|
 | `**` | `make lint test` |
 
+New project started from `templates/verify/`: use `./verify fast` while
+iterating and `./verify full` before calling the work done. Exit 3 means a
+required check did not run, so the result is incomplete.
+
 ## Live verification
 
 How to run the app or stack, the test user, and what to drive by hand.

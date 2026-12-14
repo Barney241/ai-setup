@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+QUICK = []
+FULL_EXTRA = []
+JOURNEY = []
+
+GRACE_SECONDS = 2
+POLL_SECONDS = 0.05
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+ROOT = Path(__file__).resolve().parent
+USAGE = "usage: ./verify fast|full|explain [--json] | -h"
+HELP = f"""{USAGE}
+
+Project-owned checks. Edit the argv lists at the top of this file:
+  QUICK       real quick test, for example ["python3", "-m", "unittest"]
+  FULL_EXTRA  optional extra checks that only run in full
+  JOURNEY     one real end-to-end user journey
+
+fast     run QUICK
+full     run QUICK, FULL_EXTRA if set, then JOURNEY
+explain  print what each mode runs, run nothing
+--json   print one JSON verdict on stdout; check output goes to stderr;
+         an interrupted run prints no JSON
+
+Exit codes: 0 pass, 1 fail, 3 insufficient (a required check is unset, invalid,
+missing or cannot start, so the result is incomplete), 2 usage, 128+N when
+interrupted by signal N (INT, TERM, HUP).
+A zero exit proves only that the configured commands exited 0.
+"""
+
+PLANS = {
+    "fast": [("quick", "QUICK", QUICK, True)],
+    "full": [
+        ("quick", "QUICK", QUICK, True),
+        ("full-extra", "FULL_EXTRA", FULL_EXTRA, False),
+        ("journey", "JOURNEY", JOURNEY, True),
+    ],
+}
+
+
+class Interrupted(Exception):
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def take_interrupt(timeout):
+    received = signal.sigtimedwait(INTERRUPTS, timeout)
+    if received is not None:
+        raise Interrupted(received.si_signo)
+
+
+def signal_group(pid, signum):
+    try:
+        os.killpg(pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def unblock_interrupts():
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
+
+
+def valid_argv(argv):
+    return isinstance(argv, list) and all(isinstance(item, str) and "\0" not in item for item in argv)
+
+
+def stop_group(process):
+    signal_group(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    signal_group(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def wait_for(process):
+    while process.poll() is None:
+        take_interrupt(POLL_SECONDS)
+    return process.returncode
+
+
+def execute(argv):
+    if shutil.which(argv[0]) is None:
+        return "missing-tool", None
+    try:
+        process = subprocess.Popen(
+            argv,
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=2,
+            start_new_session=True,
+            preexec_fn=unblock_interrupts,
+        )
+    except (OSError, ValueError):
+        return "unrunnable", None
+    try:
+        code = wait_for(process)
+    finally:
+        stop_group(process)
+    return ("pass" if code == 0 else "fail"), code
+
+
+def run_check(name, variable, argv, required):
+    if not argv:
+        status, code = ("unset", None) if required else ("skipped", None)
+    elif not valid_argv(argv):
+        status, code, argv = "invalid", None, repr(argv)
+    else:
+        status, code = execute(argv)
+    return {"name": name, "config": variable, "argv": argv, "status": status, "exit": code}
+
+
+def verdict(checks):
+    statuses = {check["status"] for check in checks}
+    if "fail" in statuses:
+        return "fail", 1
+    if statuses & {"unset", "missing-tool", "unrunnable", "invalid"}:
+        return "insufficient", 3
+    return "pass", 0
+
+
+def show(argv):
+    return shlex.join(argv) if valid_argv(argv) else repr(argv)
+
+
+def explain(as_json):
+    plans = {
+        mode: [
+            {"name": name, "config": variable, "argv": argv if valid_argv(argv) else repr(argv), "required": required}
+            for name, variable, argv, required in plan
+        ]
+        for mode, plan in PLANS.items()
+    }
+    if as_json:
+        print(json.dumps(plans))
+        return 0
+    for mode, steps in plans.items():
+        print(mode)
+        for step in steps:
+            shown = show(step["argv"]) if step["argv"] else (
+                f"UNSET, edit {step['config']} in ./verify" if step["required"] else "not set, skipped"
+            )
+            print(f"  {step['name']}: {shown}")
+    return 0
+
+
+def report(mode, checks, as_json):
+    result, code = verdict(checks)
+    if as_json:
+        print(json.dumps({"mode": mode, "verdict": result, "exit": code, "checks": checks}))
+        return code
+    for check in checks:
+        detail = f" (exit {check['exit']})" if check["status"] == "fail" else ""
+        target = show(check["argv"]) if check["argv"] else check["config"]
+        print(f"{check['status']:<12} {check['name']}: {target}{detail}")
+    print(f"{result}: {mode}")
+    return code
+
+
+def main(args):
+    flags = [arg for arg in args if arg.startswith("-")]
+    modes = [arg for arg in args if not arg.startswith("-")]
+    if set(flags) & {"-h", "--help"}:
+        print(HELP, end="")
+        return 0
+    if len(modes) != 1 or modes[0] not in {"fast", "full", "explain"} or set(flags) - {"--json"}:
+        print(USAGE, file=sys.stderr)
+        return 2
+    mode, as_json = modes[0], "--json" in flags
+    if mode == "explain":
+        return explain(as_json)
+    os.chdir(ROOT)
+    signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
+    try:
+        checks = [run_check(*step) for step in PLANS[mode]]
+        take_interrupt(0)
+    except Interrupted as interrupted:
+        print(f"interrupted by signal {interrupted.signum}", file=sys.stderr)
+        return 128 + interrupted.signum
+    return report(mode, checks, as_json)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
