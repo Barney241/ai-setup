@@ -26,13 +26,20 @@ lists missing secret names, runs `setup`, then prints the T3 hint: call
 must run outside the Claude sandbox. Add `--data --from <host>` only when the
 user asks for the data dirs.
 
-A project whose keys live in agent-vault has a `[vault]` table pointing at its
-repo refs file. `up` asks `agent-vault agent status` which of those refs the
-vault lists and stops reporting them as missing. A missing key that the refs
-file maps is one the user still has to add in the vault UI; never ask for its
-value or put it in a file. Token files under `~/.config/agent-vault` are
-hidden from agents; in a sandboxed session the check reports no token, so
-leave the vault check to the user's own shell.
+A project whose keys live in agent-vault has a `[vault]` table with its
+`namespace` and repo `refs` file. `up` asks `agent-vault agent status` which of
+those refs the vault lists and stops reporting them as missing. A missing key
+that the refs file maps is one the user still has to add in the vault UI; never
+ask for its value or put it in a file.
+
+Token files under `~/.config/agent-vault` stay hidden from agents. A sandboxed
+session reaches the vault through the host's agent-vault broker
+(`AGENT_VAULT_BROKER`), which serves the namespace of the directory the session
+was launched in. `up` (or `ai-setup project broker <name>|--all`) maps the
+checkout to its namespace in `~/.config/agent-vault/broker.toml`; agents cannot
+write that file, so in a sandboxed session tell the user to run the printed
+command. If the broker refuses a session, stop and say so; never look for
+another route to the vault or its tokens.
 
 `up` also runs `host-config/<name>/install.sh` from the private repo. It
 writes `~/.config/<name>`, which agents cannot write, so in a sandboxed

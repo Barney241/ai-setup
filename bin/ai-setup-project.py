@@ -41,7 +41,9 @@ MANIFEST_KEYS = {
     "vault": dict,
 }
 TABLE_KEYS = ("stack", "vault")
-VAULT_KEYS = {"refs": str, "token": str}
+VAULT_KEYS = {"refs": str, "token": str, "namespace": str}
+NAMESPACE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+BROKER_ENV = "AGENT_VAULT_BROKER"
 VAULT_STATUS_TIMEOUT = 15
 FLEET_KEYS = {"owners": list}
 HOST_KEYS = {"name": str, "os": str, "ssh": str, "projects": str}
@@ -193,10 +195,13 @@ def validate_manifest(manifest, source):
     if isinstance(vault, dict):
         problems += check_types(f"{source} [vault]", vault, VAULT_KEYS)
         refs = vault.get("refs")
-        if not refs:
-            problems.append(f"{source}: [vault] needs 'refs', the repo file of NAME=vault://... lines")
+        namespace = vault.get("namespace")
+        if not refs and not namespace:
+            problems.append(f"{source}: [vault] needs 'refs' (the repo file of NAME=vault://... lines), 'namespace', or both")
         elif isinstance(refs, str) and (refs.startswith("/") or ".." in Path(refs).parts):
             problems.append(f"{source}: [vault] refs must stay inside the project")
+        if isinstance(namespace, str) and not NAMESPACE_RE.fullmatch(namespace):
+            problems.append(f"{source}: [vault] namespace must be lowercase letters, digits and dashes")
     if problems:
         raise ProjectError("invalid manifest:\n  " + "\n  ".join(problems))
     return manifest
@@ -668,28 +673,41 @@ def vault_ref_lines(file):
     return refs
 
 
+def vault_namespace(manifest):
+    return manifest["vault"].get("namespace") or manifest["name"]
+
+
+def agent_vault_config_dir():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "agent-vault"
+
+
 def vault_token_file(manifest):
     configured = manifest["vault"].get("token")
     if configured:
         return Path(configured).expanduser()
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return config_home / "agent-vault" / f"{manifest['name']}.token"
+    return agent_vault_config_dir() / f"{vault_namespace(manifest)}.token"
+
+
+def vault_status_command(binary, manifest):
+    token = vault_token_file(manifest)
+    if token.is_file():
+        if not os.environ.get("AGENT_VAULT_ADDR"):
+            return None, "AGENT_VAULT_ADDR is not set"
+        return [binary, "agent", "status", "--json", "--token-file", str(token)], None
+    if os.environ.get(BROKER_ENV):
+        return [binary, "agent", "status", "--json"], None
+    return None, f"no agent token at {token} and {BROKER_ENV} is not set"
 
 
 def vault_listed_refs(manifest):
     binary = shutil.which("agent-vault")
-    token = vault_token_file(manifest)
     if not binary:
         return None, "agent-vault is not installed"
-    if not os.environ.get("AGENT_VAULT_ADDR"):
-        return None, "AGENT_VAULT_ADDR is not set"
-    if not token.is_file():
-        return None, f"no agent token at {token}"
+    command, reason = vault_status_command(binary, manifest)
+    if not command:
+        return None, reason
     try:
-        result = subprocess.run(
-            [binary, "agent", "status", "--json", "--token-file", str(token)],
-            capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT,
-        )
+        result = subprocess.run(command, capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None, "the vault did not answer"
     if result.returncode != 0:
@@ -699,6 +717,9 @@ def vault_listed_refs(manifest):
         report = json.loads(result.stdout)
     except json.JSONDecodeError:
         return None, "agent-vault status printed no JSON"
+    served = report.get("namespace")
+    if served != vault_namespace(manifest):
+        return None, f"the vault answered for namespace '{served}', not '{vault_namespace(manifest)}' (a broker serves the namespace of the directory this session started in)"
     listed = report.get("credentials", []) + report.get("databases", [])
     return {item["ref"] for item in listed if isinstance(item, dict) and item.get("ref")}, None
 
@@ -870,6 +891,101 @@ def cmd_guard(args):
     return 0
 
 
+def broker_config_path():
+    return agent_vault_config_dir() / "broker.toml"
+
+
+def toml_value(value):
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    return json.dumps(value)
+
+
+def render_broker_config(config):
+    lines = [f"{key} = {toml_value(value)}" for key, value in config.items() if key != "project"]
+    for entry in config.get("project", []):
+        lines += ["", "[[project]]"] + [f"{key} = {toml_value(value)}" for key, value in entry.items()]
+    return "\n".join(lines).lstrip("\n") + "\n"
+
+
+def write_private_file(target, text):
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staged = target.with_name(target.name + ".new")
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(text)
+    os.chmod(staged, 0o600)
+    staged.replace(target)
+
+
+def apply_broker_mapping(manifest, dest):
+    if not manifest.get("vault"):
+        return
+    name, namespace, directory = manifest["name"], vault_namespace(manifest), str(dest.resolve())
+    retry = f"run 'ai-setup project broker {name}' from your own shell"
+    target = broker_config_path()
+    try:
+        config = tomllib.loads(target.read_text()) if target.exists() else {}
+    except tomllib.TOMLDecodeError as error:
+        warn(f"{name}: {target} is not valid TOML ({error}); broker mapping not written")
+        return
+    except OSError as error:
+        warn(f"{name}: cannot read {target} ({error.strerror or error}); {retry}")
+        return
+    entry = {"dir": directory, "namespace": namespace}
+    projects = [p for p in config.get("project", []) if isinstance(p, dict) and p.get("dir") != directory]
+    if entry in config.get("project", []) and len(projects) == len(config["project"]) - 1:
+        say(f"  vault broker: {directory} -> {namespace} in place")
+        return
+    config["project"] = projects + [entry]
+    try:
+        write_private_file(target, render_broker_config(config))
+    except OSError as error:
+        warn(f"{name}: broker mapping not written ({error.strerror or error}); {retry}")
+        return
+    say(f"  vault broker: agents launched in {directory} get namespace {namespace}")
+
+
+def broker_self_test():
+    binary = shutil.which("agent-vault")
+    if not binary or not os.environ.get(BROKER_ENV):
+        return
+    if not os.environ.get("CLAUDECODE"):
+        say("  vault broker: self-test runs from an agent session (agent-vault agent broker --self-test)")
+        return
+    try:
+        result = subprocess.run([binary, "agent", "broker", "--self-test"], capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        warn("vault broker self-test: no answer")
+        return
+    line = (result.stdout.strip() or result.stderr.strip() or f"exit {result.returncode}").splitlines()[-1]
+    (say if result.returncode == 0 else warn)(f"  vault broker self-test: {line}")
+
+
+def cmd_broker(args):
+    manifests = load_manifests()
+    if args.all:
+        chosen = [m for m in manifests.values() if m.get("vault") and (project_dest(m) / ".git").exists()]
+    elif args.name in manifests:
+        chosen = [manifests[args.name]]
+        if not chosen[0].get("vault"):
+            raise ProjectError(f"{args.name} has no [vault] table")
+    else:
+        raise ProjectError("name a project or pass --all")
+    for manifest in chosen:
+        dest = project_dest(manifest)
+        if not (dest / ".git").exists():
+            raise ProjectError(f"{manifest['name']} has no checkout at {dest}; run 'ai-setup project up {manifest['name']}'")
+        say(f"{manifest['name']} -> {dest}")
+        apply_broker_mapping(manifest, dest)
+    broker_self_test()
+    return 0
+
+
 def install_host_config(manifest):
     script = data_dir() / "host-config" / manifest["name"] / "install.sh"
     if not script.is_file():
@@ -949,6 +1065,7 @@ def bring_up(manifest, fleet, args, after_checkout=None):
         warn(f"{manifest['name']}: missing secrets {', '.join(missing)} (set them yourself; values are never copied)")
     install_host_config(manifest)
     apply_write_guard(manifest, dest)
+    apply_broker_mapping(manifest, dest)
     run_setup(manifest, dest, args.setup)
     if manifest.get("t3"):
         say(f"  t3: register with t3_project_create (path {dest}); the CLI cannot do this")
@@ -1918,6 +2035,9 @@ def build_parser():
     guard = sub.add_parser("guard", allow_abbrev=False, help="deny agents writes to the paths in host-config/<name>/claude-deny-write")
     guard.add_argument("name", nargs="?")
     guard.add_argument("--all", action="store_true", help="every project with a deny list and a checkout here")
+    broker = sub.add_parser("broker", allow_abbrev=False, help="map the checkout to its vault namespace in the agent-vault broker config")
+    broker.add_argument("name", nargs="?")
+    broker.add_argument("--all", action="store_true", help="every project with a [vault] table and a checkout here")
     for remote_capable in (up, resume, status, park):
         remote_capable.add_argument("--host", help="run this on a fleet.toml host over ssh")
     return parser
@@ -1930,6 +2050,7 @@ def main(argv=None):
     handlers = {
         "scan": cmd_scan, "up": cmd_up, "status": cmd_status, "capture": cmd_capture,
         "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt, "guard": cmd_guard,
+        "broker": cmd_broker,
     }
     if not args.command:
         parser.print_help()
