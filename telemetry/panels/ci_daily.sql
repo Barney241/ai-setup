@@ -1,5 +1,5 @@
 SELECT
-    toString(toDate(ts)) AS day,
+    toString(toDate(ts, 'UTC')) AS day,
     count() AS runs,
     countIf(is_passed) AS passed,
     countIf(is_failed) AS failed,

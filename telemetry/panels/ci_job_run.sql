@@ -1,5 +1,5 @@
 SELECT
-    formatDateTime(ts, '%F %T') AS at,
+    formatDateTime(ts, '%F %T', 'UTC') AS at,
     run_id,
     parent_run_id,
     depth,

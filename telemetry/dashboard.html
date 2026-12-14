@@ -446,7 +446,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <div class="columns" data-page="ci" hidden>
       <section class="card">
         <h2>Runs per day</h2>
-        <p class="note">Top-level commands by outcome.</p>
+        <p class="note">Top-level commands by outcome, in UTC days.</p>
         <div class="chart" id="ci-runs-chart"></div>
         <div class="legend" id="ci-runs-legend"></div>
       </section>
@@ -1942,7 +1942,8 @@ function ciTile(label, value, hint, delta) {
 
 function renderCiTiles(summary, filterRows) {
   const host = document.getElementById("ci-tiles");
-  const { comparable } = ciWindow(filterRows);
+  const { retention, comparable } = ciWindow(filterRows);
+  const days = Math.min(state.days, retention);
   const now = summary.find((row) => row.period === "current");
   if (!now?.runs) {
     host.replaceChildren(element("div", { className: "empty", textContent: now?.nested_runs
@@ -1954,7 +1955,7 @@ function renderCiTiles(summary, filterRows) {
   const delta = (current, previous, better, usePoints) => comparable ? deltaNode(current, previous ?? null, better, usePoints) : element("span", { className: "delta", textContent: "no baseline" });
   const passRate = (row) => ratio(row.passed, (row.passed ?? 0) + (row.failed ?? 0));
   host.replaceChildren(
-    ciTile("Runs", formatCount(now.runs), `${(now.runs / state.days).toFixed(1)} per day · ${formatCount(now.job_runs)} job runs · ${formatCount(now.nested_runs)} nested not counted`, delta(now.runs, then.runs, "", false)),
+    ciTile("Runs", formatCount(now.runs), `${(now.runs / days).toFixed(1)} per day over ${days} days · ${formatCount(now.job_runs)} job runs · ${formatCount(now.nested_runs)} nested not counted`, delta(now.runs, then.runs, "", false)),
     ciTile("Pass rate", formatPercent(passRate(now)), `${formatCount(now.passed)} of ${formatCount(now.passed + now.failed)} passed · ${formatCount(now.cancelled)} cancelled`, delta(passRate(now), passRate(then), "up", true)),
     ciTile("Duration p50", formatDuration(now.p50_seconds), `p95 ${formatDuration(now.p95_seconds)} · n=${formatCount(now.finished)}`, delta(now.p50_seconds, then.p50_seconds, "down", false)),
     ciTile("Queue p50", formatDuration(now.p50_queue_seconds), `p95 ${formatDuration(now.p95_queue_seconds)} · ${formatCount(now.queue_measured)} of ${formatCount(now.runs)} report it`, delta(now.p50_queue_seconds, then.p50_queue_seconds, "down", false)),
@@ -1964,8 +1965,12 @@ function renderCiTiles(summary, filterRows) {
   );
 }
 
+function utcDayList(count) {
+  return Array.from({ length: count }, (_, index) => new Date(Date.now() - (count - 1 - index) * 86400000).toISOString().slice(0, 10));
+}
+
 function renderCiChart(chart, daily) {
-  const labels = dayList(state.days + 1, 0);
+  const labels = utcDayList(state.days + 1);
   const byDay = new Map(daily.map((row) => [row.day, row]));
   const series = chart.series.map(([name, field, color]) => ({ name, color, values: labels.map((day) => byDay.get(day)?.[field] ?? null) }));
   if (series.every((line) => line.values.every((value) => value == null))) { emptyChart(chart.id, "Not measured in this window."); return; }
@@ -1987,7 +1992,7 @@ function ciIo(row, readField, writeField) {
 
 function ciChange(row, comparable) {
   if (!comparable) return "no baseline";
-  if (row.passed < CI_MIN_SAMPLE || row.previous_passed < CI_MIN_SAMPLE) return sampled("too few", `${row.passed} now, ${row.previous_passed} before`);
+  if (row.passed < CI_MIN_SAMPLE || row.previous_passed < CI_MIN_SAMPLE) return element("div", {}, element("div", { textContent: "too few" }), noteText(`${row.passed} now, ${row.previous_passed} before`));
   return element("div", {}, deltaNode(row.passed_p50_seconds, row.previous_passed_p50_seconds, "down", false), noteText(`${formatDuration(row.previous_passed_p50_seconds)} → ${formatDuration(row.passed_p50_seconds)}`));
 }
 

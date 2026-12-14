@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import pathlib
@@ -91,10 +92,10 @@ class PanelTests(unittest.TestCase):
             {view};
         """
 
-    def panel(self, panel_name, days=7, **filters):
+    def panel(self, panel_name, days=7, timezone="UTC", **filters):
         values = {"project": "", "host": "", "job": "", "step": "", "kind": "", "name": "", **filters, "days": days, "retention": 90}
         sql = self.setup_sql + (PANELS / "ci_scope.sql").read_text() + (PANELS / f"{panel_name}.sql").read_text() + " FORMAT JSONEachRow;"
-        command = ["clickhouse", "local", "--multiquery", "--output_format_json_quote_64bit_integers=0", "--query", sql]
+        command = ["clickhouse", "local", "--multiquery", "--output_format_json_quote_64bit_integers=0", f"--session_timezone={timezone}", "--query", sql]
         command += [f"--param_{key}={value}" for key, value in values.items()]
         result = subprocess.run(command, cwd=self.tmp, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -136,6 +137,16 @@ class PanelTests(unittest.TestCase):
         breakdown = self.panel("ci_breakdown")
         for dimension in ("project", "job", "host"):
             self.assertEqual(sum(row["runs"] for row in breakdown if row["dimension"] == dimension), 4, dimension)
+
+    def test_days_and_times_are_utc_whatever_the_server_timezone_is(self):
+        def utc(age_days, form):
+            return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=age_days)).strftime(form)
+
+        for timezone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+            days = [row["day"] for row in self.panel("ci_daily", timezone=timezone)]
+            self.assertEqual(days, [utc(2, "%Y-%m-%d"), utc(1, "%Y-%m-%d")], timezone)
+            latest = self.panel("ci_runs", timezone=timezone)[0]["at"]
+            self.assertEqual(latest[:13], utc(1, "%Y-%m-%d %H"), timezone)
 
     def test_filter_options_name_unlabelled_values_and_the_retention(self):
         options = {(row["dimension"], row["value"]) for row in self.panel("ci_filters")}
