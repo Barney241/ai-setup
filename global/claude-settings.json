@@ -53,9 +53,7 @@
       "ai-setup hub*",
       "env -u GH_TOKEN*",
       "gh pr *",
-      "gh api *",
-      "agent-vault agent status",
-      "agent-vault agent status --json"
+      "gh api *"
     ]
   },
   "deniedMcpServers": [

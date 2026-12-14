@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,7 @@ class Fixture(unittest.TestCase):
             folder.mkdir()
         (self.data / "fleet.toml").write_text(FLEET)
         self.env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k not in ("AGENT_VAULT_BROKER", "CLAUDECODE")},
             **GIT_ENV,
             "AI_SETUP_PROJECTS_ROOT": str(self.root),
             "AI_SETUP_PROJECTS_DIR": str(self.data),
@@ -518,9 +519,86 @@ class VaultTest(Fixture):
     def test_vault_table_is_validated_and_round_trips(self):
         manifest = project.load_manifest(self.data / "projects/app.toml")
         self.assertEqual(manifest["vault"], {"refs": "dev/refs.env"})
-        for vault, problem in (({}, "needs 'refs'"), ({"refs": "../x"}, "must stay inside"), ({"refs": "a", "extra": "b"}, "unknown key 'extra'")):
+        project.validate_manifest({**manifest, "vault": {"namespace": "app-ns"}}, "app.toml")
+        for vault, problem in (
+            ({}, "needs 'refs'"),
+            ({"refs": "../x"}, "must stay inside"),
+            ({"refs": "a", "extra": "b"}, "unknown key 'extra'"),
+            ({"namespace": "App/x"}, "namespace must be"),
+        ):
             with self.assertRaisesRegex(project.ProjectError, problem):
                 project.validate_manifest({**manifest, "vault": vault}, "app.toml")
+
+    def use_namespace(self, namespace):
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        manifest["vault"]["namespace"] = namespace
+        self.write_manifest(**manifest)
+
+    def test_the_token_file_follows_the_namespace(self):
+        self.use_namespace("app-ns")
+        self.token.rename(self.token.with_name("app-ns.token"))
+        self.fake_vault("printf '%s' '" + self.LISTING.replace('"app"', '"app-ns"') + "'")
+        self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("app-ns.token", self.argv_log.read_text())
+
+    def test_without_a_token_the_broker_is_asked_without_one(self):
+        self.token.unlink()
+        env = {**self.vault_env, "AGENT_VAULT_BROKER": "127.0.0.1:14500"}
+        result = self.cli("up", "app", check=0, env=env)
+        self.assertEqual(self.argv_log.read_text().split(), ["agent", "status", "--json"])
+        self.assertNotIn("APP_TOKEN", self.missing_line(result))
+
+    def test_a_broker_serving_another_namespace_is_not_trusted(self):
+        self.token.unlink()
+        self.fake_vault("printf '%s' '" + self.LISTING.replace('"app"', '"other"') + "'")
+        env = {**self.vault_env, "AGENT_VAULT_BROKER": "127.0.0.1:14500"}
+        result = self.cli("up", "app", check=0, env=env)
+        self.assertIn("answered for namespace 'other', not 'app'", result.stderr)
+        self.assertIn("APP_TOKEN", self.missing_line(result))
+
+    def broker_config(self):
+        return self.config / "agent-vault/broker.toml"
+
+    def test_up_maps_the_checkout_to_its_namespace_for_the_broker(self):
+        self.cli("up", "app", check=0, env=self.vault_env)
+        config = tomllib.loads(self.broker_config().read_text())
+        dest = str((self.root / "acme/app").resolve())
+        self.assertEqual(config, {"project": [{"dir": dest, "namespace": "app"}]})
+        self.assertEqual(stat.S_IMODE(self.broker_config().stat().st_mode), 0o600)
+        again = self.cli("up", "app", check=0, env=self.vault_env)
+        self.assertIn("in place", again.stdout)
+
+    def test_broker_mapping_keeps_other_entries_and_replaces_its_own(self):
+        dest = str((self.root / "acme/app").resolve())
+        self.broker_config().write_text(
+            'vault = "vault.example.test:14322"\nallow_exe = ["/opt/agent"]\n\n'
+            '[[project]]\ndir = "/elsewhere/other"\nnamespace = "other"\n\n'
+            f'[[project]]\ndir = "{dest}"\nnamespace = "stale"\n'
+        )
+        self.use_namespace("app-ns")
+        self.cli("up", "app", check=0, env=self.vault_env)
+        config = tomllib.loads(self.broker_config().read_text())
+        self.assertEqual(config["vault"], "vault.example.test:14322")
+        self.assertEqual(config["allow_exe"], ["/opt/agent"])
+        self.assertEqual(config["project"], [
+            {"dir": "/elsewhere/other", "namespace": "other"},
+            {"dir": dest, "namespace": "app-ns"},
+        ])
+
+    def test_broker_command_maps_without_running_setup(self):
+        self.cli("up", "app", check=0, env=self.vault_env)
+        self.broker_config().unlink()
+        result = self.cli("broker", "--all", check=0, env=self.vault_env)
+        self.assertIn("app ->", result.stdout)
+        self.assertIn('namespace = "app"', self.broker_config().read_text())
+
+    def test_an_unwritable_broker_config_warns_with_the_command_to_run(self):
+        self.broker_config().parent.chmod(0o500)
+        try:
+            result = self.cli("up", "app", check=0, env=self.vault_env)
+        finally:
+            self.broker_config().parent.chmod(0o700)
+        self.assertIn("run 'ai-setup project broker app' from your own shell", result.stderr)
 
 
 class CaptureTest(Fixture):
