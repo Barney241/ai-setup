@@ -98,6 +98,11 @@ Lead with counts, then three lists of full PR URLs:
 
 Name missing seats (quota, unavailable) and anything skipped.
 
+**Never show a PR the user already approved.** List only PRs from the
+`review-queue` output, never ones recalled from earlier runs or other threads.
+Omit `approved` items, and before listing a PR as ready, check the user's
+latest review on it is not an approval of the current head.
+
 ## Scheduled runs
 
 Set up with T3 `schedule_task` running the prompt `review inbox` in the
