@@ -26,7 +26,7 @@ def git(cwd, *args):
 
 
 def repo_name(origin_url):
-    return re.sub(r"\.git$", "", origin_url.rstrip("/")).replace(":", "/").rsplit("/", 1)[-1]
+    return re.sub(r"/?\.git$", "", origin_url.strip().rstrip("/")).replace(":", "/").rsplit("/", 1)[-1]
 
 
 def project_for(cwd, origin_url=None, t3_project=""):
@@ -41,7 +41,7 @@ def project_for(cwd, origin_url=None, t3_project=""):
     if checkout and not is_scratch(checkout):
         return Path(checkout).name
     if is_scratch(cwd):
-        url = git(cwd, "remote", "get-url", "origin") if origin_url is None else origin_url
+        url = origin_url or (git(cwd, "remote", "get-url", "origin") if os.path.isdir(cwd) else "")
         return repo_name(url) if url else ""
     return t3_project or Path(checkout or cwd.rstrip("/")).name
 
