@@ -15,6 +15,7 @@ SELECT
     count(tree_rss_peak_bytes) AS tree_rss_measured,
     max(tree_rss_peak_bytes) AS peak_tree_rss_bytes,
     count(read_bytes) AS io_measured,
+    count(write_bytes) AS write_measured,
     sum(read_bytes) AS read_total_bytes,
     sum(write_bytes) AS write_total_bytes
 FROM

@@ -19,6 +19,7 @@ SELECT
     countIf(depth = 0 AND max_process_rss_bytes IS NOT NULL) AS process_rss_measured,
     maxIf(max_process_rss_bytes, depth = 0) AS peak_process_rss_bytes,
     countIf(depth = 0 AND read_bytes IS NOT NULL) AS io_measured,
+    countIf(depth = 0 AND write_bytes IS NOT NULL) AS write_measured,
     sumIf(read_bytes, depth = 0) AS read_total_bytes,
     sumIf(write_bytes, depth = 0) AS write_total_bytes
 FROM scoped_ci

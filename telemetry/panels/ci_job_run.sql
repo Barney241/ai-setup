@@ -24,7 +24,7 @@ SELECT
     memory_limit_bytes,
     cpus_available,
     count() OVER () AS total
-FROM ci
+FROM retained_ci
 WHERE job_run_id = {name:String}
 ORDER BY ts, depth, run_id
 LIMIT 200

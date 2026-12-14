@@ -1,4 +1,5 @@
 import gzip
+import http.client
 import json
 import os
 import threading
@@ -18,7 +19,8 @@ PANELS = {
     if path.stem != "ci_scope"
 }
 RETENTION_DAYS = int(os.environ.get("DASHBOARD_RETENTION_DAYS", "90"))
-UNKNOWN_TABLE_CODE = "60"
+MISSING_SCHEMA_CODES = {"60", "81"}
+UPSTREAM_ERRORS = (OSError, ValueError, KeyError, http.client.HTTPException)
 CI_VIEW_MISSING = b"ci_view_missing"
 PAGE = (HERE / "dashboard.html").read_bytes()
 PAGE_GZIPPED = gzip.compress(PAGE)
@@ -86,7 +88,7 @@ def refresh_in_background(name, filters):
     def refresh():
         try:
             query_panel(name, filters)
-        except (OSError, ValueError):
+        except UPSTREAM_ERRORS:
             pass
         finally:
             with refresh_lock:
@@ -122,7 +124,7 @@ def ci_view_is_missing(name, error):
     return (
         name.startswith("ci_")
         and isinstance(error, urllib.error.HTTPError)
-        and error.headers.get("X-ClickHouse-Exception-Code") == UNKNOWN_TABLE_CODE
+        and error.headers.get("X-ClickHouse-Exception-Code") in MISSING_SCHEMA_CODES
     )
 
 
@@ -144,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body, age = run_panel(name, filters, fresh)
             self.respond(200, "application/json", body, [("X-Data-Age", str(age))])
-        except OSError as error:
+        except UPSTREAM_ERRORS as error:
             if ci_view_is_missing(name, error):
                 self.respond(503, "text/plain", CI_VIEW_MISSING)
             else:

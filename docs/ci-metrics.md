@@ -101,9 +101,12 @@ The telemetry dashboard has a "CI & Performance" page that reads `ai.ci_runs`. I
 - Filters are project, host, job and the time range. They are kept apart from the other pages' filters, in `ci_project`, `ci_host` and `ci_job` in the address.
 - Totals, trends and the breakdown use `depth = 0`. Nested runs appear as their own rows and in the drilldown.
 - A job run is one `job_run_id`. Set `AI_SETUP_CI_JOB_RUN` once per job, or each command counts as its own job run.
-- Durations use runs that passed or failed. Pass rate leaves out cancelled runs and counts `spawn_error` as failed.
+- p50 and p95 use runs that passed or failed; total time and CPU time add up every outcome. Pass rate leaves out cancelled runs and counts `spawn_error` as failed.
+- Bytes read and bytes written are measured separately, each with its own run count.
+- Each filter offers its 300 busiest values and leaves out labels over 300 characters.
+- The job table lists up to 500 rows: slower steps first, then by total time.
 - Records older than the retention are ignored even before ClickHouse deletes them.
-- Days and times are UTC. Runs per day is averaged over the range, or over the retention when the range is longer.
+- Days and times are UTC, and runs dated after today are ignored. Runs per day is averaged over the range, or over the retention when the range is longer.
 - Every figure that can be unknown shows how many runs measured it, and an unknown one shows as `–`.
 - Changes compare with the window before. A step is listed as slower when the median of its passed runs grew by at least 20% and 1 s, with at least 5 passed runs in each window.
 - A comparison needs twice the range within retention, so with 90 days kept it works for 7, 14 and 30 days.

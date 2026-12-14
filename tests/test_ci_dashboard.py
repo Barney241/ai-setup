@@ -21,6 +21,7 @@ TELEMETRY = ROOT / "telemetry"
 PANELS = TELEMETRY / "panels"
 ci = SourceFileLoader("ai_setup_ci_dashboard", str(ROOT / "bin" / "ai-setup-ci")).load_module()
 
+NOW = time.time()
 COLUMNS = "Timestamp DateTime64(9), ServiceName String, Body String, ResourceAttributes Map(String, String), LogAttributes Map(String, String)"
 
 
@@ -35,7 +36,7 @@ def run(number, age_days, job_run, **changes):
         "job": "build",
         "step": "compile",
         "phase": "build",
-        "started_at": time.time() - age_days * 86400,
+        "started_at": NOW - age_days * 86400,
         "queue_seconds": None,
         "elapsed_seconds": 10.0,
         "outcome": "success",
@@ -72,8 +73,12 @@ class PanelTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
         cls.tmp = pathlib.Path(temporary.name)
+        cls.setup_sql = cls.store("rows.jsonl", fixtures())
+
+    @classmethod
+    def store(cls, file_name, records):
         lines = []
-        for host, record in fixtures():
+        for host, record in records:
             log = ci.otlp_payload([record], host)["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
             lines.append(json.dumps({
                 "Timestamp": int(log["timeUnixNano"]) / 1e9,
@@ -82,19 +87,20 @@ class PanelTests(unittest.TestCase):
                 "ResourceAttributes": {"host.name": host},
                 "LogAttributes": {a["key"]: a["value"]["stringValue"] for a in log["attributes"]},
             }))
-        (cls.tmp / "rows.jsonl").write_text("\n".join(lines * 2) + "\n")
+        (cls.tmp / file_name).write_text("\n".join(lines * 2) + "\n")
         view = next(s for s in (TELEMETRY / "schema.sql").read_text().split(";\n") if "VIEW ai.ci_runs" in s)
-        cls.setup_sql = f"""
+        return f"""
             CREATE DATABASE otel;
             CREATE DATABASE ai;
             CREATE TABLE otel.otel_logs ({COLUMNS}) ENGINE = Memory;
-            INSERT INTO otel.otel_logs SELECT * FROM file('rows.jsonl', JSONEachRow, '{COLUMNS}');
+            INSERT INTO otel.otel_logs SELECT * FROM file('{file_name}', JSONEachRow, '{COLUMNS}');
             {view};
         """
 
-    def panel(self, panel_name, days=7, timezone="UTC", **filters):
+    def panel(self, panel_name, days=7, timezone="UTC", records=None, **filters):
+        setup_sql = self.setup_sql if records is None else self.store(f"{self.id()}.jsonl", records)
         values = {"project": "", "host": "", "job": "", "step": "", "kind": "", "name": "", "retention": 90, **filters, "days": days}
-        sql = self.setup_sql + (PANELS / "ci_scope.sql").read_text() + (PANELS / f"{panel_name}.sql").read_text() + " FORMAT JSONEachRow;"
+        sql = setup_sql + (PANELS / "ci_scope.sql").read_text() + (PANELS / f"{panel_name}.sql").read_text() + " FORMAT JSONEachRow;"
         command = ["clickhouse", "local", "--multiquery", "--output_format_json_quote_64bit_integers=0", f"--session_timezone={timezone}", "--query", sql]
         command += [f"--param_{key}={value}" for key, value in values.items()]
         result = subprocess.run(command, cwd=self.tmp, capture_output=True, text=True, timeout=60)
@@ -140,7 +146,7 @@ class PanelTests(unittest.TestCase):
 
     def test_days_and_times_are_utc_whatever_the_server_timezone_is(self):
         def utc(age_days, form):
-            return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=age_days)).strftime(form)
+            return datetime.datetime.fromtimestamp(NOW - age_days * 86400, datetime.timezone.utc).strftime(form)
 
         for timezone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
             days = [row["day"] for row in self.panel("ci_daily", timezone=timezone)]
@@ -150,9 +156,46 @@ class PanelTests(unittest.TestCase):
 
     def test_rows_past_retention_are_ignored_before_the_store_deletes_them(self):
         self.assertEqual(self.panel("ci_summary", days=365)[0]["runs"], 6)
-        self.assertEqual(self.panel("ci_summary", days=365, retention=30)[0]["runs"], 5)
+        self.assertEqual([row["runs"] for row in self.panel("ci_summary", days=365, retention=30)], [5])
         self.assertEqual(sum(row["runs"] for row in self.panel("ci_daily", days=365, retention=30)), 5)
         self.assertEqual(self.panel("ci_job_run", retention=30, name=f"{6:032x}"), [])
+
+    def test_commands_of_one_job_run_count_once_and_drilldown_keeps_step_and_phase(self):
+        records = fixtures() + [("h1", run(90, 1, 1, phase="test")), ("h1", run(91, 1, 1, step="lint"))]
+        current = self.panel("ci_summary", records=records)[0]
+        self.assertEqual((current["runs"], current["job_runs"]), (6, 4))
+        self.assertEqual(len(self.panel("ci_runs", records=records, step="compile", kind="build", name="top")), 3)
+
+    def test_runs_dated_after_today_are_ignored(self):
+        records = fixtures() + [("h1", run(92, -2, 92))]
+        self.assertEqual(self.panel("ci_summary", records=records)[0]["runs"], 4)
+
+    def test_job_run_keeps_a_parent_older_than_the_compared_windows(self):
+        records = [("h1", run(1, 20, 1)), ("h1", run(2, 1, 1, depth=1, parent_run_id=f"{1:032x}"))]
+        rows = self.panel("ci_job_run", records=records, name=f"{1:032x}")
+        self.assertEqual([row["depth"] for row in rows], [0, 1])
+
+    def test_a_slower_step_outranks_bigger_totals_and_is_marked(self):
+        records = [("h1", run(number, 1, number, step="big", elapsed_seconds=500.0)) for number in range(1, 6)]
+        records += [("h1", run(number, 1, number, step="slow", elapsed_seconds=3.0)) for number in range(11, 16)]
+        records += [("h1", run(number, 9, number, step="slow", elapsed_seconds=1.0)) for number in range(21, 26)]
+        rows = self.panel("ci_groups", records=records)
+        self.assertEqual([(row["step"], row["regressed"]) for row in rows], [("slow", 1), ("big", 0)])
+        self.assertEqual([row["regressed"] for row in self.panel("ci_groups", records=records, retention=10)], [0, 0])
+
+    def test_written_bytes_are_counted_apart_from_read_bytes(self):
+        records = [("h1", run(1, 1, 1, write_bytes=123))]
+        for panel_name in ("ci_summary", "ci_daily", "ci_groups", "ci_breakdown"):
+            row = self.panel(panel_name, records=records)[0]
+            self.assertEqual((row["io_measured"], row["write_measured"], row["write_total_bytes"]), (0, 1, 123), panel_name)
+
+    def test_filter_options_are_bounded_and_skip_labels_too_long_to_select(self):
+        records = [("h1", run(number, 1, number, project=f"p{number:03d}")) for number in range(1, 306)]
+        records += [("h1", run(400, 1, 400, job="j" * 301))]
+        options = self.panel("ci_filters", records=records)
+        self.assertEqual(sum(row["dimension"] == "project" for row in options), 300)
+        self.assertEqual([row["value"] for row in options if row["dimension"] == "job"], ["build"])
+        self.assertEqual([row["value"] for row in options if row["dimension"] == "retention"], ["90"])
 
     def test_filter_options_name_unlabelled_values_and_the_retention(self):
         options = {(row["dimension"], row["value"]) for row in self.panel("ci_filters")}
@@ -173,12 +216,11 @@ class FakeClickHouse(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         self.server.requests.append((dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query, keep_blank_values=True)), body))
-        status, code = self.server.reply
-        payload = b'{"data": []}'
+        status, code, payload, promised = self.server.reply
         self.send_response(status)
         if code:
             self.send_header("X-ClickHouse-Exception-Code", code)
-        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Length", str(promised or len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
@@ -189,7 +231,8 @@ class FakeClickHouse(BaseHTTPRequestHandler):
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.clickhouse = ThreadingHTTPServer(("127.0.0.1", 0), FakeClickHouse)
-        self.clickhouse.requests, self.clickhouse.reply = [], (200, None)
+        self.clickhouse.requests = []
+        self.reply()
         threading.Thread(target=self.clickhouse.serve_forever, daemon=True).start()
         self.addCleanup(self.clickhouse.server_close)
         self.addCleanup(self.clickhouse.shutdown)
@@ -216,6 +259,9 @@ class ServerTests(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline, "dashboard did not start")
                 time.sleep(0.05)
 
+    def reply(self, status=200, code=None, payload=b'{"data": []}', promised=None):
+        self.clickhouse.reply = (status, code, payload, promised)
+
     def get(self, path):
         try:
             with urllib.request.urlopen(self.base + path, timeout=20) as response:
@@ -240,11 +286,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.clickhouse.requests, [])
 
     def test_a_missing_ci_view_is_told_apart_from_other_failures(self):
-        self.clickhouse.reply = (404, "60")
-        self.assertEqual(self.get("/api/ci_summary?days=7&fresh=1"), (503, b"ci_view_missing"))
-        self.assertEqual(self.get("/api/summary?days=7&fresh=1")[0], 502)
-        self.clickhouse.reply = (500, "241")
+        for code in ("60", "81"):
+            self.reply(404, code)
+            self.assertEqual(self.get("/api/ci_summary?days=7&fresh=1"), (503, b"ci_view_missing"), code)
+            self.assertEqual(self.get("/api/summary?days=7&fresh=1")[0], 502, code)
+        self.reply(500, "241")
         self.assertEqual(self.get("/api/ci_summary?days=7&fresh=1")[0], 502)
+
+    def test_a_broken_answer_is_an_error_and_is_not_cached(self):
+        for payload, promised in ((b'{"data": [', None), (b"{}", None), (b'{"data": [', 500)):
+            self.reply(payload=payload, promised=promised)
+            self.assertEqual(self.get("/api/ci_summary?days=7")[0], 502, payload)
+        self.reply()
+        self.assertEqual(self.get("/api/ci_summary?days=7"), (200, b"[]"))
 
 
 if __name__ == "__main__":
