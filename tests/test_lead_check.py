@@ -182,6 +182,139 @@ class LeadCheck(unittest.TestCase):
         os.symlink(secret, self.proof / "01-x.txt")
         self.assertFails(self.check(), "symlink 01-x.txt")
 
+    def commit_move(self, source, destination):
+        self.git("mv", source, destination)
+        self.git("commit", "-qm", "mv")
+        self.head = self.git("rev-parse", "HEAD")
+        self.write_proof()
+        self.assertIn("R100", self.git("diff", "--name-status", "-M", self.base, self.head))
+
+    def test_pure_rename_source_outside_scope(self):
+        self.commit_move("other.txt", "skills/a/other.txt")
+        self.assertFails(self.check(), "out-of-scope other.txt")
+
+    def test_pure_rename_destination_outside_scope(self):
+        self.write("skills/a/keep.txt", "k\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "keep")
+        self.base = self.git("rev-parse", "HEAD")
+        self.commit_move("skills/a/keep.txt", "moved.txt")
+        self.assertFails(self.check(), "out-of-scope moved.txt")
+
+    def test_filename_with_newline(self):
+        self.write("odd\nname.txt", "x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "odd")
+        self.head = self.git("rev-parse", "HEAD")
+        self.write_proof()
+        self.assertFails(self.check(), "out-of-scope odd")
+
+    def test_submodule_ignore_all_cannot_hide_gitlink(self):
+        sub = self.root / "sub"
+        sub.mkdir()
+        run("git", "-C", str(sub), "init", "-q", "-b", "main")
+        run("git", "-C", str(sub), "-c", "user.email=t@e.c", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "s")
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "vendor")
+        self.git("config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
+        self.git("add", ".")
+        self.git("commit", "-qm", "sub")
+        self.head = self.git("rev-parse", "HEAD")
+        self.write_proof()
+        self.assertFails(self.check(), "out-of-scope vendor")
+
+    def test_missing_head_in_final(self):
+        self.assertFails(self.check(head=None), "head-missing")
+
+    def test_abbreviated_base_rejected(self):
+        self.base = self.base[:12]
+        self.assertFails(self.check(), "base-unknown")
+
+    def test_missing_patch_and_request(self):
+        (self.proof / "diff.patch").unlink()
+        self.assertFails(self.check(), "diff-missing")
+        (self.proof / "request.md").unlink()
+        self.assertFails(self.check(), "evidence-missing request.md")
+
+    def test_claim_for_stale_base(self):
+        (self.proof / "01-x.txt").write_text(f"claim: C1 base: {'1' * 40} head: {self.head}\n$ c\nok\n")
+        self.assertFails(self.check(), "evidence-stale")
+
+    def test_empty_ids_and_zero_byte_claim(self):
+        self.assertEqual(self.check(ids="")[0], 2)
+        (self.proof / "01-x.txt").write_text("")
+        self.assertFails(self.check(), "header-missing")
+
+    def test_unreadable_request_is_a_failure(self):
+        os.chmod(self.proof / "request.md", 0)
+        try:
+            if os.access(self.proof / "request.md", os.R_OK):
+                self.skipTest("running as a user who ignores modes")
+            self.assertFails(self.check(), "evidence-missing request.md")
+        finally:
+            os.chmod(self.proof / "request.md", 0o600)
+
+    def test_replacement_ref_cannot_hide_scope_change(self):
+        self.write("other.txt", "y\n")
+        self.git("commit", "-qam", "out")
+        bad = self.git("rev-parse", "HEAD")
+        self.git("replace", bad, self.head)
+        self.head = bad
+        self.write_proof()
+        self.assertFails(self.check(), "out-of-scope other.txt")
+
+    def test_staged_out_of_scope_edit_seen_before_commit(self):
+        self.write("other.txt", "y\n")
+        self.git("add", "other.txt")
+        self.write("other.txt", "x\n")
+        self.assertFails(self.check(final=False, head=None), "out-of-scope other.txt")
+
+    def test_precommit_needs_no_proof_folder(self):
+        command = [str(SCRIPT), "--repo", str(self.repo), "--base", self.base, "--owns", "skills/a/"]
+        done = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("SCOPE OK", done.stdout)
+
+    def test_final_without_ids_is_usage_error(self):
+        command = [str(SCRIPT), "--repo", str(self.repo), "--base", self.base, "--owns", "skills/a/", "--final", "--head", self.head]
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 2)
+
+    def test_corrupt_index_is_a_failure_not_a_pass(self):
+        (self.repo / ".git" / "index").write_bytes(b"garbage")
+        self.assertFails(self.check(), "git-failed")
+
+    def test_binary_change_needs_binary_patch(self):
+        (self.repo / "skills/a/b.bin").write_bytes(bytes(range(256)))
+        self.git("add", ".")
+        self.git("commit", "-qm", "bin")
+        self.head = self.git("rev-parse", "HEAD")
+        self.write_proof()
+        self.assertEqual(self.check()[0], 0)
+        plain = subprocess.run(["git", "-C", str(self.repo), "diff", self.base, self.head], capture_output=True).stdout
+        (self.proof / "diff.patch").write_bytes(plain)
+        self.assertFails(self.check(), "diff-stale")
+
+    def test_empty_patch_rejected(self):
+        (self.proof / "diff.patch").write_bytes(b"")
+        self.assertFails(self.check(), "diff-stale")
+
+    def test_symlinked_proof_root(self):
+        link = self.root / "link"
+        os.symlink(self.proof, link)
+        self.proof = link
+        self.assertFails(self.check(), "proof-missing")
+
+    def test_fifo_claim_does_not_hang(self):
+        (self.proof / "01-x.txt").unlink()
+        os.mkfifo(self.proof / "01-x.txt")
+        self.assertFails(self.check(), "evidence-unreadable")
+
+    def test_symlinked_diff_patch(self):
+        real = self.root / "real.patch"
+        real.write_bytes((self.proof / "diff.patch").read_bytes())
+        (self.proof / "diff.patch").unlink()
+        os.symlink(real, self.proof / "diff.patch")
+        self.assertFails(self.check(), "symlink diff.patch")
+
     def test_symlinked_directory_escape(self):
         os.symlink(self.root, self.proof / "dir")
         self.assertFails(self.check(), "symlink dir")

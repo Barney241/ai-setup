@@ -24,14 +24,15 @@ assertions get deleted and gates get faked.
 - `qa.md`: each flow driven live, with its result, and each flow not driven
   with its reason.
 - `diff.patch`: the whole change against base, written just before the check,
-  including uncommitted and untracked files (`git add -N .` then
-  `git diff <base>`), so a check that runs before commit still sees all of it.
+  including uncommitted and untracked files (`git add -N .` first), so a check
+  that runs before commit still sees all of it. Write it with
+  `git diff --binary -M <base> <head>`; `lead-check --final` compares it byte for byte.
   Do not edit the tree while the checker runs.
 
 ## 2. Start the checker
 
-Under `orch`, first run `skills/proof-check/scripts/lead-check` without
-`--final` (before commit, scope and base only). In T3, call
+Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
+path) without `--final` (before commit: scope and base only). In T3, call
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
 `mode: "async"`. Use the Sol seat; Neon if the builder is Sol. Never the
 builder's provider. No other provider: report `Proof check: not run (<reason>)`.

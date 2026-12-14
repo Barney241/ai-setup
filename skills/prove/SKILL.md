@@ -99,6 +99,7 @@ layout `proof-check` reads:
   on base (or with the fix reverted) and on head.
 - `qa.md`: each flow driven live with its result, and each flow skipped with
   its reason.
+- `diff.patch`: as `proof-check` writes it, rewritten after the last commit.
 
 With several behaviours, write the claims first: one runnable check per
 behaviour with its exact expected output, plus negative cases.

@@ -55,7 +55,7 @@ Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
 Decisions: one line each, with who made it
 Blockers: <task> · <blocker> · since <time> · told user yes/no
 Found: one line each
-| Task | State | Owns | Needs | childThreadId | taskId | Branch | PR @ head |
+| Task | State | Owns | C-ids | Base | Proof | Needs | childThreadId | taskId | Branch | PR @ head |
 ```
 
 States: planned, planning, building, pr-open, ready, merged, dropped. Update the
@@ -81,11 +81,12 @@ and keep the exact first line below to activate child hooks.
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
 Goal of the epic: <one sentence>
-Your task: <task>. Done when: <C1.. criteria>. Keep proof per `prove`,
-one file per C-id; commit everything before DONE: your lead runs lead-check.
+Your task: <task>. Done when: <C1.. criteria>. Base: <sha>. Proof: /tmp/claude/<slug>/proof/.
+Commit, then prove on that head: one file per C-id, `diff.patch` rewritten after
+every later commit. Your lead runs lead-check at DONE.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
 Already decided: <decisions>. Ticket: <id or none>.
-Start: git fetch origin && git switch -c <branch> <origin/base or sibling branch>
+Start: git fetch origin && git switch -c <branch> <Base sha or sibling branch>
 Follow AGENTS.md and .agents/ai-setup.md, including the checks, live
 verification and pre-PR review. You may start the subagents that review needs.
 Stay on this task. Found something else? One line in your report, no edit.
@@ -153,11 +154,11 @@ status. Other providers rely on the brief and heartbeat.
 
 A report is a claim. Before a task counts as done:
 
-1. Run `skills/proof-check/scripts/lead-check --final --repo <worktree> --base
-   <sha> --head <PR head from pull_request_read> --owns <ledger Owns> --ids
-   <C-ids> --proof <child's proof folder>`. Input comes from your ledger, never
-   the child's report. FAILs go back to the child. Facts only, not intent. Skip
-   for research, mechanical and `noop` tasks.
+1. Run `scripts/lead-check` from the `proof-check` skill directory (absolute
+   path) with `--final --repo <worktree> --base <sha> --head <PR head from
+   pull_request_read> --owns <ledger Owns> --ids <ledger C-ids> --proof <ledger Proof>`, base from the
+   ledger. Never take input from the child's report. FAILs go
+   back to the child. Facts only, not intent. Skip for research and `noop`.
 2. Unless the task is mechanical, a fresh read-only reviewer child checks the PR
    against the criteria under the `precision-review` contract, without seeing
    the builder's report. It returns APPROVE or numbered findings. Skip it if the
