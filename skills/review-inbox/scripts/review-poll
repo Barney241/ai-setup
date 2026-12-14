@@ -1,23 +1,55 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 POLL_STATE = Path.home() / ".cache" / "ai-setup" / "review-poll.json"
+BACKOFF_FILE = Path.home() / ".cache" / "ai-setup" / "review-poll-backoff"
 WEBHOOK_FILE = Path.home() / ".config" / "ai-setup" / "review-inbox-webhook"
 NEEDS_REVIEW = {"new", "rereview"}
+RATE_LIMITED = re.compile(r"rate.?limit", re.IGNORECASE)
+FALLBACK_BACKOFF_SECONDS = 900
+RESET_MARGIN_SECONDS = 5
+POLLED_BUCKETS = ("core", "graphql", "search")
+
+
+class RateLimited(RuntimeError):
+    pass
 
 
 def queue(state_file):
-    result = subprocess.run([str(HERE / "review-queue"), "--json", "--state-file", str(state_file)],
+    result = subprocess.run([str(HERE / "review-queue"), "--json", "--cached", "--state-file", str(state_file)],
                             capture_output=True, text=True)
     if result.returncode not in (0, 3):
-        raise RuntimeError(result.stderr.strip() or f"review-queue exited {result.returncode}")
+        message = result.stderr.strip() or f"review-queue exited {result.returncode}"
+        raise (RateLimited if RATE_LIMITED.search(message) else RuntimeError)(message)
     return json.loads(result.stdout)
+
+
+def exhausted_until():
+    result = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True)
+    try:
+        buckets = json.loads(result.stdout)["resources"]
+        resets = [bucket["reset"] for name in POLLED_BUCKETS
+                  if (bucket := buckets.get(name)) and bucket["remaining"] == 0]
+        reset = max(resets) + RESET_MARGIN_SECONDS if resets else 0
+    except (ValueError, KeyError, TypeError):
+        reset = 0
+    now = time.time()
+    return reset if reset > now else now + FALLBACK_BACKOFF_SECONDS
+
+
+def backoff_remaining(path):
+    try:
+        return int(path.read_text().strip()) - time.time()
+    except (OSError, ValueError):
+        return 0
 
 
 def trigger(url, prs):
@@ -36,11 +68,27 @@ def main():
                     "Run it on one host only.")
     parser.add_argument("--webhook-file", type=Path, default=WEBHOOK_FILE)
     parser.add_argument("--state-file", type=Path, default=POLL_STATE)
+    parser.add_argument("--backoff-file", type=Path, default=BACKOFF_FILE)
     parser.add_argument("--dry-run", action="store_true", help="print what would trigger, keep the old state")
     args = parser.parse_args()
 
+    remaining = backoff_remaining(args.backoff_file)
+    if remaining > 0:
+        print(f"review-poll: GitHub rate limit, backing off for {int(remaining // 60) + 1} more minute(s)")
+        return 0
+    if not args.dry_run:
+        args.backoff_file.unlink(missing_ok=True)
     previous = args.state_file.read_text() if args.state_file.exists() else None
-    items = queue(args.state_file)
+    try:
+        items = queue(args.state_file)
+    except RateLimited as err:
+        until = exhausted_until()
+        if not args.dry_run:
+            args.backoff_file.parent.mkdir(parents=True, exist_ok=True)
+            args.backoff_file.write_text(str(int(until)))
+        reason = str(err).splitlines()[0][:120]
+        print(f"review-poll: GitHub rate limit, backing off for {int((until - time.time()) // 60) + 1} minute(s): {reason}")
+        return 0
     due = [i["url"] for i in items if i["changed"] and i["status"] in NEEDS_REVIEW]
 
     def restore():
