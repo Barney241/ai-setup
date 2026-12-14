@@ -13,6 +13,7 @@ FULL_EXTRA = []
 JOURNEY = []
 
 GRACE_SECONDS = 2
+POLL_SECONDS = 0.05
 INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ROOT = Path(__file__).resolve().parent
 USAGE = "usage: ./verify fast|full|explain [--json] | -h"
@@ -51,8 +52,10 @@ class Interrupted(Exception):
         self.signum = signum
 
 
-def raise_interrupted(signum, frame):
-    raise Interrupted(signum)
+def take_interrupt(timeout):
+    received = signal.sigtimedwait(INTERRUPTS, timeout)
+    if received is not None:
+        raise Interrupted(received.si_signo)
 
 
 def signal_group(pid, signum):
@@ -70,13 +73,7 @@ def valid_argv(argv):
     return isinstance(argv, list) and all(isinstance(item, str) and "\0" not in item for item in argv)
 
 
-def set_handlers(handler):
-    for signum in INTERRUPTS:
-        signal.signal(signum, handler)
-
-
 def stop_group(process):
-    set_handlers(signal.SIG_IGN)
     signal_group(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=GRACE_SECONDS)
@@ -84,13 +81,17 @@ def stop_group(process):
         pass
     signal_group(process.pid, signal.SIGKILL)
     process.wait()
-    set_handlers(raise_interrupted)
+
+
+def wait_for(process):
+    while process.poll() is None:
+        take_interrupt(POLL_SECONDS)
+    return process.returncode
 
 
 def execute(argv):
     if shutil.which(argv[0]) is None:
         return "missing-tool", None
-    signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     try:
         process = subprocess.Popen(
             argv,
@@ -101,15 +102,11 @@ def execute(argv):
             preexec_fn=unblock_interrupts,
         )
     except (OSError, ValueError):
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
         return "unrunnable", None
     try:
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
-        code = process.wait()
-    except Interrupted:
+        code = wait_for(process)
+    finally:
         stop_group(process)
-        raise
-    stop_group(process)
     return ("pass" if code == 0 else "fail"), code
 
 
@@ -183,12 +180,11 @@ def main(args):
     if mode == "explain":
         return explain(as_json)
     os.chdir(ROOT)
+    signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     try:
-        set_handlers(raise_interrupted)
         checks = [run_check(*step) for step in PLANS[mode]]
-        set_handlers(signal.SIG_IGN)
+        take_interrupt(0)
     except Interrupted as interrupted:
-        set_handlers(signal.SIG_IGN)
         print(f"interrupted by signal {interrupted.signum}", file=sys.stderr)
         return 128 + interrupted.signum
     return report(mode, checks, as_json)

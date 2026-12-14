@@ -161,10 +161,12 @@ class VerifyTemplate(unittest.TestCase):
                 self.assertEqual(self.verify("explain").returncode, 0)
                 self.assertEqual(self.verify("explain", "--json").returncode, 0)
 
-    def interrupt_stubborn(self, *signals):
+    def interrupt_stubborn(self, *signals, pause=0.3):
+        pidfile = self.project / "stubborn.pid"
         stubborn = (
-            "import signal, sys, time\n"
+            "import os, signal, sys, time\n"
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
             "print('ready', flush=True)\n"
             "time.sleep(60)\n"
         )
@@ -175,12 +177,23 @@ class VerifyTemplate(unittest.TestCase):
         self.assertEqual(process.stderr.readline().strip(), "ready")
         for signum in signals:
             process.send_signal(signum)
-            time.sleep(0.3)
+            time.sleep(pause)
         process.communicate(timeout=20)
+        child = int(pidfile.read_text())
+        self.addCleanup(self.kill_quietly, child)
+        deadline = time.time() + 10
+        while self.running(child) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.running(child), "check process survived interruption")
         return process.returncode
 
     def test_interrupt_kills_process_that_ignores_term(self):
         self.assertEqual(self.interrupt_stubborn(signal.SIGTERM), 128 + signal.SIGTERM)
+
+    def test_signal_burst_during_teardown_still_kills_the_group(self):
+        burst = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP] * 30
+        code = self.interrupt_stubborn(*burst, pause=0.005)
+        self.assertEqual(code, 128 + signal.SIGTERM)
 
     def test_repeated_signal_still_finishes_teardown(self):
         code = self.interrupt_stubborn(signal.SIGINT, signal.SIGINT, signal.SIGTERM)
