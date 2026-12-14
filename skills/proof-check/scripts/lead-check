@@ -93,7 +93,7 @@ def check_patch(args, proof, actual, failures):
     expected = git(args.repo, "diff", "--binary", "-M", *DIFF_SAFE, args.base, actual)[1]
     recorded = read_regular(os.path.join(proof, "diff.patch"))
     if recorded is None:
-        failures.append("diff-missing diff.patch: write it with git diff --binary -M <base> <head>")
+        failures.append("diff-missing diff.patch: write it with the exact git diff command in the proof-check skill")
     elif not expected or recorded != expected:
         failures.append("diff-stale diff.patch: does not match base..head; rerun proof on this head and rewrite it")
 
