@@ -21,6 +21,7 @@
 
       checks = forAllSystems (pkgs: {
         ai-setup = pkgs.callPackage ./nix/package.nix { };
+        ai-setup-entries = pkgs.callPackage ./nix/entry-tests.nix { };
         shots = (shotsFor pkgs).tests;
       });
     };

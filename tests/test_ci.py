@@ -345,23 +345,39 @@ class CancellationTests(Case):
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
+def entry_points():
+    built = {name: os.environ.get(f"AI_SETUP_TEST_{name.upper()}") for name in ("package", "configured")}
+    if any(built.values()):
+        return {name: (path, {"package": 1, "configured": 2}[name]) for name, path in built.items() if path}
+    return {"source": (str(ROOT / "bin" / "ai-setup"), 1)}
+
+
+INHERITED = (
+    {},
+    {"AI_SETUP_REEXEC": "1"},
+    {"SHELLOPTS": "braceexpand:hashall"},
+    {"SHELLOPTS": "privileged"},
+    {"AI_SETUP_RUNTIME_PATH": "/inherited", "BASH_FUNC_printf%%": "() { echo hijacked; }"},
+)
+
+
 class StartupFileTests(Case):
     def setUp(self):
         super().setUp()
         self.work = self.tmp / "work"
         self.work.mkdir()
         self.count = self.tmp / "count"
-        startup = self.tmp / "startup.sh"
-        startup.write_text(f"echo x >>{self.count}\necho STARTUP\ncd /\n")
+        self.startup = self.tmp / "startup.sh"
+        self.startup.write_text(f"echo x >>{self.count}\necho STARTUP\ncd /\n")
         self.shell_env = {
-            "PATH": self.env["PATH"], "HOME": str(self.tmp), "PWD": str(self.work), "SHLVL": "1", "BASH_ENV": str(startup),
+            "PATH": self.env["PATH"], "HOME": str(self.tmp), "PWD": str(self.work), "SHLVL": "1", "BASH_ENV": str(self.startup),
             "MARKER": "kept", "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable,
             "AI_SETUP_CI_SCRIPT": str(SCRIPT),
         }
 
-    def observe(self, argv):
+    def observe(self, argv, extra):
         self.count.write_text("")
-        result = subprocess.run(argv, env=self.shell_env, cwd=self.work, input="", capture_output=True, text=True, timeout=60)
+        result = subprocess.run(argv, env=dict(self.shell_env, **extra), cwd=self.work, input="", capture_output=True, text=True, timeout=60)
         output = [line for line in result.stdout.splitlines() if not line.startswith(("AI_SETUP_CI_PARENT=", "AI_SETUP_CI_JOB_RUN=", "AI_SETUP_CI_DEPTH=", "_="))]
         return result.returncode, sorted(output), result.stderr, len(self.count.read_text().split())
 
@@ -370,17 +386,28 @@ class StartupFileTests(Case):
             "not bash": [sys.executable, "-I", "-c", "import os; print(os.getcwd()); print(*(f'{k}={v}' for k, v in os.environ.items() if k != 'LC_CTYPE'), sep=chr(10)); raise SystemExit(3)"],
             "bash": [shutil.which("bash"), "-c", "pwd; echo PWD=$PWD; echo MARKER=$MARKER; exit 3"],
         }
-        for name, job in jobs.items():
-            with self.subTest(job=name):
-                direct = self.observe(job)
-                wrapped = self.observe([str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", *job])
-                self.assertEqual(wrapped, direct)
-                self.assertEqual((direct[0], direct[3]), (3, 1 if name == "bash" else 0))
+        for entry, (binary, _) in entry_points().items():
+            for name, job in jobs.items():
+                for extra in INHERITED:
+                    with self.subTest(entry=entry, job=name, extra=extra):
+                        direct = self.observe(job, extra)
+                        self.assertEqual(self.observe([binary, "ci", "run", "--", *job], extra), direct)
+                        self.assertEqual(direct[0], 3)
 
-    def test_other_commands_still_read_the_startup_file_once(self):
-        code, output, _, startups = self.observe([str(ROOT / "bin" / "ai-setup"), "path"])
-        self.assertEqual((code, startups), (0, 1))
-        self.assertIn("STARTUP", output)
+    def test_other_commands_start_as_they_did_before(self):
+        for entry, (binary, startups) in entry_points().items():
+            for extra in INHERITED:
+                with self.subTest(entry=entry, extra=extra):
+                    code, output, _, seen = self.observe([binary, "path"], extra)
+                    expected = 0 if extra.get("SHELLOPTS") == "privileged" else startups
+                    self.assertEqual((code, seen, output.count("STARTUP")), (0, expected, expected))
+
+    def test_startup_file_fallback_wins_over_the_default_directory(self):
+        self.startup.write_text('export AI_SETUP_DIR="${AI_SETUP_DIR:-/from-startup}"\n')
+        for entry, (binary, _) in entry_points().items():
+            for extra, expected in (({}, "/from-startup"), ({"AI_SETUP_REEXEC": "1"}, "/from-startup"), ({"AI_SETUP_DIR": "/explicit"}, "/explicit")):
+                with self.subTest(entry=entry, extra=extra):
+                    self.assertEqual(self.observe([binary, "path"], extra)[:2], (0, [expected]))
 
 
 class TreeTests(Case):

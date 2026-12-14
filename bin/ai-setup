@@ -1,11 +1,6 @@
 #!/usr/bin/env -S bash -p
-if [[ $- == *p* && ${1:-} != ci && -z ${AI_SETUP_REEXEC:-} ]]; then
-  AI_SETUP_REEXEC=1 exec "$BASH" +p "$0" "$@"
-fi
-unset AI_SETUP_REEXEC
-set -euo pipefail
-
-if [ "${1:-}" = ci ]; then
+if [[ ${1:-} == ci ]]; then
+  set -euo pipefail
   shift
   ai_setup_python="${AI_SETUP_CI_PYTHON:-$(command -v python3 || echo python3)}"
   unset AI_SETUP_CI_ENVIRON_FD
@@ -16,9 +11,22 @@ if [ "${1:-}" = ci ]; then
   exec "$ai_setup_python" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
 fi
 
-if [ -n "${AI_SETUP_RUNTIME_PATH:-}" ]; then
-  export PATH="$AI_SETUP_RUNTIME_PATH${PATH:+:$PATH}"
+if [[ ${1:-} == --ai-setup-startup-done ]]; then
+  shift
+elif [[ $- == *p* ]]; then
+  ai_setup_environ=()
+  ai_setup_restore=(/usr/bin/env -i --)
+  ai_setup_next=("$BASH" "$0")
+  if { mapfile -d '' ai_setup_environ <"/proc/$$/environ"; } 2>/dev/null; then
+    for ai_setup_entry in "${ai_setup_environ[@]}"; do
+      [[ $ai_setup_entry != ?*=* ]] || ai_setup_restore+=("$ai_setup_entry")
+    done
+    exec "${ai_setup_restore[@]}" "${ai_setup_next[@]}" --ai-setup-startup-done "$@"
+  fi
+  set +p
+  exec "${ai_setup_next[@]}" --ai-setup-startup-done "$@"
 fi
+set -euo pipefail
 
 AI_SETUP_DIR="${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}"
 AI_SETUP_REPO="${AI_SETUP_REPO:-https://github.com/Barney241/ai-setup.git}"
