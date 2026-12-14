@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -22,6 +23,10 @@ CREDENTIAL = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|AKIA[0-9A-Z]{16}|x(key|smtp)sib-[A-Za-z0-9-]{20,}|eyJ[A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}[.][A-Za-z0-9_-]{10,}"
 )
+OPAQUE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{20,}")
+RUN_ID = re.compile(r"[0-9a-f]{32}")
+HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+SHORTAGES = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN)
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 PR_SET_PDEATHSIG = 1
 PR_SET_CHILD_SUBREAPER = 36
@@ -34,6 +39,8 @@ EXPORT_BATCH = 500
 
 
 def warn(message):
+    if sys.stderr is None:
+        return
     try:
         print(f"ai-setup ci: warning: {message}", file=sys.stderr, flush=True)
     except (OSError, ValueError):
@@ -65,7 +72,7 @@ def original_environment():
 
 
 def safe(value):
-    return bool(value) and LABEL.fullmatch(value) is not None and CREDENTIAL.search(value) is None
+    return bool(value) and LABEL.fullmatch(value) is not None and not (CREDENTIAL.search(value) or OPAQUE.search(value))
 
 
 def label(kind, value):
@@ -83,9 +90,13 @@ def readable(descriptor, seconds):
     return bool(poller.poll(max(0.0, seconds) * 1000))
 
 
-def run_unsupervised(command, environ):
-    for name in ("SIGPIPE", "SIGXFSZ"):
-        signal.signal(getattr(signal, name), signal.SIG_DFL)
+def run_unsupervised(command, environ, pending=()):
+    prctl(PR_SET_CHILD_SUBREAPER, 0)
+    for signum in (signal.SIGPIPE, signal.SIGXFSZ, *CANCEL_SIGNALS):
+        if signal.getsignal(signum) != signal.SIG_IGN or signum in (signal.SIGPIPE, signal.SIGXFSZ):
+            signal.signal(signum, signal.SIG_DFL)
+    for signum in pending:
+        os.kill(os.getpid(), signum)
     try:
         os.execvpe(command[0], command, environ)
     except OSError as error:
@@ -382,7 +393,7 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup"):
 
 def job_run_id(environ, run_id):
     inherited = environ.get("AI_SETUP_CI_JOB_RUN")
-    if safe(inherited):
+    if inherited and RUN_ID.fullmatch(inherited):
         return inherited
     if environ.get("GITHUB_RUN_ID"):
         parts = [environ.get(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "RUNNER_NAME")]
@@ -392,7 +403,7 @@ def job_run_id(environ, run_id):
 
 def identity(options, environ, run_id):
     parent = environ.get("AI_SETUP_CI_PARENT")
-    parent = parent if safe(parent) else None
+    parent = parent if parent and RUN_ID.fullmatch(parent) else None
     try:
         depth = int(environ.get("AI_SETUP_CI_DEPTH", "0")) if parent else 0
     except ValueError:
@@ -497,6 +508,9 @@ def cmd_run(options):
     record["started_at"] = round(started, 3)
     record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
     child_environ = dict(raw_environ)
+    for name in child_environ.pop(b"AI_SETUP_CI_ADDED_BY_SHELL", b"").split():
+        if name in (b"PATH", b"PWD", b"SHLVL"):
+            child_environ.pop(name, None)
     child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
     child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
     child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
@@ -519,6 +533,9 @@ def cmd_run(options):
     except OSError as error:
         if supervisor.status is not None:
             raise
+        if error.errno in SHORTAGES:
+            warn(f"running without metrics: {error.strerror}")
+            run_unsupervised(command, child_environ, supervisor.received)
         spawn_error = error
         supervisor.status = 127 if isinstance(error, FileNotFoundError) else 126
         warn(f"cannot run command: {error.strerror}")
@@ -670,6 +687,8 @@ def send(endpoint, payload):
 
 
 def cmd_export(options):
+    if not HOST.fullmatch(options.host) or CREDENTIAL.search(options.host):
+        sys.exit("ai-setup ci: --host must be a host name")
     directory = store_dir(os.environ)
     records, skipped = load_records(directory, 0)
     pending = [r for r in records if options.all or not (directory / f"{r['run_id']}.exported").exists()]

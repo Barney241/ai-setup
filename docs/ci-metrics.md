@@ -15,7 +15,7 @@ It needs Linux with `/proc`.
 ## `ci run`
 
 - stdin, stdout, stderr, inherited file descriptors, the working directory and the environment go to the command unchanged. The only additions are `AI_SETUP_CI_JOB_RUN`, `AI_SETUP_CI_PARENT` and `AI_SETUP_CI_DEPTH`, which link nested runs.
-- Through `ai-setup`, the shell in front sets `PWD` and `SHLVL` when the caller had neither.
+- When file descriptors, processes or memory run short, the command replaces `ci run` and no record is written.
 - The exit code is the command's. If the command dies from a signal, `ci run` dies from the same one. A command that cannot start gives 127 or 126.
 - A metrics failure prints a warning and never changes the exit status. If supervision itself cannot start or breaks, the command still runs or is still waited for, without metrics.
 
@@ -27,7 +27,7 @@ It needs Linux with `/proc`.
 | `--phase` | `AI_SETUP_CI_PHASE` | `setup`, `build`, `test`, `lint`, `package`, `deploy`, `other` |
 | `--queued-at` | `AI_SETUP_CI_QUEUED_AT` (outermost run only) | epoch seconds or ISO 8601 with a timezone |
 
-A label is 1-64 letters, digits, `.`, `_` or `-`. Anything else, and anything shaped like a common access token, is dropped with a warning.
+A label is 1-64 letters, digits, `.`, `_` or `-`. Anything else is dropped with a warning, and so is anything shaped like an access token or holding 20 or more mixed letters and digits in a row.
 That filter cannot recognise every secret.
 **Labels are stored and exported as written**, so never build one from a path, a branch or a secret.
 A step is identified by `project`, `job` and `step`: name your steps, or they are grouped together.
@@ -90,7 +90,7 @@ Both group by `project`, `job`, `step`, `phase` and `nested`, and give the same 
 
 ## Export
 
-`ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name`.
+`ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name).
 It sends nothing on its own; `ci run` never touches the network.
 
 - Exported runs get an `.exported` marker and are skipped next time. `--all` resends them.

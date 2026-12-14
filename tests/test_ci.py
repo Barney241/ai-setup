@@ -133,14 +133,49 @@ class RunTests(Case):
                 )
                 self.assertEqual((result.returncode, result.stdout), (9, "ran\n"), result.stderr)
 
-    def test_shell_front_end_leaves_an_unset_path_unset(self):
-        env = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable, "AI_SETUP_CI_SCRIPT": str(SCRIPT)}
-        probe = "import os; print(os.environ.get('PATH'))"
-        result = subprocess.run(
-            [shutil.which("bash"), str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-c", probe],
-            env=env, capture_output=True, text=True, timeout=60,
-        )
-        self.assertEqual((result.returncode, result.stdout), (0, "None\n"), result.stderr)
+    def test_shell_front_end_hands_the_environment_over_unchanged(self):
+        base = {"HOME": str(self.tmp), "AI_SETUP_CI_DIR": str(self.store), "AI_SETUP_CI_PYTHON": sys.executable, "AI_SETUP_CI_SCRIPT": str(SCRIPT)}
+        probe = "import json,sys; print(json.dumps(sorted(e.split('=')[0] + '=' + e.split('=', 1)[1] for e in open('/proc/self/environ').read().split(chr(0)) if e and not e.startswith(('_=', 'AI_SETUP_CI_')))))"
+        for extra in ({}, {"PATH": "/no-such-path"}, {"PATH": "", "SHLVL": "3", "PWD": str(ROOT)}):
+            with self.subTest(extra=extra):
+                env = dict(base, **extra)
+                front = 'export PATH="$PATH"; source "$0" "$@"'
+                result = subprocess.run(
+                    [shutil.which("bash"), "-c", front, str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-I", "-c", probe],
+                    env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                seen = dict(e.split("=", 1) for e in json.loads(result.stdout))
+                seen.pop("LC_CTYPE", None)
+                self.assertEqual(seen, dict({"HOME": str(self.tmp)}, **extra))
+
+    def test_exit_code_survives_descriptor_shortage(self):
+        for free in range(2, 9):
+            with self.subTest(free=free):
+                def starve():
+                    null = os.open(os.devnull, os.O_RDONLY)
+                    for fd in range(3, 40):
+                        os.dup2(null, fd)
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (40 + free, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
+                result = self.ci("run", "--", "sh", "-c", "exit 42", preexec_fn=starve, close_fds=False)
+                self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_closed_stderr_keeps_status_and_stdout(self):
+        result = self.ci("run", "--phase", "nope", "--", "sh", "-c", "echo only; exit 5", preexec_fn=lambda: os.close(2))
+        self.assertEqual((result.returncode, result.stdout), (5, "only\n"))
+
+    def test_other_token_shapes_and_unsafe_hosts_are_not_exported(self):
+        for token in ("npm_" + "a1B2" * 9, "glpat-" + "x9Y8z7" * 4, "4f9a2c1e" * 4):
+            with self.subTest(token=token[:4]):
+                self.ci("run", "--step", token, "--", "true")
+                self.assertIsNone(self.records()[-1]["step"])
+        self.ci("run", "--job", "integration-tests-linux", "--step", "py3.12-unit", "--", "true")
+        self.assertIn(("integration-tests-linux", "py3.12-unit"), {(r["job"], r["step"]) for r in self.records()})
+        for host in (str(self.tmp), "npm_" + "a1B2" * 9):
+            result = self.ci("export", "--dry-run", "--host", host)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(host, result.stdout + result.stderr)
 
     def test_credential_shaped_labels_are_dropped(self):
         token = "ghp_" + "a1" * 20
