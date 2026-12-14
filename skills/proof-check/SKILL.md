@@ -23,16 +23,16 @@ assertions get deleted and gates get faked.
   reverted) and on head. A claim with no base run says why.
 - `qa.md`: each flow driven live, with its result, and each flow not driven
   with its reason.
-- `diff.patch`: the whole change against base, written just before the check,
-  including uncommitted and untracked files (`git add -N .` first), so a check
-  that runs before commit still sees all of it. Write it with
-  `git diff --binary -M <base> <head>`; `lead-check --final` compares it byte for byte.
+- `diff.patch`: the committed change, written after the last commit with
+  `git diff --binary -M --no-ext-diff --no-textconv --ignore-submodules=none
+  <base> <head>`. `lead-check --final` compares it byte for byte. Commit before
+  the check; a dirty tree is not proof.
   Do not edit the tree while the checker runs.
 
 ## 2. Start the checker
 
 Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
-path) without `--final` (before commit: scope and base only). In T3, call
+path) without `--final` (works on uncommitted work: scope and base only). In T3, call
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
 `mode: "async"`. Use the Sol seat; Neon if the builder is Sol. Never the
 builder's provider. No other provider: report `Proof check: not run (<reason>)`.
@@ -45,7 +45,7 @@ or comment on PRs. Scratch work goes under /tmp/claude/<worktree>/check/.
 Repo: <abs path>  Base: <sha>  Head: <sha>
 Request: /tmp/claude/<worktree>/proof/request.md
 Evidence: /tmp/claude/<worktree>/proof/
-Diff: /tmp/claude/<worktree>/proof/diff.patch (base to working tree, untracked files included)
+Diff: /tmp/claude/<worktree>/proof/diff.patch (base to head)
 How to run it: <check and stack commands from .agents/ai-setup.md or AGENTS.md>
 
 1. From the request alone, write 3-7 acceptance criteria.
