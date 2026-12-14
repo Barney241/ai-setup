@@ -3,6 +3,9 @@ set -euo pipefail
 
 if [ "${1:-}" = ci ]; then
   shift
+  if [ "${PATH:-}" = /no-such-path ]; then
+    unset PATH
+  fi
   exec "${AI_SETUP_CI_PYTHON:-python3}" -I -S "${AI_SETUP_CI_SCRIPT:-${AI_SETUP_DIR:-$HOME/Projects/personal/ai-setup}/bin/ai-setup-ci.py}" "$@"
 fi
 
