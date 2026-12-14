@@ -54,13 +54,16 @@ status only, and everything else stays unknown:
 ## 4. Compare the same workload
 
 Same commit inputs, same selection, same cache state, same labels, at least 3
-repeats per side. State the number of distinct tests that ran: a test run twice
-counts once, and a result replayed from a cache did not run. Never count a
+repeats per side. For each side write the ids of what actually ran to a file,
+one a line: test ids from the runner's verbose or JSON output, or the targets
+or files a build or lint step covered. A result replayed from a cache did not
+run. A count is not enough, because one test can replace another. Never count a
 nested step twice.
 
 ```sh
 <skill>/scripts/ci-compare diff before.json after.json --repeats 3 \
-  --tests-before 120 --tests-after 120 --cache-before warm --cache-after warm
+  --covered-before before.ids --covered-after after.ids \
+  --cache-before warm --cache-after warm
 ```
 
 Exit 3 means a job is uncertain: give the reasons, claim no win. A step can be

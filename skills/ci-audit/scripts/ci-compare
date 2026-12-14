@@ -117,14 +117,31 @@ def waiting(time_verdict, cpu_before, cpu_after):
     return cpu_after <= cpu_before * (1 + CLEAR_RATIO)
 
 
+def covered(path):
+    try:
+        return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
+    except (OSError, ValueError) as error:
+        raise BadInput(f"{path}: cannot read the covered list ({error!r})") from None
+
+
+def coverage_reasons(before, after):
+    if before is None or after is None:
+        return ["covered tests not listed, so the workloads may differ"]
+    old, new = covered(before), covered(after)
+    if not old or not new:
+        return ["a covered list is empty"]
+    if old != new:
+        return [f"covered tests differ: {len(old - new)} only before, {len(new - old)} only after"]
+    return []
+
+
 def workload_reasons(options, before, after):
-    reasons = []
-    for label, name in (("test count", "tests"), ("cache state", "cache")):
-        old, new = getattr(options, f"{name}_before"), getattr(options, f"{name}_after")
-        if old is None or new is None:
-            reasons.append(f"{label} not stated, so the workloads may differ")
-        elif old != new:
-            reasons.append(f"{label} changed from {old} to {new}")
+    reasons = coverage_reasons(options.covered_before, options.covered_after)
+    old, new = options.cache_before, options.cache_after
+    if old is None or new is None:
+        reasons.append("cache state not stated, so the workloads may differ")
+    elif old != new:
+        reasons.append(f"cache state changed from {old} to {new}")
     for side, report in (("before", before), ("after", after)):
         if report["skipped"]:
             reasons.append(f"{report['skipped']} unreadable records {side}")
@@ -169,10 +186,11 @@ def compare_step(key, old, new, options, shared_reasons):
     }
 
 
-def compare_job(job, old, new, options, shared_reasons, changed_steps):
+def compare_job(job, every, options, shared_reasons, changed_steps):
     reasons = list(shared_reasons)
-    for side, rows in (("before", old), ("after", new)):
-        reasons += reliability_reasons(side, rows) if rows else [f"job not run {side}"]
+    old, new = ([row for row in rows if not row["nested"]] for rows in every)
+    for side, rows, top in (("before", every[0], old), ("after", every[1], new)):
+        reasons += reliability_reasons(side, rows) if top else [f"job not run {side}"]
     if options.repeats < options.min_runs:
         reasons.append(f"only {options.repeats} repeats")
     if changed_steps:
@@ -203,9 +221,9 @@ def compare(options):
     steps = [compare_step(key, sides[0].get(key), sides[1].get(key), options, shared) for key in keys]
     jobs = []
     for job in sorted({key[:2] for key in keys}, key=repr):
-        top = [[row for key, row in side.items() if key[:2] == job and not key[4]] for side in sides]
-        changed = sorted({key[2] or "(unnamed)" for key in keys if key[:2] == job and not key[4] and (key in sides[0]) != (key in sides[1])})
-        jobs.append(compare_job(job, *top, options, shared, changed))
+        every = [[row for key, row in side.items() if key[:2] == job] for side in sides]
+        changed = sorted({key[2] or "(unnamed)" for key in keys if key[:2] == job and (key in sides[0]) != (key in sides[1])})
+        jobs.append(compare_job(job, every, options, shared, changed))
     return {"schema": SCHEMA, "sources": [before["source"], after["source"]], "jobs": jobs, "steps": steps}
 
 
@@ -264,10 +282,9 @@ def parse(argv):
     diff.add_argument("after")
     diff.add_argument("--repeats", type=positive, required=True, help="times the whole workload ran on each side")
     diff.add_argument("--min-runs", type=positive, default=3)
-    for name in ("tests", "cache"):
-        kind = {"type": int} if name == "tests" else {"choices": ("cold", "warm")}
-        diff.add_argument(f"--{name}-before", **kind)
-        diff.add_argument(f"--{name}-after", **kind)
+    for side in ("before", "after"):
+        diff.add_argument(f"--covered-{side}", metavar="FILE", help="ids of the tests, targets or files that ran, one a line")
+        diff.add_argument(f"--cache-{side}", choices=("cold", "warm"))
     diff.add_argument("--json", action="store_true")
     return parser.parse_args(argv)
 

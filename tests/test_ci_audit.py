@@ -8,7 +8,10 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "ci-audit" / "scripts" / "ci-compare"
 FIXTURES = pathlib.Path(__file__).resolve().parent / "ci_audit"
-MATCHED = ("--repeats", "3", "--tests-before", "80", "--tests-after", "80", "--cache-before", "warm", "--cache-after", "warm")
+COVERED = FIXTURES / "covered.txt"
+WARM = ("--cache-before", "warm", "--cache-after", "warm")
+SAME = ("--covered-before", COVERED, "--covered-after", COVERED)
+MATCHED = ("--repeats", "3", *SAME, *WARM)
 
 
 def compare(*arguments):
@@ -44,16 +47,35 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(self.steps(result)["test"]["runs_per_repeat"], [1, 2])
 
     def test_a_changed_or_unstated_workload_claims_nothing(self):
+        swapped = self.tmp / "swapped.ids"
+        swapped.write_text(COVERED.read_text().replace("tests.test_unit.Case.test_1\n", "tests.test_unit.Case.test_other\n"))
+        (self.tmp / "empty.ids").write_text("")
         cases = {
-            "test count changed from 80 to 40": ("--repeats", "3", "--tests-before", "80", "--tests-after", "40", "--cache-before", "warm", "--cache-after", "warm"),
-            "cache state changed from cold to warm": ("--repeats", "3", "--tests-before", "80", "--tests-after", "80", "--cache-before", "cold", "--cache-after", "warm"),
-            "test count not stated, so the workloads may differ": ("--repeats", "3", "--cache-before", "warm", "--cache-after", "warm"),
+            "covered tests differ: 1 only before, 1 only after": (*WARM, "--covered-before", COVERED, "--covered-after", swapped),
+            "a covered list is empty": (*WARM, "--covered-before", self.tmp / "empty.ids", "--covered-after", self.tmp / "empty.ids"),
+            "covered tests not listed, so the workloads may differ": WARM,
+            "cache state changed from cold to warm": (*SAME, "--cache-before", "cold", "--cache-after", "warm"),
+            "cache state not stated, so the workloads may differ": SAME,
         }
         for reason, options in cases.items():
-            status, result = self.diff(*options)
+            status, result = self.diff("--repeats", "3", *options)
             self.assertEqual(status, 3, reason)
             self.assertEqual({entry["verdict"] for entry in result["jobs"] + result["steps"]}, {"uncertain"}, reason)
             self.assertIn(reason, result["jobs"][0]["reasons"])
+
+    def test_the_order_and_repeats_of_a_covered_list_do_not_matter(self):
+        shuffled = self.tmp / "shuffled.ids"
+        shuffled.write_text("".join(sorted(COVERED.read_text().splitlines(True), reverse=True) * 2))
+        status, result = self.diff("--repeats", "3", *WARM, "--covered-before", COVERED, "--covered-after", shuffled)
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
+
+    def test_failed_or_dropped_nested_runs_block_the_job_verdict(self):
+        self.after["rows"][2]["failed"] = 3
+        status, result = self.diff()
+        self.assertEqual((status, result["jobs"][0]["verdict"], result["jobs"][0]["reasons"]), (3, "uncertain", ["3 failed runs after"]))
+        del self.after["rows"][2]
+        status, result = self.diff()
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["steps added or removed: pytest"]))
 
     def test_failures_dropped_steps_and_few_runs_are_uncertain(self):
         self.after["rows"][1]["failed"] = 1

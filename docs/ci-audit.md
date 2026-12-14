@@ -12,16 +12,16 @@ It reads and runs things on this machine only.
 | Option | Meaning |
 |---|---|
 | `--repeats` | times the whole workload ran on each side. Job figures are totals divided by it, so retries count. |
-| `--tests-before`, `--tests-after` | distinct tests that actually ran |
+| `--covered-before`, `--covered-after` | files naming what actually ran, one test, target or file a line; order and repeats are ignored |
 | `--cache-before`, `--cache-after` | `cold` or `warm` |
 | `--min-runs` | fewest runs per step and repeats per job, default 3 |
 | `--json` | the same result for scripts |
 
 A time change is clear at 10% and 0.5 s or more.
 
-A job or step is `uncertain` when the test count or cache state is missing or differs, a run failed or was cancelled, runs are too few, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
+A job or step is `uncertain` when the covered list or cache state is missing or differs, a run failed or was cancelled (nested runs count for the job too), runs are too few, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
 The numbers are still printed.
-A matching test count does not prove that the same tests ran, so say how the workload was fixed.
+The lists are what you collected: the tool cannot check that they are what ran, so say how you made them.
 
 CPU, memory and I/O show only when every run of every counted step reported them.
 Peak RSS is sampled, and is the highest single step, not a sum.
@@ -37,5 +37,5 @@ Bytes written are left out: the report does not say how many runs measured them.
 ## From a weekly script
 
 `diff --json` with its exit status is enough for a local weekly script to keep a baseline report and compare the newest one against it.
-The script chooses the workload and states the test count and cache state; nothing here schedules, sends or changes anything.
+The script chooses the workload, lists what ran and states the cache state; nothing here schedules, sends or changes anything.
 Hosted CI figures come from your own forge queries, not from this tool.
