@@ -13,23 +13,33 @@ QUEUE = SCRIPTS / "review-queue"
 POLL = SCRIPTS / "review-poll"
 
 FAKE_GH = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 home = os.environ["HOME"]
 scenario = json.load(open(os.path.join(home, "scenario.json")))
 args = sys.argv[1:]
+label = " ".join(args[:3])
+if args[:2] == ["api", "graphql"]:
+    label = "api graphql batch" if any("p0:" in a for a in args) else "api graphql pr"
 with open(os.path.join(home, "calls.log"), "a") as log:
-    log.write(" ".join(args[:3]) + "\\n")
+    log.write(label + "\\n")
 if scenario.get("rate_limited") and args[1:2] != ["rate_limit"]:
     sys.stderr.write("gh: API rate limit exceeded for user ID 1 (HTTP 403)\\n")
     sys.exit(1)
 if args[:2] == ["api", "user"]:
     print(scenario["me"])
 elif args[:2] == ["api", "rate_limit"]:
-    print(scenario.get("reset", ""))
+    print(json.dumps({"resources": scenario["rate_limit"]}) if "rate_limit" in scenario else "")
 elif "search/issues" in args:
     query = next(a for a in args if a.startswith("q="))
     kind = "requested" if "user-review-requested" in query else "reviewed"
     print(json.dumps(scenario["search"][kind]))
+elif args[:2] == ["api", "graphql"] and any("p0:" in a for a in args):
+    query = next(a for a in args if a.startswith("query="))
+    data = {}
+    for alias, owner, name, number in re.findall(r'(p\\d+): repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{pullRequest\\(number:(\\d+)\\)', query):
+        pr = scenario["prs"].get(number)
+        data[alias] = {"pullRequest": {k: pr[k] for k in ("updatedAt", "headRefOid", "state")} if pr else None}
+    print(json.dumps({"data": data}))
 elif args[:2] == ["api", "graphql"]:
     fields = {a.split("=")[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
     number = fields["number"]
@@ -40,22 +50,23 @@ else:
 '''
 
 
-def pull_request(number, head="aaa", reviews=(), author="alice"):
+def pull_request(number, updated_at, head="aaa", reviews=(), author="alice", comments=()):
     return {
         "url": f"https://github.com/xtad/app/pull/{number}",
         "title": f"PR {number}",
         "isDraft": False,
         "state": "OPEN",
         "headRefOid": head,
+        "updatedAt": updated_at,
         "author": {"login": author},
         "reviews": {"nodes": list(reviews)},
         "reviewThreads": {"nodes": []},
-        "comments": {"nodes": []},
+        "comments": {"nodes": list(comments)},
     }
 
 
-def hit(number, updated_at):
-    return {"url": f"https://github.com/xtad/app/pull/{number}", "updated_at": updated_at}
+def hit(number):
+    return f"https://github.com/xtad/app/pull/{number}"
 
 
 class Harness(unittest.TestCase):
@@ -83,16 +94,12 @@ class Harness(unittest.TestCase):
         (self.home / "scenario.json").write_text(json.dumps(self.scenario))
 
     def add(self, number, updated_at, bucket="requested", **kwargs):
-        self.scenario["search"][bucket].append(hit(number, updated_at))
-        self.scenario["prs"][str(number)] = pull_request(number, **kwargs)
+        self.scenario["search"][bucket].append(hit(number))
+        self.scenario["prs"][str(number)] = pull_request(number, updated_at, **kwargs)
         self.save_scenario()
 
     def touch(self, number, updated_at, **kwargs):
-        for bucket in self.scenario["search"].values():
-            for entry in bucket:
-                if entry["url"].endswith(f"/{number}"):
-                    entry["updated_at"] = updated_at
-        self.scenario["prs"][str(number)] = pull_request(number, **kwargs)
+        self.scenario["prs"][str(number)] = pull_request(number, updated_at, **kwargs)
         self.save_scenario()
 
     def calls(self):
@@ -113,15 +120,16 @@ class Harness(unittest.TestCase):
 
 
 class ReviewQueueCache(Harness):
-    def test_idle_cached_run_only_searches(self):
+    def test_idle_cached_run_costs_one_light_graphql_call(self):
         self.add(1, "2026-12-14T10:00:00Z")
         self.add(2, "2026-12-14T10:00:00Z")
         self.queue("--cached")
         self.reset_calls()
         items = self.queue("--cached")
         self.assertEqual(len(items), 2)
-        self.assertEqual(self.count("api graphql"), 0)
-        self.assertEqual(self.count("api user"), 0)
+        self.assertEqual(self.count("api graphql pr"), 0)
+        self.assertEqual(self.count("api graphql batch"), 1)
+        self.assertEqual(self.count("api user"), 1)
         self.assertEqual(self.count("api -X GET"), 2)
 
     def test_only_the_updated_pr_is_refetched(self):
@@ -131,18 +139,44 @@ class ReviewQueueCache(Harness):
         self.touch(2, "2026-12-14T10:05:00Z", head="bbb")
         self.reset_calls()
         items = self.queue("--cached")
-        self.assertEqual(self.count("api graphql"), 1)
+        self.assertEqual(self.count("api graphql pr"), 1)
         by_number = {i["number"]: i for i in items}
         self.assertEqual(by_number[2]["head"], "bbb")
         self.assertTrue(by_number[2]["changed"])
         self.assertFalse(by_number[1]["changed"])
+
+    def test_activity_without_a_head_change_is_refetched(self):
+        review = {"author": {"login": "barney"}, "state": "COMMENTED", "submittedAt": "2026-12-14T09:00:00Z",
+                  "body": "<!-- review-inbox verdict=clean -->", "commit": {"oid": "aaa"}}
+        self.add(1, "2026-12-14T10:00:00Z", reviews=[review])
+        first = self.queue("--cached")
+        self.assertEqual(first[0]["status"], "ready")
+        reply = {"author": {"login": "alice"}, "createdAt": "2026-12-14T10:30:00Z", "body": "fixed it"}
+        self.touch(1, "2026-12-14T10:30:00Z", reviews=[review], comments=[reply])
+        items = self.queue("--cached")
+        self.assertEqual(items[0]["status"], "rereview")
+        self.assertTrue(items[0]["changed"])
+
+    def test_switching_account_discards_the_cached_classification(self):
+        approval = {"author": {"login": "barney"}, "state": "APPROVED", "submittedAt": "2026-12-14T09:00:00Z",
+                    "body": "", "commit": {"oid": "aaa"}}
+        self.add(1, "2026-12-14T10:00:00Z", reviews=[approval])
+        self.assertEqual(self.queue("--cached")[0]["status"], "approved")
+        self.scenario["me"] = "carol"
+        self.save_scenario()
+        self.reset_calls()
+        items = self.queue("--cached")
+        self.assertEqual(items[0]["status"], "new")
+        self.assertEqual(self.count("api graphql pr"), 1)
+        self.assertEqual(self.count("api graphql batch"), 0)
 
     def test_without_cached_every_run_fetches_everything(self):
         self.add(1, "2026-12-14T10:00:00Z")
         self.queue()
         self.reset_calls()
         self.queue()
-        self.assertEqual(self.count("api graphql"), 1)
+        self.assertEqual(self.count("api graphql pr"), 1)
+        self.assertEqual(self.count("api graphql batch"), 0)
         self.assertEqual(self.count("api user"), 1)
 
     def test_max_age_forces_a_refetch(self):
@@ -150,7 +184,7 @@ class ReviewQueueCache(Harness):
         self.queue("--cached")
         self.reset_calls()
         self.queue("--cached", "--max-age", "0")
-        self.assertEqual(self.count("api graphql"), 1)
+        self.assertEqual(self.count("api graphql pr"), 1)
 
     def test_changed_flag_survives_caching(self):
         self.add(1, "2026-12-14T10:00:00Z")
@@ -165,7 +199,7 @@ class ReviewQueueCache(Harness):
         (self.home / "queue.json").write_text(json.dumps({url: ["new", "aaa"]}))
         items = self.queue("--cached")
         self.assertFalse(items[0]["changed"])
-        self.assertEqual(self.count("api graphql"), 1)
+        self.assertEqual(self.count("api graphql pr"), 1)
 
     def test_a_pr_that_leaves_the_search_is_dropped(self):
         self.add(1, "2026-12-14T10:00:00Z")
@@ -177,7 +211,7 @@ class ReviewQueueCache(Harness):
         self.assertEqual(state["prs"], {})
 
     def test_out_of_scope_owner_is_never_fetched(self):
-        self.scenario["search"]["requested"].append({"url": "https://github.com/stranger/app/pull/9", "updated_at": "2026-12-14T10:00:00Z"})
+        self.scenario["search"]["requested"].append("https://github.com/stranger/app/pull/9")
         self.save_scenario()
         self.assertEqual(self.queue("--cached"), [])
         self.assertEqual(self.count("api graphql"), 0)
@@ -230,8 +264,9 @@ class ReviewPoll(Harness):
         second = self.poll()
         self.assertIn("nothing new", second.stdout)
         self.assertEqual(len(self.webhook.bodies), 1)
-        self.assertEqual(self.count("api graphql"), 0)
-        self.assertEqual(self.count("api user"), 0)
+        self.assertEqual(self.count("api graphql pr"), 0)
+        self.assertEqual(self.count("api graphql batch"), 1)
+        self.assertEqual(self.count("api user"), 1)
 
     def test_new_head_after_a_review_triggers_again(self):
         review = {"author": {"login": "barney"}, "state": "COMMENTED", "submittedAt": "2026-12-14T09:00:00Z",
@@ -246,7 +281,7 @@ class ReviewPoll(Harness):
     def test_rate_limit_backs_off_without_failing_the_unit(self):
         self.add(1, "2026-12-14T10:00:00Z")
         self.scenario["rate_limited"] = True
-        self.scenario["reset"] = str(int(time.time()) + 1200)
+        self.scenario["rate_limit"] = {"graphql": {"remaining": 0, "reset": int(time.time()) + 1200}}
         self.save_scenario()
         result = self.poll()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -258,6 +293,21 @@ class ReviewPoll(Harness):
         again = self.poll()
         self.assertIn("backing off", again.stdout)
         self.assertEqual(self.calls(), [])
+
+    def test_backoff_ignores_exhausted_buckets_the_poller_does_not_use(self):
+        self.add(1, "2026-12-14T10:00:00Z")
+        now = int(time.time())
+        self.scenario["rate_limited"] = True
+        self.scenario["rate_limit"] = {
+            "core": {"remaining": 4000, "reset": now + 3000},
+            "search": {"remaining": 0, "reset": now + 30},
+            "code_search": {"remaining": 0, "reset": now + 3600},
+        }
+        self.save_scenario()
+        self.poll()
+        until = float(self.backoff.read_text())
+        self.assertGreater(until, now + 30)
+        self.assertLess(until, now + 120)
 
     def test_rate_limit_without_a_known_reset_uses_the_fallback(self):
         self.add(1, "2026-12-14T10:00:00Z")

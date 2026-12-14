@@ -116,11 +116,12 @@ Two triggers, both bound to one review thread:
   `coalesceKey: "{{body.source}}"`. The `review-poll` script runs from the
   home-manager timer `programs.ai-setup.reviewPoll` (every 3 min, weekdays 08–18, by default). It
   runs `review-queue --cached` with its own state file (`~/.cache/ai-setup/review-poll.json`).
-  With `--cached`, an idle run costs two search calls: PRs whose search
-  `updated_at` is unchanged reuse their saved classification (refetched after
-  an hour at most), and the login is saved. When GitHub reports the rate limit,
-  the poller waits for the reset (15 min when unknown) via
-  `~/.cache/ai-setup/review-poll-backoff` and exits 0.
+  With `--cached`, an idle run costs one user call, two search calls and one
+  batched GraphQL call: PRs whose `updatedAt` and head are unchanged reuse their
+  saved classification (refetched after an hour at most), and a changed login
+  discards the cache. When GitHub reports the rate limit, the poller waits for
+  the reset of the exhausted core, graphql or search bucket (15 min when
+  unknown) via `~/.cache/ai-setup/review-poll-backoff` and exits 0.
   When a PR is newly `new` or `rereview`, it POSTs to the URL in
   `~/.config/ai-setup/review-inbox-webhook` (mode 0600, never commit).
 

@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+RATE_LIMITED = re.compile(r"rate limit", re.I)
 MARKER = re.compile(r"<!--\s*review-inbox\s+verdict=(clean|changes)\b")
 CHANGES_WORDING = re.compile(r"needs changes|after fixes|request(?:s|ed)? changes|still open", re.I)
 BOT_PING = re.compile(r"^\s*@\w+(?:\[bot\])?\s+(?:review|resolve|full review|pause|resume)\b", re.I)
@@ -16,7 +17,7 @@ PR_QUERY = """
 query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      url title isDraft state headRefOid
+      url title isDraft state headRefOid updatedAt
       author{login}
       reviews(last:50){nodes{author{login} state submittedAt body commit{oid}}}
       reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{author{login} createdAt body}}}}
@@ -36,16 +37,13 @@ def gh(*args):
 
 def search(query):
     out = gh("api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=100",
-             "--jq", "[.items[] | {url: .html_url, updated_at: .updated_at}]")
+             "--jq", "[.items[].html_url]")
     return json.loads(out)
 
 
 def candidates(me):
     base = f"is:pr is:open archived:false -author:{me}"
-    found = {}
-    for hit in search(f"{base} user-review-requested:{me}") + search(f"{base} reviewed-by:{me}"):
-        found[hit["url"]] = max(hit["updated_at"], found.get(hit["url"], ""))
-    return found
+    return list(dict.fromkeys(search(f"{base} user-review-requested:{me}") + search(f"{base} reviewed-by:{me}")))
 
 
 def parse_url(url):
@@ -58,6 +56,35 @@ def fetch(url):
     out = gh("api", "graphql", "-f", f"query={PR_QUERY}", "-F", f"owner={owner}",
              "-F", f"name={name}", "-F", f"number={number}")
     return owner, name, number, json.loads(out)["data"]["repository"]["pullRequest"]
+
+
+FRESHNESS_CHUNK = 50
+
+
+def freshness_query(urls):
+    fields = []
+    for index, url in enumerate(urls):
+        owner, name, number = parse_url(url)
+        fields.append(f"p{index}: repository(owner:{json.dumps(owner)},name:{json.dumps(name)})"
+                      f"{{pullRequest(number:{number}){{updatedAt headRefOid state}}}}")
+    return "query{" + " ".join(fields) + "}"
+
+
+def live_freshness(urls):
+    live = {}
+    for start in range(0, len(urls), FRESHNESS_CHUNK):
+        chunk = urls[start:start + FRESHNESS_CHUNK]
+        try:
+            data = json.loads(gh("api", "graphql", "-f", f"query={freshness_query(chunk)}"))["data"]
+        except RuntimeError as err:
+            if RATE_LIMITED.search(str(err)):
+                raise
+            continue
+        for index, url in enumerate(chunk):
+            pull = ((data.get(f"p{index}") or {}).get("pullRequest"))
+            if pull:
+                live[url] = pull
+    return live
 
 
 def login(node):
@@ -94,6 +121,7 @@ def classify(me, owner, name, number, pr):
         "title": pr["title"],
         "author": author,
         "head": pr["headRefOid"],
+        "updated_at": pr["updatedAt"],
         "draft": pr["isDraft"],
     }
     mine = sorted((r for r in pr["reviews"]["nodes"] if login(r) == me), key=lambda r: r["submittedAt"])
@@ -156,12 +184,15 @@ def save_state(path, state):
     path.write_text(json.dumps(state, indent=2))
 
 
-def cached_item(entry, updated_at, max_age, now):
-    if "item" not in entry or entry.get("updated_at") != updated_at:
+def cached_item(entry, live, max_age, now):
+    item = entry.get("item")
+    if not item or not live:
+        return None
+    if (item.get("updated_at"), item["head"]) != (live["updatedAt"], live["headRefOid"]):
         return None
     if now - entry.get("fetched_at", 0) >= max_age:
         return None
-    return entry["item"]
+    return item
 
 
 def in_scope(url, owners, excluded):
@@ -169,12 +200,15 @@ def in_scope(url, owners, excluded):
     return (not owners or owner in owners) and f"{owner}/{name}" not in excluded
 
 
-def resolve_items(urls, found, previous, use_cache, max_age, me):
+def resolve_items(urls, previous, use_cache, max_age, me):
     now = time.time()
     entries, misses = {}, []
+    reusable = use_cache and previous["me"] == me
+    known = [url for url in urls if "item" in previous["prs"].get(url, {})]
+    live = live_freshness(known) if reusable and known else {}
     for url in urls:
         previous_entry = previous["prs"].get(url, {})
-        item = cached_item(previous_entry, found[url], max_age, now) if use_cache else None
+        item = cached_item(previous_entry, live.get(url), max_age, now) if reusable else None
         if item:
             entries[url] = {"item": item, "fetched_at": previous_entry["fetched_at"]}
         else:
@@ -202,20 +236,19 @@ def main():
     parser.add_argument("--state-file", type=Path, default=STATE_FILE,
                         help=f"where `changed` is tracked between runs (default: {STATE_FILE})")
     parser.add_argument("--cached", action="store_true",
-                        help="reuse the saved login and the saved classification of every PR whose search "
-                             "`updated_at` is unchanged, so an idle run costs two search calls")
+                        help="reuse the saved classification of every PR whose GraphQL `updatedAt` and head are "
+                             "unchanged (one lightweight batched query), so an idle run skips the per-PR fetches")
     parser.add_argument("--max-age", type=int, default=DEFAULT_MAX_AGE,
                         help=f"with --cached, refetch a PR after this many seconds even if unchanged (default {DEFAULT_MAX_AGE})")
     args = parser.parse_args()
 
     previous = load_state(args.state_file)
-    me = args.me or (previous["me"] if args.cached else None) or gh("api", "user", "--jq", ".login").strip()
+    me = args.me or gh("api", "user", "--jq", ".login").strip()
     config = load_config()
     owners = set(config.get("include_owners", [])) | {me}
     excluded = set(config.get("exclude_repos", []))
-    found = candidates(me)
-    urls = [u for u in found if in_scope(u, owners, excluded)]
-    entries = resolve_items(urls, found, previous, args.cached, args.max_age, me)
+    urls = [u for u in candidates(me) if in_scope(u, owners, excluded)]
+    entries = resolve_items(urls, previous, args.cached, args.max_age, me)
 
     ranked = sorted(entries.items(), key=lambda pair: (ORDER[pair[1]["item"]["status"]], pair[1]["item"]["repo"], pair[1]["item"]["number"]))
     items = []
@@ -224,7 +257,7 @@ def main():
         before = previous["prs"].get(url, {})
         items.append({**item, "changed": (before.get("status"), before.get("head")) != (item["status"], item["head"])})
     save_state(args.state_file, {"me": me, "prs": {
-        url: {"status": entry["item"]["status"], "head": entry["item"]["head"], "updated_at": found[url],
+        url: {"status": entry["item"]["status"], "head": entry["item"]["head"],
               "fetched_at": entry["fetched_at"], "item": entry["item"]}
         for url, entry in entries.items()}})
 

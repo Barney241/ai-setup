@@ -16,6 +16,7 @@ NEEDS_REVIEW = {"new", "rereview"}
 RATE_LIMITED = re.compile(r"rate limit", re.IGNORECASE)
 FALLBACK_BACKOFF_SECONDS = 900
 RESET_MARGIN_SECONDS = 5
+POLLED_BUCKETS = ("core", "graphql", "search")
 
 
 class RateLimited(RuntimeError):
@@ -32,11 +33,13 @@ def queue(state_file):
 
 
 def exhausted_until():
-    result = subprocess.run(["gh", "api", "rate_limit", "--jq", "[.resources[] | select(.remaining == 0) | .reset] | max // empty"],
-                            capture_output=True, text=True)
+    result = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True)
     try:
-        reset = int(result.stdout.strip()) + RESET_MARGIN_SECONDS
-    except ValueError:
+        buckets = json.loads(result.stdout)["resources"]
+        resets = [bucket["reset"] for name in POLLED_BUCKETS
+                  if (bucket := buckets.get(name)) and bucket["remaining"] == 0]
+        reset = max(resets) + RESET_MARGIN_SECONDS if resets else 0
+    except (ValueError, KeyError, TypeError):
         reset = 0
     now = time.time()
     return reset if reset > now else now + FALLBACK_BACKOFF_SECONDS
