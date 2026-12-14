@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
+import http.client
 import json
 import os
+import re
 import socket
 import sqlite3
 import sys
@@ -15,7 +17,7 @@ BATCH_SIZE = 200
 
 
 def state_db():
-    versioned = [(int(path.stem.split("_")[-1]), path) for path in CODEX_HOME.glob("state_*.sqlite") if path.stem.split("_")[-1].isdigit()]
+    versioned = [(int(match.group(1)), path) for path in CODEX_HOME.glob("state_*.sqlite") if (match := re.fullmatch(r"state_(\d+)", path.stem))]
     return max(versioned)[1] if versioned else None
 
 
@@ -95,6 +97,8 @@ def sync(endpoint):
             batch_rejected = send(endpoint, records)
             rejected += batch_rejected
             sent += len(records) - batch_rejected
+            if batch_rejected:
+                break
         write_cursor(batch[-1])
     return sent, rejected
 
@@ -113,5 +117,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, sqlite3.Error) as error:
+    except (OSError, ValueError, sqlite3.Error, http.client.HTTPException) as error:
         sys.exit(f"codex session context: {error}")

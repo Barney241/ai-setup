@@ -81,9 +81,9 @@ def send_batch(target, service_records, timeout=2):
 
 
 def git_info(cwd):
-    if not cwd or not os.path.isdir(cwd):
-        return "", ""
     project = project_for(cwd)
+    if not cwd or not os.path.isdir(cwd):
+        return project, ""
     try:
         branch = subprocess.check_output(
             ["git", "-C", cwd, "branch", "--show-current"],

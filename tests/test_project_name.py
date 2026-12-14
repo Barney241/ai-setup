@@ -18,10 +18,17 @@ def git(cwd, *args):
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
 
 
-class ProjectNameTest(unittest.TestCase):
+class TemporaryDirs(unittest.TestCase):
+    def temporary_dir(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name)
+
+
+class ProjectNameTest(TemporaryDirs):
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp())
-        self.scratch = Path(tempfile.mkdtemp())
+        self.home = self.temporary_dir()
+        self.scratch = self.temporary_dir()
         roots = {str(self.scratch), str(self.home / ".t3" / "scratch")}
         patch = mock.patch.object(project_name, "scratch_roots", return_value=roots)
         patch.start()
@@ -40,6 +47,7 @@ class ProjectNameTest(unittest.TestCase):
         git(main, "worktree", "add", "-q", str(self.scratch / "review-wt"))
         self.repo(self.scratch / "fix" / "hw-wt", "git@github.com:someone/hotel-web.git")
         self.repo(self.scratch / "no-origin")
+        self.repo(self.scratch / "local-clone", "/home/x/Projects/parking-api/.git")
         plain = self.home / "notes"
         plain.mkdir()
 
@@ -49,6 +57,7 @@ class ProjectNameTest(unittest.TestCase):
             str(self.scratch / "review-wt"): "kotaAI",
             str(self.scratch / "fix" / "hw-wt"): "hotel-web",
             str(self.scratch / "no-origin"): "",
+            str(self.scratch / "local-clone"): "parking-api",
             str(self.home / ".t3" / "scratch" / "agentmark" / "1-orders"): "",
             str(self.home / ".t3" / "worktrees" / "print-api-v2" / "t3-1234abcd"): "print-api-v2",
             str(self.home / "Projects" / "ember" / ".claude" / "worktrees" / "x"): "ember",
@@ -84,11 +93,12 @@ class ProjectNameTest(unittest.TestCase):
         )
 
 
-class CodexContextTest(unittest.TestCase):
+class CodexContextTest(TemporaryDirs):
     def setUp(self):
-        self.codex_home = Path(tempfile.mkdtemp())
-        self.state = Path(tempfile.mkdtemp())
+        self.codex_home = self.temporary_dir()
+        self.state = self.temporary_dir()
         (self.codex_home / "state_4.sqlite").write_bytes(b"")
+        (self.codex_home / "state_backup_99.sqlite").write_bytes(b"")
 
     def threads(self, rows, columns="id TEXT, cwd TEXT, git_branch TEXT, git_origin_url TEXT, created_at INTEGER, created_at_ms INTEGER"):
         db = sqlite3.connect(self.codex_home / "state_5.sqlite")
@@ -157,13 +167,14 @@ class CodexContextTest(unittest.TestCase):
         )
         self.assertEqual(self.run_sync(), [(5_000_000_000, {"session.id": "t-legacy", "project": "ember", "branch": "main"})])
 
-    def test_collector_partial_rejection_is_reported(self):
+    def test_collector_partial_rejection_keeps_the_batch_for_the_next_sync(self):
         self.threads([("t-1", "/home/x/.t3/worktrees/ember/t3-aaaaaaaa", "", None, 1, 1000)])
         module = self.module()
         response = mock.MagicMock()
         response.read.return_value = b'{"partialSuccess": {"rejectedLogRecords": 1, "errorMessage": "bad"}}'
         with mock.patch.object(module.urllib.request, "urlopen", return_value=response):
             self.assertEqual(module.sync("http://collector"), (0, 1))
+        self.assertFalse((self.state / "ai-setup" / "codex-context-cursor").exists())
 
 
 if __name__ == "__main__":

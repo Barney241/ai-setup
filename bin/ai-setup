@@ -41,7 +41,7 @@ say() { printf 'ai-setup: %s\n' "$*"; }
 warn() { printf 'ai-setup: warning: %s\n' "$*" >&2; }
 die() { printf 'ai-setup: error: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
-agy_serves_acp() { agy acp --help 2>&1 | grep -q '^Usage: agy acp'; }
+agy_serves_acp() { agy acp --help 2>&1 | grep '^Usage: agy acp' >/dev/null; }
 git_in() { git -C "$AI_SETUP_DIR" "$@"; }
 
 usage() {
@@ -913,7 +913,12 @@ cmd_doctor() {
   check "claude session env files under 64KB (larger ones end in E2BIG on every Bash call)" session_env_files_are_small
   if [ -n "$AI_SETUP_HUB_URL" ]; then
     printf 'hub\n'
-    check "hub reachable with the observer key" hub_client health
+    local hub_key_file="${AI_SETUP_HUB_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/ai-setup/hub-observer-key}"
+    if [ -s "$hub_key_file" ]; then
+      check "hub reachable with the observer key" hub_client health
+    else
+      printf '  skip  hub observer key not configured: put it in %s to check the hub\n' "$hub_key_file"
+    fi
   fi
   [ -n "$AI_SETUP_TELEMETRY_ENDPOINT" ] || return 0
   printf 'telemetry\n'

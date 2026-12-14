@@ -357,6 +357,7 @@ FROM
         session_id,
         multiIf(
             extract(workdir, '/[.]t3/worktrees/([^/]+)/') != '', extract(workdir, '/[.]t3/worktrees/([^/]+)/'),
+            extract(workdir, '/([^/]+)/[.]claude/worktrees/') != '', extract(workdir, '/([^/]+)/[.]claude/worktrees/'),
             match(workdir, '^(/tmp|/var/tmp)(/|$)|/[.]t3/scratch(/|$)'), '',
             splitByChar('/', trimRight(workdir, '/'))[-1]
         ) AS raw_project,
@@ -504,9 +505,9 @@ SELECT
     s.host AS host,
     s.account AS account,
     multiIf(
-        r.requests = 0 AND s.prompts = 0, 'no-requests',
+        r.requests = 0 AND s.prompts = 0 AND c.project = '', 'no-requests',
         r.approval_review_only, 'side-call',
-        s.prompts <= 1 AND match(p.task, '^(Predict the next message the user will send|You generate concise git branch names|Generate a title that will help the user recognize|Reply with OK only[.]$)'), 'side-call',
+        s.prompts <= 1 AND s.tool_calls = 0 AND match(p.task, '^(Predict the next message the user will send|You generate concise git branch names|Generate a title that will help the user recognize|Reply with OK only[.]$)'), 'side-call',
         c.project = '', 'unattributed',
         c.project
     ) AS project,
