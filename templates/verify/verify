@@ -13,6 +13,7 @@ FULL_EXTRA = []
 JOURNEY = []
 
 GRACE_SECONDS = 2
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ROOT = Path(__file__).resolve().parent
 USAGE = "usage: ./verify fast|full|explain [--json] | -h"
 HELP = f"""{USAGE}
@@ -25,10 +26,12 @@ Project-owned checks. Edit the argv lists at the top of this file:
 fast     run QUICK
 full     run QUICK, FULL_EXTRA if set, then JOURNEY
 explain  print what each mode runs, run nothing
---json   print one JSON verdict on stdout; check output goes to stderr
+--json   print one JSON verdict on stdout; check output goes to stderr;
+         an interrupted run prints no JSON
 
-Exit codes: 0 pass, 1 fail, 3 insufficient (a required check is unset or its
-tool is missing or cannot start, so nothing is proven), 2 usage, 128+N interrupted by signal N.
+Exit codes: 0 pass, 1 fail, 3 insufficient (a required check is unset, invalid,
+missing or cannot start, so the result is incomplete), 2 usage, 128+N when
+interrupted by signal N (INT, TERM, HUP).
 A zero exit proves only that the configured commands exited 0.
 """
 
@@ -59,7 +62,13 @@ def signal_group(pid, signum):
         pass
 
 
+def set_handlers(handler):
+    for signum in INTERRUPTS:
+        signal.signal(signum, handler)
+
+
 def stop_group(process):
+    set_handlers(signal.SIG_IGN)
     signal_group(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=GRACE_SECONDS)
@@ -67,6 +76,7 @@ def stop_group(process):
         pass
     signal_group(process.pid, signal.SIGKILL)
     process.wait()
+    set_handlers(raise_interrupted)
 
 
 def execute(argv):
@@ -90,6 +100,8 @@ def execute(argv):
 def run_check(name, variable, argv, required):
     if not argv:
         status, code = ("unset", None) if required else ("skipped", None)
+    elif not (isinstance(argv, list) and all(isinstance(item, str) for item in argv)):
+        status, code = "invalid", None
     else:
         status, code = execute(argv)
     return {"name": name, "config": variable, "argv": argv, "status": status, "exit": code}
@@ -99,9 +111,13 @@ def verdict(checks):
     statuses = {check["status"] for check in checks}
     if "fail" in statuses:
         return "fail", 1
-    if statuses & {"unset", "missing-tool", "unrunnable"}:
+    if statuses & {"unset", "missing-tool", "unrunnable", "invalid"}:
         return "insufficient", 3
     return "pass", 0
+
+
+def show(argv):
+    return shlex.join(argv) if isinstance(argv, list) and all(isinstance(i, str) for i in argv) else repr(argv)
 
 
 def explain(as_json):
@@ -118,7 +134,7 @@ def explain(as_json):
     for mode, steps in plans.items():
         print(mode)
         for step in steps:
-            shown = shlex.join(step["argv"]) if step["argv"] else (
+            shown = show(step["argv"]) if step["argv"] else (
                 f"UNSET, edit {step['config']} in ./verify" if step["required"] else "not set, skipped"
             )
             print(f"  {step['name']}: {shown}")
@@ -132,7 +148,7 @@ def report(mode, checks, as_json):
         return code
     for check in checks:
         detail = f" (exit {check['exit']})" if check["status"] == "fail" else ""
-        target = shlex.join(check["argv"]) if check["argv"] else check["config"]
+        target = show(check["argv"]) if check["argv"] else check["config"]
         print(f"{check['status']:<12} {check['name']}: {target}{detail}")
     print(f"{result}: {mode}")
     return code
@@ -151,11 +167,12 @@ def main(args):
     if mode == "explain":
         return explain(as_json)
     os.chdir(ROOT)
-    signal.signal(signal.SIGINT, raise_interrupted)
-    signal.signal(signal.SIGTERM, raise_interrupted)
     try:
+        set_handlers(raise_interrupted)
         checks = [run_check(*step) for step in PLANS[mode]]
+        set_handlers(signal.SIG_IGN)
     except Interrupted as interrupted:
+        set_handlers(signal.SIG_IGN)
         print(f"interrupted by signal {interrupted.signum}", file=sys.stderr)
         return 128 + interrupted.signum
     return report(mode, checks, as_json)

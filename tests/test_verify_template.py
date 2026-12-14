@@ -143,7 +143,14 @@ class VerifyTemplate(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "unrunnable")
 
-    def test_interrupt_kills_process_that_ignores_term(self):
+    def test_malformed_config_is_insufficient(self):
+        self.configure(QUICK='[["true"], ["true"]]')
+        result = self.verify("fast", "--json")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["checks"][0]["status"], "invalid")
+        self.assertEqual(self.verify("explain").returncode, 0)
+
+    def interrupt_stubborn(self, *signals):
         stubborn = (
             "import signal, sys, time\n"
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
@@ -153,10 +160,23 @@ class VerifyTemplate(unittest.TestCase):
         (self.project / "stubborn.py").write_text(stubborn)
         self.configure(QUICK=argv(PYTHON, "stubborn.py"))
         process = subprocess.Popen([str(self.script), "fast"], cwd=self.project, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.kill)
         self.assertEqual(process.stderr.readline().strip(), "ready")
-        process.send_signal(signal.SIGTERM)
+        for signum in signals:
+            process.send_signal(signum)
+            time.sleep(0.3)
         process.communicate(timeout=20)
-        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+        return process.returncode
+
+    def test_interrupt_kills_process_that_ignores_term(self):
+        self.assertEqual(self.interrupt_stubborn(signal.SIGTERM), 128 + signal.SIGTERM)
+
+    def test_repeated_signal_still_finishes_teardown(self):
+        code = self.interrupt_stubborn(signal.SIGINT, signal.SIGINT, signal.SIGTERM)
+        self.assertEqual(code, 128 + signal.SIGINT)
+
+    def test_hangup_is_an_interrupt(self):
+        self.assertEqual(self.interrupt_stubborn(signal.SIGHUP), 128 + signal.SIGHUP)
 
     def test_interrupt_stops_descendants(self):
         pidfile = self.project / "grandchild.pid"
@@ -174,17 +194,29 @@ class VerifyTemplate(unittest.TestCase):
             self.assertLess(time.time(), deadline)
             time.sleep(0.05)
         grandchild = int(pidfile.read_text())
+        self.addCleanup(self.kill_quietly, grandchild)
         process.send_signal(signal.SIGTERM)
         process.communicate(timeout=20)
         self.assertEqual(process.returncode, 128 + signal.SIGTERM)
         deadline = time.time() + 10
         while time.time() < deadline:
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
+            if not self.running(grandchild):
                 return
             time.sleep(0.05)
         self.fail("grandchild survived interruption")
+
+    def running(self, pid):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return False
+        return state != "Z"
+
+    def kill_quietly(self, pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 if __name__ == "__main__":
