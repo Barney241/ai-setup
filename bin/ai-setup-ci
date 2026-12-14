@@ -4,6 +4,7 @@ import ctypes
 import datetime
 import errno
 import json
+import math
 import os
 import pathlib
 import re
@@ -28,7 +29,9 @@ RUN_ID = re.compile(r"[0-9a-f]{32}")
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 SHORTAGES = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN)
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+NAME = "ai-setup-ci"
 PR_SET_PDEATHSIG = 1
+PR_SET_NAME = 15
 PR_SET_CHILD_SUBREAPER = 36
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 GROUP_SIGNAL_WINDOW_SECONDS = 0.1
@@ -36,6 +39,8 @@ DEFAULT_GRACE_SECONDS = 10.0
 FIRST_SAMPLE_SECONDS = 0.01
 SAMPLE_SECONDS = 0.2
 EXPORT_BATCH = 500
+SENT_MARKERS = ("exported", "partial")
+INHERITED_SIGCHLD = signal.getsignal(signal.SIGCHLD)
 
 
 def warn(message):
@@ -52,6 +57,38 @@ def prctl(option, value):
         ctypes.CDLL(None, use_errno=True).prctl(option, value, 0, 0, 0)
     except (OSError, AttributeError):
         pass
+
+
+def restore_sigchld():
+    if INHERITED_SIGCHLD == signal.SIG_IGN:
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+
+def prepare_child():
+    prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    restore_sigchld()
+
+
+def process_name(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as handle:
+            return handle.read().rstrip("\n")
+    except OSError:
+        return None
+
+
+def forwardable(tree):
+    wrappers = {pid for pid in tree if process_name(pid) == NAME}
+
+    def owned_by_nested_wrapper(pid):
+        parent = tree[pid][0]
+        while parent in tree:
+            if parent in wrappers:
+                return True
+            parent = tree[parent][0]
+        return False
+
+    return {pid: entry for pid, entry in tree.items() if not owned_by_nested_wrapper(pid)}
 
 
 def store_dir(environ):
@@ -96,6 +133,7 @@ def readable(descriptor, seconds):
 
 def run_unsupervised(command, environ, pending=()):
     prctl(PR_SET_CHILD_SUBREAPER, 0)
+    restore_sigchld()
     for signum in (signal.SIGPIPE, signal.SIGXFSZ, *CANCEL_SIGNALS):
         if signal.getsignal(signum) != signal.SIG_IGN or signum in (signal.SIGPIPE, signal.SIGXFSZ):
             signal.signal(signum, signal.SIG_DFL)
@@ -186,6 +224,7 @@ class Sentinel:
     def __init__(self, signums):
         self.pid = None
         self.reader = None
+        self.unmatched = bytearray()
         previous = signal.pthread_sigmask(signal.SIG_BLOCK, signums)
         try:
             reader, writer = os.pipe()
@@ -219,14 +258,15 @@ class Sentinel:
         if self.reader is None:
             return False
         deadline = time.monotonic() + GROUP_SIGNAL_WINDOW_SECONDS
-        while True:
+        while signum not in self.unmatched:
             if not readable(self.reader, deadline - time.monotonic()):
                 return False
             received = os.read(self.reader, 64)
             if not received:
                 return False
-            if signum in received:
-                return True
+            self.unmatched += received
+        self.unmatched.remove(signum)
+        return True
 
     def close(self):
         if self.pid is None:
@@ -234,9 +274,9 @@ class Sentinel:
         send_signal([self.pid], signal.SIGKILL)
         try:
             os.waitpid(self.pid, 0)
-        except ChildProcessError:
+            os.close(self.reader)
+        except OSError:
             pass
-        os.close(self.reader)
         self.pid = self.reader = None
 
 
@@ -249,6 +289,8 @@ class Supervisor:
         self.degraded = False
         self.cancel_signal = None
         self.status = None
+        self.child = None
+        self.sentinel = None
         self.cpu_user = 0.0
         self.cpu_system = 0.0
         self.max_rss = 0
@@ -277,8 +319,9 @@ class Supervisor:
                 self.argv,
                 env=self.environ,
                 close_fds=False,
-                preexec_fn=lambda: prctl(PR_SET_PDEATHSIG, signal.SIGTERM),
+                preexec_fn=prepare_child,
             )
+            self.child = process.pid
             try:
                 self.supervise(process, self.sentinel, self.wake_reader, early)
             except Exception as error:
@@ -287,8 +330,14 @@ class Supervisor:
                 self.follow(process.pid)
             process.returncode = self.status
         finally:
-            self.sentinel.close()
+            self.release()
+
+    def release(self):
+        try:
             signal.set_wakeup_fd(-1)
+            self.sentinel.close()
+        except Exception as error:
+            warn(f"cleanup failed: {type(error).__name__}")
 
     def follow(self, child):
         for signum in self.signums:
@@ -334,11 +383,11 @@ class Supervisor:
         while True:
             while handled < len(self.received):
                 signum = self.received[handled]
-                grouped = handled >= early and sentinel.saw(signum)
+                grouped = sentinel.saw(signum) and handled >= early
                 handled += 1
                 self.cancel_signal = self.cancel_signal or signum
                 kill_at = kill_at or time.monotonic() + self.grace
-                tree = self.sample(excluded, thorough=True)
+                tree = forwardable(self.sample(excluded, thorough=True))
                 own_group = os.getpgrp()
                 send_signal([p for p, e in tree.items() if not (grouped and e[1] == own_group)], signum)
             self.reap(process.pid)
@@ -364,7 +413,21 @@ def read_io():
         return None
 
 
-def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup"):
+def mounted_root(mount_point, mounts):
+    found = "/"
+    try:
+        with open(mounts) as handle:
+            for line in handle:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) > 4 and fields[4] == mount_point and right.split()[:1] == ["cgroup2"]:
+                    found = fields[3]
+    except OSError:
+        pass
+    return found
+
+
+def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
     unknown = {"cpu": ("unavailable", None), "memory": ("unavailable", None)}
     try:
         with open(membership) as handle:
@@ -374,7 +437,11 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup"):
     if not paths:
         return unknown
     base = pathlib.Path(root)
-    node = base / paths[0].lstrip("/")
+    visible_root = mounted_root(root, mounts)
+    relative = os.path.relpath(paths[0], visible_root)
+    if relative.split(os.sep)[0] == "..":
+        return unknown
+    node = base / relative
     levels = [node, *node.parents]
     levels = levels[: levels.index(base) + 1] if base in levels else [base]
     limits = {}
@@ -391,7 +458,7 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup"):
         if values:
             limits[resource_name] = ("limited", min(values))
         else:
-            limits[resource_name] = ("unlimited" if seen else "unavailable", None)
+            limits[resource_name] = ("unlimited" if seen and visible_root == "/" else "unavailable", None)
     return limits
 
 
@@ -475,7 +542,14 @@ def write_record(directory, record):
     try:
         with os.fdopen(descriptor, "w") as handle:
             json.dump(record, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(partial, directory / f"{record['run_id']}.json")
+        entries = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(entries)
+        finally:
+            os.close(entries)
     finally:
         partial.unlink(missing_ok=True)
 
@@ -495,6 +569,14 @@ def exit_like(status):
     sys.exit(128 + signum)
 
 
+def grace_seconds(text):
+    try:
+        grace = float(text)
+    except (TypeError, ValueError):
+        return DEFAULT_GRACE_SECONDS
+    return grace if 0 <= grace < math.inf else DEFAULT_GRACE_SECONDS
+
+
 def cmd_run(options):
     command = options.command
     if command[:1] == ["--"]:
@@ -512,10 +594,7 @@ def cmd_run(options):
     child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
     child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
     child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
-    try:
-        grace = float(environ.get("AI_SETUP_CI_GRACE_SECONDS", DEFAULT_GRACE_SECONDS))
-    except ValueError:
-        grace = DEFAULT_GRACE_SECONDS
+    grace = grace_seconds(environ.get("AI_SETUP_CI_GRACE_SECONDS"))
     supervisor = Supervisor(command, child_environ, grace)
     wrapper_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     try:
@@ -528,15 +607,19 @@ def cmd_run(options):
     spawn_error = None
     try:
         supervisor.run()
-    except OSError as error:
+    except Exception as error:
+        if supervisor.status is None and supervisor.child is not None:
+            supervisor.status = os.waitstatus_to_exitcode(os.waitpid(supervisor.child, 0)[1])
         if supervisor.status is not None:
-            raise
-        if error.errno in SHORTAGES:
-            warn(f"running without metrics: {error.strerror}")
+            warn(f"supervision failed: {type(error).__name__}")
+            supervisor.degraded = True
+        elif isinstance(error, OSError) and error.errno not in SHORTAGES:
+            spawn_error = error
+            supervisor.status = 127 if isinstance(error, FileNotFoundError) else 126
+            warn(f"cannot run command: {error.strerror}")
+        else:
+            warn(f"running without metrics: {type(error).__name__}")
             run_unsupervised(command, child_environ, supervisor.received)
-        spawn_error = error
-        supervisor.status = 127 if isinstance(error, FileNotFoundError) else 126
-        warn(f"cannot run command: {error.strerror}")
     status = supervisor.status
     if supervisor.degraded:
         warn("metrics not recorded")
@@ -561,18 +644,84 @@ def cmd_run(options):
     exit_like(status)
 
 
+def identifier(value):
+    return isinstance(value, str) and RUN_ID.fullmatch(value) is not None
+
+
+def whole(value):
+    return type(value) is int and value >= 0
+
+
+def amount(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def name(value):
+    return isinstance(value, str) and safe(value)
+
+
+def one_of(*choices):
+    return lambda value: isinstance(value, str) and value in choices
+
+
+def reasons(value):
+    return isinstance(value, dict) and all(key in FIELDS and name(reason) for key, reason in value.items())
+
+
+FIELDS = {
+    "schema": lambda value: type(value) is int and value == SCHEMA,
+    "run_id": identifier,
+    "job_run_id": identifier,
+    "parent_run_id": identifier,
+    "depth": whole,
+    "project": name,
+    "job": name,
+    "step": name,
+    "phase": one_of(*PHASES),
+    "started_at": lambda value: amount(value) and value < 1e11,
+    "queue_seconds": amount,
+    "elapsed_seconds": amount,
+    "outcome": one_of("success", "failure", "cancelled", "spawn_error"),
+    "exit_code": whole,
+    "signal": whole,
+    "cancel_signal": whole,
+    "cpu_user_seconds": amount,
+    "cpu_system_seconds": amount,
+    "max_process_rss_bytes": whole,
+    "tree_rss_peak_bytes": whole,
+    "rss_samples": whole,
+    "read_bytes": whole,
+    "write_bytes": whole,
+    "cpu_limit_state": one_of("limited", "unlimited", "unavailable"),
+    "cpu_limit_cores": amount,
+    "memory_limit_state": one_of("limited", "unlimited", "unavailable"),
+    "memory_limit_bytes": whole,
+    "cpus_available": whole,
+    "processes_left_running": whole,
+    "unavailable": reasons,
+}
+REQUIRED = ("schema", "run_id", "job_run_id", "depth", "started_at", "elapsed_seconds", "outcome")
+
+
+def validated(record):
+    known_fields = {key: record[key] for key in FIELDS if record.get(key) is not None}
+    if any(key not in known_fields for key in REQUIRED):
+        raise ValueError("missing field")
+    if not all(FIELDS[key](value) for key, value in known_fields.items()):
+        raise ValueError("invalid field")
+    return known_fields
+
+
 def load_records(directory, since):
     records, skipped = [], 0
     for path in sorted(directory.glob("*.json")):
         try:
-            record = json.loads(path.read_text())
-            if record["schema"] != SCHEMA:
-                skipped += 1
-                continue
-            if record["started_at"] >= since and LABEL.fullmatch(record["run_id"]):
-                records.append(record)
-        except (OSError, ValueError, KeyError, TypeError):
+            record = validated(json.loads(path.read_text()))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             skipped += 1
+            continue
+        if record["started_at"] >= since:
+            records.append(record)
     return list({record["run_id"]: record for record in records}.values()), skipped
 
 
@@ -681,7 +830,11 @@ def send(endpoint, payload):
         headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        response.read()
+        body = response.read()
+    if not body.strip():
+        return 0
+    partial = json.loads(body).get("partialSuccess") or {}
+    return int(partial.get("rejectedLogRecords") or 0)
 
 
 def cmd_export(options):
@@ -689,7 +842,7 @@ def cmd_export(options):
         sys.exit("ai-setup-ci: --host must be a host name")
     directory = store_dir(os.environ)
     records, skipped = load_records(directory, 0)
-    pending = [r for r in records if options.all or not (directory / f"{r['run_id']}.exported").exists()]
+    pending = [r for r in records if options.all or not any((directory / f"{r['run_id']}.{marker}").exists() for marker in SENT_MARKERS)]
     if skipped:
         warn(f"skipped {skipped} unreadable or unknown-version records")
     if options.dry_run:
@@ -698,14 +851,18 @@ def cmd_export(options):
     endpoint = options.endpoint or os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT")
     if not endpoint:
         sys.exit("ai-setup-ci: export needs AI_SETUP_TELEMETRY_ENDPOINT or --endpoint")
+    rejected = 0
     for start in range(0, len(pending), EXPORT_BATCH):
         batch = pending[start : start + EXPORT_BATCH]
         try:
-            send(endpoint, otlp_payload(batch, options.host))
-        except (OSError, ValueError) as error:
+            refused = send(endpoint, otlp_payload(batch, options.host))
+        except (OSError, ValueError, TypeError, AttributeError) as error:
             sys.exit(f"ai-setup-ci: export failed after {start} runs: {type(error).__name__}")
+        rejected += refused
         for record in batch:
-            (directory / f"{record['run_id']}.exported").touch(mode=0o600)
+            (directory / f"{record['run_id']}.{'partial' if refused else 'exported'}").touch(mode=0o600)
+    if rejected:
+        sys.exit(f"ai-setup-ci: the collector rejected {rejected} of {len(pending)} runs; they are not retried, --all resends")
     print(f"exported {len(pending)} runs")
 
 
@@ -731,6 +888,7 @@ def parse(argv):
 
 
 def main():
+    prctl(PR_SET_NAME, NAME.encode())
     options = parse(sys.argv[1:])
     options.handler(options)
 

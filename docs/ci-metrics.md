@@ -38,6 +38,9 @@ A step is identified by `project`, `job` and `step`: name your steps, or they ar
 ### Cancellation
 
 `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` are passed on, unless they were already ignored.
+An ignored `SIGCHLD` stays ignored for the command.
+`SIGPIPE` and `SIGXFSZ` always start at their default in the command, even if the caller ignored them: Python replaces the inherited setting before the wrapper can read it.
+A nested `ai-setup-ci run` passes signals to its own processes, so the outer one does not send them a second time.
 
 - Sent to `ai-setup-ci run` alone: every process below it gets the signal once.
 - Sent to its process group, such as Ctrl-C in a terminal: the group already has it, so only processes that left the group get it from `ai-setup-ci run`. A short-lived helper process in the group tells the two apart.
@@ -67,7 +70,7 @@ Records hold no command, arguments, paths, environment or output. Nothing prunes
 | `max_process_rss_bytes` | exact | largest single process, not the sum. Unknown when smaller than the wrapper itself. |
 | `tree_rss_peak_bytes`, `rss_samples` | **sampled** | highest sum of resident memory seen, sampled every 0.2 s or slower. Misses short peaks and counts shared pages once per process. |
 | `read_bytes`, `write_bytes` | exact for reaped processes | storage I/O, not page cache hits |
-| `cpu_limit_state`, `cpu_limit_cores` | observed | `limited`, `unlimited` or `unavailable`, from cgroup v2 |
+| `cpu_limit_state`, `cpu_limit_cores` | observed | `limited`, `unlimited` or `unavailable`, from cgroup v2. Limits above what the cgroup mount shows are not seen. |
 | `memory_limit_state`, `memory_limit_bytes` | observed | same |
 | `cpus_available` | observed | CPU affinity of the wrapper |
 | `processes_left_running` | exact | processes still alive at the end |
@@ -98,13 +101,15 @@ It sends nothing on its own; `ai-setup-ci run` never touches the network.
 
 - Exported runs get an `.exported` marker and are skipped next time. `--all` resends them.
 - `ai.ci_runs` keeps one row per `run_id`, so a resend or a retry cannot double count.
+- If the collector accepts a batch but rejects some records, the batch is marked `.partial`, the command fails with the count, and only `--all` sends it again, because OTLP does not allow an automatic retry.
+- A record file with a missing or invalid field is skipped by both commands, and only the documented fields are exported.
 - Raw rows follow the store's `otel.*` retention, 90 days by default.
 - The view appears after the telemetry server redeploys `telemetry/schema.sql`.
 
 ## Contract for later consumers
 
 - **Test adapters** run under `ai-setup-ci run` and may write their own records keyed by the `job_run_id` and `parent_run_id` they find in `AI_SETUP_CI_JOB_RUN` and `AI_SETUP_CI_PARENT`. They must not repeat the resource figures.
-- **A scheduler** reads `ai.ci_runs`. It should treat `null` as unknown, use `outcome = 'success'` rows for sizing, take memory from `tree_rss_peak_bytes` with headroom, and CPU from `cores_used` of runs whose limits did not throttle them.
+- **A scheduler** reads `ai.ci_runs`. It should treat `null` as unknown, use `outcome = 'success'` rows for sizing, take memory from `tree_rss_peak_bytes` with headroom, and CPU per run from `(cpu_user_seconds + cpu_system_seconds) / elapsed_seconds`. The view holds configured limits, not whether a run was throttled.
 - **A dashboard** reads `ai.ci_runs` and filters `depth = 0` for totals.
 
 Adding a field keeps `schema = 1`. Changing the meaning of one needs a new version.

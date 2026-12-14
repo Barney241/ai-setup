@@ -7,6 +7,7 @@ import os
 import pathlib
 import pty
 import resource
+import select
 import shutil
 import signal
 import subprocess
@@ -112,8 +113,47 @@ class RunTests(Case):
             for fd in range(3, 1100):
                 os.dup2(null, fd)
 
-        result = self.ci("run", "--", "sh", "-c", "exit 42", preexec_fn=crowd, close_fds=False)
+        probe = "import os, sys; os.fstat(1099); sys.exit(42)"
+        result = self.ci("run", "--", sys.executable, "-I", "-c", probe, preexec_fn=crowd, close_fds=False)
         self.assertEqual((result.returncode, result.stderr), (42, ""))
+
+    def test_output_arrives_while_the_command_still_runs(self):
+        gate = self.tmp / "gate"
+        probe = f"import pathlib, time; print('first', flush=True)\nwhile not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.02)"
+        process = self.spawn("run", "--", sys.executable, "-I", "-c", probe, stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(gate.touch)
+        self.assertTrue(select.select([process.stdout], [], [], 20)[0], "no output before the command ended")
+        self.assertEqual(os.read(process.stdout.fileno(), 64), b"first\n")
+        self.assertIsNone(process.poll())
+
+    def test_ignored_sigchld_stays_ignored_in_the_command(self):
+        probe = "import signal, sys; sys.exit(0 if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN else 5)"
+        result = self.ci("run", "--", sys.executable, "-I", "-c", probe, preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_tampered_records_are_not_reported_or_exported(self):
+        self.ci("run", "--step", "honest", "--", "true")
+        honest = self.records()[0]
+        token = "ghp_" + "a1" * 20
+        changes = ({"step": token}, {"depth": "1"}, {"elapsed_seconds": float("nan")}, {"outcome": token}, {"unavailable": {"read_bytes": token}}, {"run_id": "../escape"})
+        for number, change in enumerate(changes):
+            record = dict(honest, run_id=f"{number:032x}", **{k: v for k, v in change.items() if k != "run_id"})
+            record.update({k: v for k, v in change.items() if k == "run_id"})
+            (self.store / f"tampered-{number}.json").write_text(json.dumps(record))
+        extra = dict(honest, run_id="e" * 32, argv=["/private/path", token])
+        (self.store / "extra.json").write_text(json.dumps(extra))
+        report = json.loads(self.ci("report", "--json").stdout)
+        payload = self.ci("export", "--dry-run").stdout
+        self.assertEqual((report["skipped_records"], sum(row["runs"] for row in report["rows"])), (len(changes), 2))
+        for text in (token, "/private/path", "argv", "escape"):
+            self.assertNotIn(text, payload)
+
+    def test_unusable_grace_periods_fall_back_to_the_default(self):
+        for text in ("nan", "inf", "-1", "soon", None):
+            self.assertEqual(ci.grace_seconds(text), ci.DEFAULT_GRACE_SECONDS, text)
+        self.assertEqual(ci.grace_seconds("0.5"), 0.5)
 
     def test_command_runs_when_supervision_breaks(self):
         driver = self.tmp / "driver.py"
@@ -122,14 +162,23 @@ class RunTests(Case):
             "loader = importlib.machinery.SourceFileLoader('ci', sys.argv.pop(1))\n"
             "ci = importlib.util.module_from_spec(importlib.util.spec_from_loader('ci', loader))\n"
             "loader.exec_module(ci)\n"
-            "def broken(*args, **kwargs): raise ValueError('boom')\n"
-            "setattr(ci.Supervisor, sys.argv.pop(1), broken)\n"
+            "failure = {'ValueError': ValueError, 'MemoryError': MemoryError, 'OSError': OSError}[sys.argv.pop(1)]\n"
+            "def broken(*args, **kwargs): raise failure('boom')\n"
+            "owner, method = sys.argv.pop(1).split('.')\n"
+            "setattr(getattr(ci, owner), method, broken)\n"
             "ci.main()\n"
         )
-        for method in ("supervise", "prepare"):
-            with self.subTest(method=method):
+        cases = (
+            ("ValueError", "Supervisor.supervise"),
+            ("ValueError", "Supervisor.prepare"),
+            ("MemoryError", "Supervisor.run"),
+            ("MemoryError", "subprocess.Popen"),
+            ("OSError", "Sentinel.close"),
+        )
+        for failure, target in cases:
+            with self.subTest(target=target):
                 result = subprocess.run(
-                    [sys.executable, str(driver), str(SCRIPT), method, "run", "--", "sh", "-c", "echo ran; exit 9"],
+                    [sys.executable, str(driver), str(SCRIPT), failure, target, "run", "--", "sh", "-c", "echo ran; exit 9"],
                     env=self.env, capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual((result.returncode, result.stdout), (9, "ran\n"), result.stderr)
@@ -261,6 +310,17 @@ class RunTests(Case):
         self.assertEqual(list(self.store.glob(".*")), [])
 
 
+class SentinelTests(Case):
+    def test_an_unmatched_notification_is_kept_for_the_next_signal(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        sentinel = ci.Sentinel.__new__(ci.Sentinel)
+        sentinel.reader, sentinel.unmatched = reader, bytearray()
+        os.write(writer, bytes([signal.SIGHUP, signal.SIGTERM]))
+        self.assertEqual([sentinel.saw(signal.SIGTERM), sentinel.saw(signal.SIGHUP), sentinel.saw(signal.SIGTERM)], [True, True, False])
+
+
 class CancellationTests(Case):
     def start(self):
         script = self.tmp / "counter.py"
@@ -291,6 +351,17 @@ class CancellationTests(Case):
         process, pids = self.start()
         os.killpg(process.pid, signal.SIGTERM)
         self.check(process, pids, signal.SIGTERM)
+
+    def test_a_detached_job_under_a_nested_run_is_signalled_once(self):
+        counter = self.tmp / "counter.py"
+        counter.write_text(COUNTER)
+        outer = self.spawn("run", "--", sys.executable, "-I", str(SCRIPT), "run", "--", "setsid", sys.executable, str(counter), str(self.tmp), "grandchild")
+        self.addCleanup(outer.wait)
+        wait_for(lambda: (self.tmp / "grandchild.pid").exists())
+        time.sleep(0.2)
+        outer.send_signal(signal.SIGTERM)
+        outer.wait(timeout=30)
+        self.assertEqual((self.tmp / "grandchild").read_text().split(), [str(int(signal.SIGTERM))])
 
     def test_stubborn_grandchild_is_killed_after_grace(self):
         marker = self.tmp / "pid"
@@ -332,9 +403,13 @@ class CancellationTests(Case):
         self.addCleanup(os.close, master)
         seen = b""
 
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+
         def read_until(token):
             nonlocal seen
             while token not in seen:
+                if not select.select([master], [], [], 30)[0]:
+                    self.fail(f"terminal stayed silent: {seen!r}")
                 try:
                     seen += os.read(master, 1024)
                 except OSError:
@@ -388,8 +463,10 @@ class ParityTests(Case):
                 with self.subTest(job=name, extra=extra):
                     env = {key: value for key, value in dict(base, **extra).items() if value is not None}
                     direct = observe(job, env)
+                    before = len(list(self.store.glob("*.json")))
                     self.assertEqual(observe([*command, "run", "--", *job], env), direct)
                     self.assertEqual(direct[0], 3)
+                    self.assertEqual(len(list(self.store.glob("*.json"))), before + 1)
 
 
 class TreeTests(Case):
@@ -403,13 +480,22 @@ class TreeTests(Case):
 
 
 class LimitTests(Case):
-    def limits(self, files, membership="0::/a/b\n"):
+    def limits(self, files, membership="0::/a/b\n", mounted="/"):
         root = self.tmp / "cg"
         (root / "a" / "b").mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
             (root / name).write_text(text)
         (self.tmp / "membership").write_text(membership)
-        return ci.cgroup_limits(str(root), str(self.tmp / "membership"))
+        (self.tmp / "mounts").write_text(f"36 35 0:30 {mounted} {root} rw - cgroup2 cgroup rw\n")
+        return ci.cgroup_limits(str(root), str(self.tmp / "membership"), str(self.tmp / "mounts"))
+
+    def test_partial_mounts_read_the_leaf_and_never_claim_unlimited(self):
+        capped = self.limits({"cpu.max": "200000 100000", "memory.max": "268435456"}, "0::/outer/leaf\n", "/outer/leaf")
+        self.assertEqual(capped, {"cpu": ("limited", 2.0), "memory": ("limited", 268435456)})
+        open_ended = self.limits({"cpu.max": "max 100000", "memory.max": "max"}, "0::/outer/leaf\n", "/outer/leaf")
+        self.assertEqual(open_ended, {"cpu": ("unavailable", None), "memory": ("unavailable", None)})
+        outside = self.limits({"cpu.max": "200000 100000"}, "0::/elsewhere\n", "/outer/leaf")
+        self.assertEqual(outside, {"cpu": ("unavailable", None), "memory": ("unavailable", None)})
 
     def test_tightest_ancestor_wins(self):
         limits = self.limits({"a/cpu.max": "200000 100000", "a/b/cpu.max": "max 100000", "a/memory.max": "max", "a/b/memory.max": "max"})
@@ -425,7 +511,9 @@ class Collector(http.server.BaseHTTPRequestHandler):
         body = json.loads(gzip.decompress(self.rfile.read(int(self.headers["Content-Length"]))))
         self.server.received.append(body)
         self.send_response(self.server.status)
+        self.send_header("Content-Length", str(len(self.server.body)))
         self.end_headers()
+        self.wfile.write(self.server.body)
 
     def log_message(self, *args):
         pass
@@ -439,7 +527,7 @@ def sent_ids(payload):
 class ExportTests(Case):
     def collector(self):
         server = http.server.HTTPServer(("127.0.0.1", 0), Collector)
-        server.received, server.status = [], 200
+        server.received, server.status, server.body = [], 200, b""
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -452,18 +540,31 @@ class ExportTests(Case):
         self.assertNotEqual(self.ci("export", "--endpoint", url).returncode, 0)
         server.status = 200
         server.received.clear()
-        self.assertEqual(self.ci("export", "--endpoint", url).stdout, "exported 6 runs\n")
+        self.assertEqual(self.ci("export", "--endpoint", url).stdout, "exported 7 runs\n")
         self.assertEqual(self.ci("export", "--endpoint", url).stdout, "exported 0 runs\n")
         self.assertEqual(len(server.received), 1)
-        self.assertEqual(self.ci("export", "--all", "--endpoint", url).stdout, "exported 6 runs\n")
+        self.assertEqual(self.ci("export", "--all", "--endpoint", url).stdout, "exported 7 runs\n")
         self.assertEqual(sent_ids(server.received[0]), sent_ids(server.received[1]))
+
+    def test_rejected_records_are_reported_and_not_retried(self):
+        self.seed()
+        server, url = self.collector()
+        server.body = json.dumps({"partialSuccess": {"rejectedLogRecords": "2"}}).encode()
+        result = self.ci("export", "--endpoint", url)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rejected 2 of 7 runs", result.stderr)
+        self.assertEqual(list(self.store.glob("*.exported")), [])
+        server.body = b"{}"
+        self.assertEqual(self.ci("export", "--endpoint", url).stdout, "exported 0 runs\n")
+        self.assertEqual(self.ci("export", "--all", "--endpoint", url).stdout, "exported 7 runs\n")
 
 
 class ReportTests(Case):
     def test_local_report_keeps_unknowns_and_skips_bad_records(self):
         self.seed()
         (self.store / "junk.json").write_text("{")
-        (self.store / "future.json").write_text(json.dumps({"schema": 2}))
+        future = json.loads(FIXTURES.read_text())[0]
+        (self.store / "future.json").write_text(json.dumps(dict(future, schema=2, run_id="f" * 32, started_at=time.time())))
         report = json.loads(self.ci("report", "--json").stdout)
         self.assertEqual(report["skipped_records"], 2)
         rows = {r["step"]: r for r in report["rows"]}
@@ -491,7 +592,9 @@ class ClickHouseTests(Case):
             })
             for record in payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
         ]
-        (self.tmp / "rows.jsonl").write_text("\n".join(lines * 2) + "\n")
+        future = json.loads(lines[0])
+        future["LogAttributes"].update(schema="2", run_id="f" * 32)
+        (self.tmp / "rows.jsonl").write_text("\n".join(lines * 2 + [json.dumps(future)]) + "\n")
         columns = "Timestamp DateTime64(9), ServiceName String, Body String, ResourceAttributes Map(String, String), LogAttributes Map(String, String)"
         schema = (ROOT / "telemetry" / "schema.sql").read_text()
         view = next(s for s in schema.split(";\n") if "VIEW ai.ci_runs" in s)

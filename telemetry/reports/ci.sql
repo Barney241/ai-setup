@@ -12,7 +12,7 @@ SELECT
     round(sum(r.elapsed_seconds), 3) AS total_seconds,
     count(r.cpu_user_seconds + r.cpu_system_seconds) AS cpu_measured,
     round(sum(r.cpu_user_seconds + r.cpu_system_seconds), 3) AS cpu_seconds,
-    round(sum(r.cpu_user_seconds + r.cpu_system_seconds) / sumIf(r.elapsed_seconds, r.cpu_user_seconds + r.cpu_system_seconds IS NOT NULL), 2) AS cores_used,
+    round(sum(r.cpu_user_seconds + r.cpu_system_seconds) / nullIf(sumIf(r.elapsed_seconds, r.cpu_user_seconds + r.cpu_system_seconds IS NOT NULL), 0), 2) AS cores_used,
     count(r.tree_rss_peak_bytes) AS tree_rss_measured,
     max(r.tree_rss_peak_bytes) AS sampled_tree_rss_bytes,
     count(r.max_process_rss_bytes) AS process_rss_measured,
