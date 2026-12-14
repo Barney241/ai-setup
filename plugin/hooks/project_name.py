@@ -10,12 +10,12 @@ WORKTREE_PATTERNS = (r"/\.t3/worktrees/([^/]+)(?:/|$)", r"/([^/]+)/\.claude/work
 
 def scratch_roots():
     roots = ("/tmp", "/var/tmp", os.environ.get("TMPDIR") or "/tmp", str(Path.home() / ".t3" / "scratch"))
-    return {os.path.normpath(root) for root in roots}
+    return {os.path.realpath(root) for root in roots}
 
 
 def is_scratch(path):
-    norm = os.path.normpath(path)
-    return any(norm == root or norm.startswith(root + "/") for root in scratch_roots())
+    real = os.path.realpath(path)
+    return any(real == root or real.startswith(root + "/") for root in scratch_roots())
 
 
 def git(cwd, *args):

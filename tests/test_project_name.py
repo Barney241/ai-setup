@@ -1,4 +1,4 @@
-import json
+import importlib.util
 import os
 import sqlite3
 import subprocess
@@ -63,50 +63,96 @@ class ProjectNameTest(unittest.TestCase):
             ("parking-api", ""),
         )
 
+    def test_project_for_scratch_clone_reached_through_symlink(self):
+        clone = self.repo(self.scratch / "fix" / "parking-api-wt", "https://github.com/someone/parking-api.git")
+        link = self.home / "tmp-link"
+        link.symlink_to(self.scratch)
+        self.assertEqual(
+            (project_name.project_for(str(clone)), project_name.project_for(str(link / "fix" / "parking-api-wt"))),
+            ("parking-api", "parking-api"),
+        )
+
 
 class CodexContextTest(unittest.TestCase):
     def setUp(self):
         self.codex_home = Path(tempfile.mkdtemp())
         self.state = Path(tempfile.mkdtemp())
+        (self.codex_home / "state_4.sqlite").write_bytes(b"")
+
+    def threads(self, rows, columns="id TEXT, cwd TEXT, git_branch TEXT, git_origin_url TEXT, created_at INTEGER, created_at_ms INTEGER"):
         db = sqlite3.connect(self.codex_home / "state_5.sqlite")
-        db.execute(
-            "CREATE TABLE threads (id TEXT, cwd TEXT, git_branch TEXT, git_origin_url TEXT, created_at INTEGER, created_at_ms INTEGER)"
-        )
-        db.executemany("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)", [
+        db.execute(f"CREATE TABLE threads ({columns})")
+        db.executemany(f"INSERT INTO threads VALUES ({', '.join('?' * len(rows[0]))})", rows)
+        db.commit()
+        db.close()
+
+    def module(self):
+        env = {"CODEX_HOME": str(self.codex_home), "XDG_STATE_HOME": str(self.state)}
+        with mock.patch.dict(os.environ, env):
+            spec = importlib.util.spec_from_file_location("codex_context", HOOKS / "codex-context.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def run_sync(self, send=None, batch_size=200):
+        module = self.module()
+        module.BATCH_SIZE = batch_size
+        sent = []
+
+        def record(endpoint, records):
+            sent.extend(records)
+            return 0
+
+        module.send = send or record
+        module.sync("http://collector")
+        return [(int(r["timeUnixNano"]), {a["key"]: a["value"]["stringValue"] for a in r["attributes"]}) for r in sent]
+
+    def cursor(self):
+        return (self.state / "ai-setup" / "codex-context-cursor").read_text()
+
+    def test_sync_sends_each_thread_once(self):
+        self.threads([
             ("t-old", "/home/x/.t3/worktrees/print-api-v2/t3-aaaaaaaa", "main", None, 1, 1000),
             ("t-review", "/home/x/.t3/worktrees/print-api-v2/t3-bbbbbbbb", "fix", "https://github.com/o/print-api-v2.git", 2, None),
             ("t-tmp", "/tmp/claude/nothing-here", "", None, 3, 3000),
         ])
-        db.commit()
-        db.close()
-        (self.codex_home / "state_4.sqlite").write_bytes(b"")
-
-    def run_sync(self):
-        env = {**os.environ, "CODEX_HOME": str(self.codex_home), "XDG_STATE_HOME": str(self.state)}
-        script = (
-            "import importlib.util, json, sys\n"
-            f"sys.path.insert(0, {str(HOOKS)!r})\n"
-            f"spec = importlib.util.spec_from_file_location('cc', {str(HOOKS / 'codex-context.py')!r})\n"
-            "cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)\n"
-            "sent = []\n"
-            "cc.send = lambda endpoint, records: sent.extend(records)\n"
-            "cc.sync('http://collector')\n"
-            "print(json.dumps(sent))\n"
-        )
-        result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True)
-        return json.loads(result.stdout)
-
-    def test_sync_sends_each_thread_once(self):
-        first = self.run_sync()
-        summary = [
-            (int(r["timeUnixNano"]), {a["key"]: a["value"]["stringValue"] for a in r["attributes"]}) for r in first
-        ]
-        self.assertEqual(summary, [
+        self.assertEqual(self.run_sync(), [
             (1_000_000_000, {"session.id": "t-old", "project": "print-api-v2", "branch": "main"}),
             (2_000_000_000, {"session.id": "t-review", "project": "print-api-v2", "branch": "fix"}),
         ])
-        self.assertEqual((self.state / "ai-setup" / "codex-context-cursor").read_text(), "3000")
+        self.assertEqual(self.cursor(), "3000 t-tmp")
         self.assertEqual(self.run_sync(), [])
+
+    def test_failed_batch_resends_threads_sharing_its_timestamp(self):
+        self.threads([
+            (f"t-{n}", f"/home/x/.t3/worktrees/repo-{n}/t3-aaaaaaaa", "", None, 1, 1000) for n in range(3)
+        ])
+
+        def fail_on_second(endpoint, records, calls=[]):
+            calls.append(records)
+            if len(calls) == 2:
+                raise OSError("collector down")
+            return 0
+
+        with self.assertRaises(OSError):
+            self.run_sync(send=fail_on_second, batch_size=1)
+        self.assertEqual(self.cursor(), "1000 t-0")
+        self.assertEqual([attrs["session.id"] for _, attrs in self.run_sync(batch_size=1)], ["t-1", "t-2"])
+
+    def test_legacy_threads_table_without_millisecond_column(self):
+        self.threads(
+            [("t-legacy", "/home/x/.t3/worktrees/ember/t3-aaaaaaaa", "main", None, 5)],
+            columns="id TEXT, cwd TEXT, git_branch TEXT, git_origin_url TEXT, created_at INTEGER",
+        )
+        self.assertEqual(self.run_sync(), [(5_000_000_000, {"session.id": "t-legacy", "project": "ember", "branch": "main"})])
+
+    def test_collector_partial_rejection_is_reported(self):
+        self.threads([("t-1", "/home/x/.t3/worktrees/ember/t3-aaaaaaaa", "", None, 1, 1000)])
+        module = self.module()
+        response = mock.MagicMock()
+        response.read.return_value = b'{"partialSuccess": {"rejectedLogRecords": 1, "errorMessage": "bad"}}'
+        with mock.patch.object(module.urllib.request, "urlopen", return_value=response):
+            self.assertEqual(module.sync("http://collector"), (0, 1))
 
 
 if __name__ == "__main__":

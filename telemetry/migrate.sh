@@ -58,7 +58,7 @@ populate event_log_mv ai.event_log
 populate timing_log_mv ai.timing_log
 populate outcome_log_mv ai.outcome_log
 build_rollups
-rebuild_session_rollup side-calls-and-scratch-clones
+rebuild_session_rollup side-calls-scratch-clones-follow-up
 
 set_ttl otel.otel_logs Timestamp "$retention_days"
 set_ttl otel.otel_traces Timestamp "$retention_days"

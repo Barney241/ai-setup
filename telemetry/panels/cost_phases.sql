@@ -2,6 +2,7 @@ SELECT
     toString(toDate(r.ts)) AS day,
     multiIf(
         r.source = 'compact', 'compaction',
+        m.t_follow_up > toDateTime(0) AND r.ts >= m.t_follow_up, 'follow_up',
         m.t_pr > toDateTime(0) AND r.ts >= m.t_pr, 'post_pr',
         m.t_review > toDateTime(0) AND r.ts >= m.t_review, 'review',
         m.t_edit > toDateTime(0) AND r.ts >= m.t_edit, 'build',
@@ -19,7 +20,8 @@ LEFT JOIN
         session_id,
         minIf(ts, kind = 'edit') AS t_edit,
         minIf(ts, kind = 'review') AS t_review,
-        minIf(ts, kind = 'pr') AS t_pr
+        minIf(ts, kind = 'pr') AS t_pr,
+        arrayMin(arrayFilter(x -> t_pr > toDateTime(0) AND x > t_pr, groupArrayIf(ts, kind = 'human_prompt'))) AS t_follow_up
     FROM
     (
         SELECT
@@ -50,6 +52,12 @@ LEFT JOIN
         FROM ai.skills
         WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
             AND (unfiltered AND session_id != '' OR session_id IN scoped)
+        UNION ALL
+        SELECT session_id, ts, 'human_prompt' AS kind
+        FROM ai.prompts
+        WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
+            AND (unfiltered AND session_id != '' OR session_id IN scoped)
+            AND NOT startsWith(prompt, '[T3 Code:') AND NOT startsWith(prompt, '<')
     )
     WHERE kind != ''
     GROUP BY session_id

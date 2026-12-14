@@ -19,13 +19,20 @@ def state_db():
     return max(versioned)[1] if versioned else None
 
 
-def new_threads(db, after_ms):
+def started_ms_column(connection):
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(threads)")}
+    return "coalesce(created_at_ms, created_at * 1000)" if "created_at_ms" in columns else "created_at * 1000"
+
+
+def new_threads(db, cursor):
+    after_ms, after_id = cursor
     connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
     try:
+        started_ms = started_ms_column(connection)
         return connection.execute(
-            "SELECT id, cwd, coalesce(git_branch, ''), git_origin_url, coalesce(created_at_ms, created_at * 1000) AS started_ms "
-            "FROM threads WHERE coalesce(created_at_ms, created_at * 1000) > ? ORDER BY started_ms",
-            (after_ms,),
+            f"SELECT id, cwd, coalesce(git_branch, ''), git_origin_url, {started_ms} AS started_ms "
+            f"FROM threads WHERE {started_ms} > ? OR ({started_ms} = ? AND id > ?) ORDER BY started_ms, id",
+            (after_ms, after_ms, after_id),
         ).fetchall()
     finally:
         connection.close()
@@ -57,48 +64,54 @@ def send(endpoint, records):
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    urllib.request.urlopen(request, timeout=10).read()
+    response = urllib.request.urlopen(request, timeout=10).read()
+    partial = json.loads(response or b"{}").get("partialSuccess") or {}
+    return int(partial.get("rejectedLogRecords") or 0)
 
 
 def read_cursor():
     try:
-        return int(CURSOR.read_text().strip())
+        started_ms, _, thread_id = CURSOR.read_text().strip().partition(" ")
+        return int(started_ms), thread_id
     except (OSError, ValueError):
-        return 0
+        return 0, ""
 
 
-def write_cursor(started_ms):
+def write_cursor(thread):
     CURSOR.parent.mkdir(parents=True, exist_ok=True)
-    CURSOR.write_text(str(started_ms))
+    CURSOR.write_text(f"{thread[4]} {thread[0]}")
 
 
 def sync(endpoint):
     db = state_db()
     if not db:
-        return 0
+        return 0, 0
     threads = new_threads(db, read_cursor())
-    sent = 0
+    sent = rejected = 0
     for start in range(0, len(threads), BATCH_SIZE):
         batch = threads[start:start + BATCH_SIZE]
         records = [record for record in (context_record(*thread) for thread in batch) if record]
         if records:
-            send(endpoint, records)
-            sent += len(records)
-        write_cursor(batch[-1][4])
-    return sent
+            batch_rejected = send(endpoint, records)
+            rejected += batch_rejected
+            sent += len(records) - batch_rejected
+        write_cursor(batch[-1])
+    return sent, rejected
 
 
 def main():
     endpoint = os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT", "")
     if not endpoint:
         return
-    sent = sync(endpoint)
+    sent, rejected = sync(endpoint)
     if sent:
         print(f"codex session context: sent {sent}")
+    if rejected:
+        sys.exit(f"codex session context: collector rejected {rejected}")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, sqlite3.Error) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         sys.exit(f"codex session context: {error}")
