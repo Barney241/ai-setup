@@ -25,7 +25,7 @@ let
   '') environmentDefaults);
 
   entryScript = lib.replaceStrings
-    [ "/usr/bin/env -i --" ''("$BASH" "$0")'' ]
+    [ "/usr/bin/env -i --" ''(bash "$0")'' ]
     [ "${coreutils}/bin/env -i --" "(${otherCommands}/bin/ai-setup)" ]
     script;
 in

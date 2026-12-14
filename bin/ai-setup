@@ -16,7 +16,7 @@ if [[ ${1:-} == --ai-setup-startup-done ]]; then
 elif [[ $- == *p* ]]; then
   ai_setup_environ=()
   ai_setup_restore=(/usr/bin/env -i --)
-  ai_setup_next=("$BASH" "$0")
+  ai_setup_next=(bash "$0")
   if { mapfile -d '' ai_setup_environ <"/proc/$$/environ"; } 2>/dev/null; then
     for ai_setup_entry in "${ai_setup_environ[@]}"; do
       [[ $ai_setup_entry != ?*=* ]] || ai_setup_restore+=("$ai_setup_entry")

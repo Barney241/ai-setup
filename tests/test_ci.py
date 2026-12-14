@@ -357,6 +357,7 @@ INHERITED = (
     {"AI_SETUP_REEXEC": "1"},
     {"SHELLOPTS": "braceexpand:hashall"},
     {"SHELLOPTS": "privileged"},
+    {"PATH": None, "SHELL": "/bin/sh"},
     {"AI_SETUP_RUNTIME_PATH": "/inherited", "BASH_FUNC_printf%%": "() { echo hijacked; }"},
 )
 
@@ -377,7 +378,8 @@ class StartupFileTests(Case):
 
     def observe(self, argv, extra):
         self.count.write_text("")
-        result = subprocess.run(argv, env=dict(self.shell_env, **extra), cwd=self.work, input="", capture_output=True, text=True, timeout=60)
+        env = {key: value for key, value in dict(self.shell_env, **extra).items() if value is not None}
+        result = subprocess.run(argv, env=env, cwd=self.work, input="", capture_output=True, text=True, timeout=60)
         output = [line for line in result.stdout.splitlines() if not line.startswith(("AI_SETUP_CI_PARENT=", "AI_SETUP_CI_JOB_RUN=", "AI_SETUP_CI_DEPTH=", "_="))]
         return result.returncode, sorted(output), result.stderr, len(self.count.read_text().split())
 
