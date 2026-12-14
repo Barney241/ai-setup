@@ -8,7 +8,8 @@ review through [T3 Code](https://github.com/pingdotgg/t3code)'s
 
 Everything here is generic. Anything true of only one repo lives in that
 repo's `.agents/ai-setup.md` ([template](templates/ai-setup.md)) or in a
-project skill.
+project skill. Starting a new project: copy [templates/verify/verify](templates/verify/verify)
+as its `./verify` (fast, full, explain).
 
 ## Skills
 
