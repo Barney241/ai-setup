@@ -141,7 +141,7 @@ class RunTests(Case):
                 env = dict(base, **extra)
                 front = 'export PATH="$PATH"; source "$0" "$@"'
                 result = subprocess.run(
-                    [shutil.which("bash"), "-c", front, str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-I", "-c", probe],
+                    [shutil.which("bash"), "--norc", "-c", front, str(ROOT / "bin" / "ai-setup"), "ci", "run", "--", sys.executable, "-I", "-c", probe],
                     env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
