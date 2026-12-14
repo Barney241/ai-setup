@@ -166,8 +166,8 @@ class PanelTests(unittest.TestCase):
         self.assertEqual((current["runs"], current["job_runs"]), (6, 4))
         self.assertEqual(len(self.panel("ci_runs", records=records, step="compile", kind="build", name="top")), 3)
 
-    def test_runs_dated_after_today_are_ignored(self):
-        records = fixtures() + [("h1", run(92, -2, 92))]
+    def test_runs_dated_ahead_of_now_are_ignored(self):
+        records = fixtures() + [("h1", run(92, -2, 92)), ("h1", run(93, -0.02, 93))]
         self.assertEqual(self.panel("ci_summary", records=records)[0]["runs"], 4)
 
     def test_job_run_keeps_a_parent_older_than_the_compared_windows(self):
@@ -175,13 +175,21 @@ class PanelTests(unittest.TestCase):
         rows = self.panel("ci_job_run", records=records, name=f"{1:032x}")
         self.assertEqual([row["depth"] for row in rows], [0, 1])
 
-    def test_a_slower_step_outranks_bigger_totals_and_is_marked(self):
+    def test_a_slower_step_is_marked_and_ranked_first_among_regressions(self):
         records = [("h1", run(number, 1, number, step="big", elapsed_seconds=500.0)) for number in range(1, 6)]
         records += [("h1", run(number, 1, number, step="slow", elapsed_seconds=3.0)) for number in range(11, 16)]
         records += [("h1", run(number, 9, number, step="slow", elapsed_seconds=1.0)) for number in range(21, 26)]
         rows = self.panel("ci_groups", records=records)
-        self.assertEqual([(row["step"], row["regressed"]) for row in rows], [("slow", 1), ("big", 0)])
+        self.assertEqual([(row["step"], row["regressed"], row["slower_rank"]) for row in rows], [("big", 0, 2), ("slow", 1, 1)])
         self.assertEqual([row["regressed"] for row in self.panel("ci_groups", records=records, retention=10)], [0, 0])
+
+    def test_slower_steps_do_not_push_the_biggest_totals_out_of_the_job_table(self):
+        records = [("h1", run(5000, 1, 5000, step="big", elapsed_seconds=900.0))]
+        records += [("h1", run(10000 + step * 20 + index, age, 10000 + step * 20 + index, step=f"s{step:03d}", elapsed_seconds=seconds))
+                    for step in range(501) for index, (age, seconds) in enumerate([(1, 3.0)] * 5 + [(9, 1.0)] * 5)]
+        rows = self.panel("ci_groups", records=records)
+        self.assertEqual((rows[0]["step"], rows[0]["regressed"]), ("big", 0))
+        self.assertEqual(sum(row["regressed"] for row in rows), 500)
 
     def test_written_bytes_are_counted_apart_from_read_bytes(self):
         records = [("h1", run(1, 1, 1, write_bytes=123))]
@@ -294,7 +302,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.get("/api/ci_summary?days=7&fresh=1")[0], 502)
 
     def test_a_broken_answer_is_an_error_and_is_not_cached(self):
-        for payload, promised in ((b'{"data": [', None), (b"{}", None), (b'{"data": [', 500)):
+        for payload, promised in ((b'{"data": [', None), (b"{}", None), (b"[]", None), (b'{"data": null}', None), (b'{"data": [1]}', None), (b'{"data": [', 500)):
             self.reply(payload=payload, promised=promised)
             self.assertEqual(self.get("/api/ci_summary?days=7")[0], 502, payload)
         self.reply()

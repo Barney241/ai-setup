@@ -70,7 +70,10 @@ def query_panel(name, filters):
     )
     request = urllib.request.Request(f"{clickhouse_url}/?{params}", data=PANELS[name].encode())
     with query_slots, urllib.request.urlopen(request, timeout=QUERY_TIMEOUT_SECONDS) as response:
-        rows = json.load(response)["data"]
+        answer = json.load(response)
+    rows = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("ClickHouse answered without rows")
     body = json.dumps(rows).encode()
     if len(cache) >= MAX_CACHE_ENTRIES:
         cache.clear()

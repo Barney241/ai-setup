@@ -1694,6 +1694,7 @@ function openDrawer(title, subtitle, nodes, back) {
   document.getElementById("drawer-subtitle").textContent = subtitle;
   document.getElementById("drawer-body").replaceChildren(...nodes);
   if (!drawer.open) drawer.showModal();
+  return drawerRequest;
 }
 
 function loadingRows() {
@@ -1711,13 +1712,14 @@ function fact(label, value) {
 async function openSession(sessionId, back) {
   state.session = sessionId;
   syncUrl();
-  openDrawer("Session", sessionId, loadingRows(), back);
+  const request = openDrawer("Session", sessionId, loadingRows(), back);
   try {
     const [[summary], steps, phases] = await Promise.all([
       panel("session_summary", { session: sessionId }),
       panel("session", { session: sessionId }),
       panel("session_phases", { session: sessionId }),
     ]);
+    if (!drawerStillWaits(request)) return;
     const timeline = steps.map((step) => {
       const amount = step.tokens ? `${formatCount(step.tokens)} tok${step.api_usd != null ? ` · ${formatUsd(step.api_usd)}` : ""}` : step.seconds ? formatSeconds(step.seconds) : "";
       const time = step.at.slice(11, 19);
@@ -1750,13 +1752,14 @@ async function openSession(sessionId, back) {
       phaseNodes.push(drawerSection("Spend by phase", "How this session's cost split across workflow phases.", element("div", {}, bar, phaseLegend)));
     }
     openDrawer(summary?.task || "Session", summary ? `${summary.project || "unattributed"} · ${summary.branch || "no branch"} · ${summary.agent} on ${summary.host} · ${summary.started_at}` : sessionId, [facts, ...phaseNodes, ...(timeline.length ? timeline : [element("div", { className: "empty", textContent: "No recorded steps." })])], back);
-  } catch (error) { drawerError(error); }
+  } catch (error) { if (drawerStillWaits(request)) drawerError(error); }
 }
 
 async function openBlocker(row, extra = {}, back) {
-  openDrawer(row.name, "Loading runs", loadingRows(), back);
+  const request = openDrawer(row.name, "Loading runs", loadingRows(), back);
   try {
     const runs = await panel("blocker_runs", { kind: row.kind, name: row.name, ...extra });
+    if (!drawerStillWaits(request)) return;
     const holder = element("div", { className: "scroll" });
     renderTable(holder, `runs-${row.kind}-${row.name}`, [
       { title: "When", render: (run) => noteText(run.at), sort: (run) => run.at },
@@ -1765,7 +1768,7 @@ async function openBlocker(row, extra = {}, back) {
       { title: "Failed", number: true, render: (run) => run.failed ? "✕" : "", sort: (run) => run.failed },
     ], runs, { onRow: (run) => openSession(run.session_id, () => openBlocker(row, extra, back)), empty: "No runs." });
     openDrawer(row.name, `${KIND_LABELS[row.kind] ?? row.kind} · ${formatMinutes(row.minutes)} over ${formatCount(row.events)} runs`, [holder], back);
-  } catch (error) { drawerError(error); }
+  } catch (error) { if (drawerStillWaits(request)) drawerError(error); }
 }
 
 function drawerSection(title, note, node) {
@@ -1775,9 +1778,10 @@ function drawerSection(title, note, node) {
 async function openProject(row) {
   const name = row.project || "unattributed";
   const MAX_TASKS = 15;
-  openDrawer(name, `Last ${state.days} days`, loadingRows());
+  const request = openDrawer(name, `Last ${state.days} days`, loadingRows());
   try {
     const [blockers, tasks, failures] = await Promise.all([panel("blockers", { project: name }), panel("tasks", { project: name }), panel("failures", { project: name })]);
+    if (!drawerStillWaits(request)) return;
     const back = () => openProject(row);
     const table = (id, columns, rows, options) => { const holder = element("div", { className: "scroll" }); renderTable(holder, id, columns, rows, options); return holder; };
     const facts = element("div", { className: "facts" },
@@ -1804,7 +1808,7 @@ async function openProject(row) {
           { title: "Failed", number: true, render: (task) => formatCount(task.tool_failures), sort: (task) => task.tool_failures },
         ], tasks.slice(0, MAX_TASKS), { onRow: (task) => openSession(task.session_id, back), empty: "No tasks." })),
     ]);
-  } catch (error) { drawerError(error); }
+  } catch (error) { if (drawerStillWaits(request)) drawerError(error); }
 }
 
 function showError(error) {
@@ -1875,7 +1879,9 @@ function cardLoader(generation) {
   };
   return (targetIds, panelRequests, render, forget) => {
     const targets = targetIds.map((id) => document.getElementById(id));
+    const onCiPage = state.page === "ci";
     targets.forEach((target) => {
+      if (onCiPage) target.inert = true;
       target.classList.add("pending");
       if (!target.childElementCount) target.replaceChildren(...loadingRows());
     });
@@ -1886,7 +1892,7 @@ function cardLoader(generation) {
         forget?.();
         targets[0].replaceChildren(element("div", { className: "card-error", role: "alert", textContent: `Could not load this card. ${error.message}` }));
       })
-      .finally(() => { if (generation === loadGeneration) targets.forEach((target) => target.classList.remove("pending")); });
+      .finally(() => { if (generation === loadGeneration) targets.forEach((target) => { target.classList.remove("pending"); target.inert = false; }); });
   };
 }
 
@@ -2036,7 +2042,7 @@ function renderCiGroups(rows, filterRows) {
 
 function renderCiRegressions(rows, filterRows) {
   const { comparable } = ciWindow(filterRows);
-  const slower = comparable ? rows.filter((row) => row.regressed) : [];
+  const slower = comparable ? rows.filter((row) => row.regressed).sort((left, right) => left.slower_rank - right.slower_rank) : [];
   renderTable(document.getElementById("ci-regressions"), "ci-regressions", ciGroupColumns(comparable).filter((column) => ["Project · job · step", "Passed p50 change", "Runs"].includes(column.title)), slower, {
     onRow: openCiGroup,
     empty: comparable ? `No job or step is both 20% and 1 s slower. A comparison needs ${CI_MIN_SAMPLE} passed runs in each window.` : `No baseline: a comparison needs ${state.days * 2} days of records.`,
@@ -2095,8 +2101,7 @@ function renderCiRecent(found) {
 
 async function openCiGroup(row) {
   const title = `${row.job} · ${row.step}`;
-  openDrawer(title, "Loading runs", loadingRows());
-  const request = drawerRequest;
+  const request = openDrawer(title, "Loading runs", loadingRows());
   try {
     const runs = await panel("ci_runs", { project: row.project, job: row.job, step: row.step, kind: row.phase, name: row.nested ? "nested" : "top" });
     if (!drawerStillWaits(request)) return;
@@ -2111,8 +2116,7 @@ function ciLimit(state, value, format) {
 }
 
 async function openCiJobRun(jobRunId, back) {
-  openDrawer("Job run", "Loading", loadingRows(), back);
-  const request = drawerRequest;
+  const request = openDrawer("Job run", "Loading", loadingRows(), back);
   try {
     const runs = await panel("ci_job_run", { name: jobRunId });
     if (!drawerStillWaits(request)) return;

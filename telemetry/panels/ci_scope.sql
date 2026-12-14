@@ -14,7 +14,7 @@ retained_ci AS
         outcome IN ('success', 'failure') AS is_finished
     FROM ai.ci_runs
     WHERE ts >= now('UTC') - toIntervalDay({retention:UInt32})
-        AND ts < toStartOfDay(now('UTC')) + toIntervalDay(1)
+        AND ts <= now('UTC') + toIntervalMinute(5)
 ),
 ci AS
 (
