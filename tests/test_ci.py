@@ -233,7 +233,8 @@ class CancellationTests(Case):
             "print('got ' + input('ready> '), flush=True)\n"
             "signal.signal(signal.SIGINT, lambda *_: count.append(1))\n"
             "print('waiting', flush=True)\n"
-            "signal.pause()\n"
+            "deadline = time.monotonic() + 30\n"
+            "while not count and time.monotonic() < deadline: time.sleep(0.02)\n"
             "time.sleep(0.6)\n"
             "print(f'interrupts={len(count)};', flush=True)\n"
         )
@@ -246,7 +247,10 @@ class CancellationTests(Case):
         def read_until(token):
             nonlocal seen
             while token not in seen:
-                seen += os.read(master, 1024)
+                try:
+                    seen += os.read(master, 1024)
+                except OSError:
+                    self.fail(f"terminal closed early: {seen!r} {os.waitpid(pid, 0)}")
 
         read_until(b"ready> ")
         os.write(master, b"hello\n")
