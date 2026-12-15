@@ -85,8 +85,11 @@ If the queue cannot be read or written, or the command cannot be supervised, for
 The next job is the one whose `--project` holds the fewest reserved CPUs, then the oldest.
 Only that job may start, so a large one is not overtaken by later small ones; after 2 minutes of waiting a job goes before all newer ones.
 When nothing is admitted, a job that does not fit the machine right now does not hold back one that does.
-A job that its own cgroup memory limit cannot fit is passed over until it can. So is one held back only by other reservations counted against its cgroup, until it has waited 2 minutes; then it goes first like any old waiter.
+The CPU and memory budgets of the machine count every running reservation, in any cgroup. A cgroup CPU quota or memory limit counts only the reservations inside that cgroup (including any limited parent it shares), so a job stuck behind its own cgroup never holds back a job outside it.
+A job that its own cgroup memory limit cannot fit is passed over until it can. A job held back only by reservations inside its own cgroup is passed over for 2 minutes; after that it goes before newer jobs that share a limiting cgroup with it, while jobs that do not share the limit that blocks it still go first. Jobs that share only an unlimited parent are not held back.
+Each ticket carries opaque scope ids (a hash of the cgroup's identity, never a path) and their limits; status and records never show them. A ticket without scope information, for example one written by an earlier version, counts against every cgroup limit, and a waiter without it is checked against its own limits before it starts. Limits that cannot be read stop the run with exit 70.
 An entry in the queue directory (the `lock` file or a `*.ticket`) that is not a regular file, or is larger than 64 KiB, is refused before anything else is decided: the run exits 70 without starting, names the file, and leaves it in place. Running jobs are not affected. To recover, wait until no `ai-setup-ci` job is running (`ai-setup-ci status`), delete the named file, and run again; ordinary stale tickets of normal size are cleaned automatically.
+Rolling back to an earlier version: wait until `ai-setup-ci status` shows no jobs; the older version refuses newer tickets with exit 70 until they are gone, and tickets with no live owner are removed automatically on the next run. Never delete the `lock` file or a ticket that a running job holds.
 A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 
 ### Lifetime

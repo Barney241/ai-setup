@@ -5,6 +5,7 @@ import ctypes
 import datetime
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -547,6 +548,32 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts=
     return limits
 
 
+def scope_id(path):
+    info = os.stat(path)
+    return hashlib.sha256(f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()[:16]
+
+
+def cgroup_scopes(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    found = cgroup_levels(root, membership, mounts)
+    if not found:
+        return None
+    scopes = []
+    for level in found[0]:
+        limited = {}
+        for name, filename in (("cpu", "cpu.max"), ("memory", "memory.max")):
+            try:
+                fields = (level / filename).read_text().split()
+                if fields[0] != "max":
+                    limited[name] = int(fields[0]) / int(fields[1]) if name == "cpu" else int(fields[0])
+            except FileNotFoundError:
+                continue
+            except (OSError, IndexError, ValueError, ZeroDivisionError):
+                raise Refused(SCHEDULER_EXIT, "cannot read the cgroup limits") from None
+        if limited:
+            scopes.append({"id": scope_id(level), "cpu": limited.get("cpu"), "memory": limited.get("memory")})
+    return scopes
+
+
 class Refused(Exception):
     def __init__(self, status, message):
         super().__init__(message)
@@ -595,28 +622,33 @@ def pressure(resource_name, kind):
     return None
 
 
+def budgets(cores, total):
+    floor = min(max(MEMORY_FLOOR_BYTES, total // 20), total // 4)
+    return max(1, cores - max(2, cores // 8)), min(total * 3 // 4, total - floor), floor
+
+
 def capacity(environ):
-    cores = len(os.sched_getaffinity(0))
-    total = meminfo("MemTotal")
+    host_cores = len(os.sched_getaffinity(0))
+    host_total = meminfo("MemTotal")
+    cores, total = host_cores, host_total
     limits = cgroup_limits()
     if limits["cpu"][0] == "limited":
         cores = min(cores, max(1, int(limits["cpu"][1])))
     if limits["memory"][0] == "limited":
         total = min(total, limits["memory"][1])
-    floor = min(max(MEMORY_FLOOR_BYTES, total // 20), total // 4)
-    cpus = max(1, cores - max(2, cores // 8))
-    memory = min(total * 3 // 4, total - floor)
+    cpus, memory, floor = budgets(cores, total)
+    host_cpus, host_memory, host_floor = budgets(host_cores, host_total)
     wanted = environ.get("AI_SETUP_CI_CPU_BUDGET")
     if wanted:
         if not wanted.isdigit() or not 1 <= int(wanted) <= cores:
             raise Refused(2, f"AI_SETUP_CI_CPU_BUDGET must be 1 to {cores}")
-        cpus = int(wanted)
+        cpus = host_cpus = int(wanted)
     wanted = environ.get("AI_SETUP_CI_MEMORY_BUDGET")
     if wanted:
-        memory = size_bytes(wanted)
+        memory = host_memory = size_bytes(wanted)
         if not 0 < memory <= total - floor:
             raise Refused(2, f"AI_SETUP_CI_MEMORY_BUDGET must leave {floor} of {total} bytes free")
-    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "cpu_capped": limits["cpu"][0] == "limited"}
+    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "host": {"cpus": host_cpus, "memory": host_memory, "floor": host_floor}}
 
 
 def reservation(options, limits):
@@ -635,30 +667,69 @@ def host_state(cores):
     stall = pressure("memory", "full")
     cpu = pressure("cpu", "some")
     load = None if cpu is not None else float((SENSOR_ROOT / "loadavg").read_text().split()[0]) / cores
-    headroom = cgroup_headroom()
-    available = meminfo("MemAvailable")
-    if headroom is not None:
-        available = min(available, headroom)
-    return {"available": available, "headroom": headroom, "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
+    return {"available": meminfo("MemAvailable"), "headroom": cgroup_headroom(), "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
 
 
-def blocker(ticket, running, limits, host):
+def scope_ids(ticket):
+    scopes = ticket.get("scopes")
+    return None if scopes is None else {scope["id"] for scope in scopes}
+
+
+def shares(ticket, other):
+    mine, theirs = scope_ids(ticket), scope_ids(other)
+    return mine is None or theirs is None or bool(mine & theirs)
+
+
+def scope_blocks(ticket, running, limits):
+    scopes = ticket.get("scopes")
+    if scopes is None:
+        return {"*": (limits["cpus"], limits["memory"])}
+    found = {}
+    for scope in scopes:
+        cpu = budgets(max(1, int(scope["cpu"])), 1 << 62)[0] if scope["cpu"] is not None else None
+        memory = min(scope["memory"] * 3 // 4, scope["memory"] - budgets(1, scope["memory"])[2]) if scope["memory"] is not None else None
+        found[scope["id"]] = (cpu, memory)
+    return found
+
+
+def local_block(ticket, running, limits):
+    reason, full = None, set()
+    for scope, (cpu, memory) in scope_blocks(ticket, running, limits).items():
+        peers = [other for other in running if scope == "*" or scope_ids(other) is None or scope in scope_ids(other)]
+        if cpu is not None and sum(other["cpus"] for other in peers) + ticket["cpus"] > cpu:
+            reason = reason or "cpus"
+            full.add(scope)
+        if memory is not None and sum(other["memory"] for other in peers) + ticket["memory"] > memory:
+            reason = reason or "reserved memory"
+            full.add(scope)
+    return reason, full
+
+
+def block(ticket, running, limits, host):
+    reach = limits.get("host", limits)
     if running and (ticket["exclusive"] or any(other["exclusive"] for other in running)):
-        return "an exclusive job"
-    if sum(other["cpus"] for other in running) + ticket["cpus"] > limits["cpus"]:
-        return "cpus"
+        return "an exclusive job", None
+    if sum(other["cpus"] for other in running) + ticket["cpus"] > reach["cpus"]:
+        return "cpus", None
     reserved = sum(other["memory"] for other in running) + ticket["memory"]
-    if reserved > limits["memory"]:
-        return "reserved memory"
-    if host["available"] < reserved + limits["floor"]:
-        return "available memory"
+    if reserved > reach["memory"]:
+        return "reserved memory", None
+    reason, full = local_block(ticket, running, limits)
+    if reason:
+        return reason, full
+    if host["available"] < reserved + reach["floor"]:
+        return "available memory", None
     if host["memory_stall"] >= MEMORY_STALL:
-        return "memory pressure"
+        return "memory pressure", None
     if host["cpu_pressure"] is not None:
         busy = host["cpu_pressure"] >= (CPU_PRESSURE_SHARED if running else CPU_PRESSURE_ALONE)
     else:
         busy = host["load"] >= (LOAD_PER_CORE_SHARED if running else LOAD_PER_CORE_ALONE)
-    return "cpu pressure" if busy else None
+    return ("cpu pressure", None) if busy else (None, None)
+
+
+def blocker(ticket, running, limits, host):
+    return block(ticket, running, limits, host)[0]
 
 
 def waiting_line(tickets, running, now):
@@ -671,20 +742,33 @@ def waiting_line(tickets, running, now):
         aged = now - ticket["since"] >= AGED_SECONDS
         return (not aged, 0 if aged else used.get(ticket["project"], 0), name)
 
-
-    def leads(ticket):
-        aged = now - ticket["since"] >= AGED_SECONDS
-        return ticket["confined"] is None or (ticket["confined"] == "reservations" and aged)
-
-    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and leads(ticket) and now - ticket["seen"] < STALE_WAITER_SECONDS]
+    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and now - ticket["seen"] < STALE_WAITER_SECONDS]
     return sorted(fresh, key=rank)
+
+
+def held_back(holders, ticket):
+    mine = scope_ids(ticket)
+    return any(blocking is None or mine is None or "*" in blocking or bool(mine & blocking) for blocking in holders)
 
 
 def chosen(tickets, limits, host, now):
     running = [ticket for ticket in tickets.values() if ticket["state"] != "waiting"]
-    line = waiting_line(tickets, running, now)
-    candidates = line[:1] if running else line
-    return next((name for name, ticket in candidates if not blocker(ticket, running, limits, host)), None)
+    holders = []
+    for name, ticket in waiting_line(tickets, running, now):
+        reason, full = block(ticket, running, limits, host)
+        confined = ticket["confined"]
+        if reason is None and confined is None and (not running or not held_back(holders, ticket)):
+            return name
+        if reason is None and confined is None:
+            continue
+        if confined == "cgroup":
+            continue
+        if full or confined == "reservations":
+            if now - ticket["since"] >= AGED_SECONDS:
+                holders.append(full or {scope["id"] for scope in ticket["scopes"] or [] if scope["memory"] is not None} or {"*"})
+        else:
+            holders.append(None)
+    return None
 
 
 def private(descriptor):
@@ -699,7 +783,17 @@ def write_ticket(descriptor, ticket):
     os.ftruncate(descriptor, len(payload))
 
 
-TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined"}
+TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined", "scopes"}
+
+
+def readable_scopes(scopes):
+    if scopes is None:
+        return True
+    return isinstance(scopes, list) and all(
+        isinstance(scope, dict) and set(scope) == {"id", "cpu", "memory"} and isinstance(scope["id"], str)
+        and all(scope[field] is None or (isinstance(scope[field], (int, float)) and not isinstance(scope[field], bool) and scope[field] > 0) for field in ("cpu", "memory"))
+        for scope in scopes
+    )
 MAX_TICKET_BYTES = 65536
 
 
@@ -750,8 +844,9 @@ class Queue:
             except BlockingIOError:
                 content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
                 ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
-                if not isinstance(ticket, dict) or set(ticket) != TICKET_FIELDS:
+                if not isinstance(ticket, dict) or set(ticket) not in (TICKET_FIELDS, TICKET_FIELDS - {"scopes"}) or not readable_scopes(ticket.get("scopes")):
                     raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
+                ticket.setdefault("scopes", None)
                 found[path.stem] = ticket
             finally:
                 with contextlib.suppress(OSError):
@@ -896,7 +991,7 @@ def inside(queue, parent, wanted, deadline):
 
 def wait_for_slot(queue, wanted, limits, labels, deadline, received):
     max_wait, began = deadline.max_wait, deadline.began
-    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None)
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None, scopes=cgroup_scopes())
 
     def cancelled():
         if received:
@@ -920,17 +1015,16 @@ def wait_for_slot(queue, wanted, limits, labels, deadline, received):
                 running = [other for other in tickets.values() if other["state"] != "waiting"]
                 confined = None
                 if host["headroom"] is not None:
+                    peers = sum(other["memory"] for other in running if shares(ticket, other))
                     if host["headroom"] < ticket["memory"] + limits["floor"]:
                         confined = "cgroup"
-                    elif host["headroom"] < sum(other["memory"] for other in running) + ticket["memory"] + limits["floor"]:
+                    elif host["headroom"] < peers + ticket["memory"] + limits["floor"]:
                         confined = "reservations"
-                if confined is None and limits.get("cpu_capped") and sum(other["cpus"] for other in running) + ticket["cpus"] > limits["cpus"]:
-                    confined = "reservations"
                 tickets[name].update(seen=now, confined=confined)
                 ticket.update(seen=now, confined=confined)
                 admitted = chosen(tickets, limits, host, now) == name
                 if not admitted:
-                    ticket["waiting_for"] = blocker(ticket, running, limits, host) or "turn"
+                    ticket["waiting_for"] = blocker(ticket, running, limits, host) or ("available memory" if confined else "turn")
                 deadline.check(ticket["waiting_for"])
                 if admitted:
                     ticket.update(state="running", since=now, waiting_for=None)

@@ -19,17 +19,28 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = pathlib.Path(os.environ.get("AI_SETUP_TEST_CI", ROOT / "bin" / "ai-setup-ci"))
 GB = 1024**3
 
+
+def scope(name, cpu=None, memory=None):
+    return {"id": name, "cpu": cpu, "memory": memory}
+
+
+def scoped(*scopes):
+    return json.dumps(list(scopes))
+
 loader = importlib.machinery.SourceFileLoader("ai_setup_ci_admission", str(SCRIPT))
 ci = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(ci)
 
 SHIM = """
-import importlib.machinery, importlib.util, os, pathlib, sys
+import importlib.machinery, importlib.util, json, os, pathlib, sys
 loader = importlib.machinery.SourceFileLoader("ai_setup_ci", {script!r})
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)
 module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
 module.cgroup_limits = lambda: {{"cpu": ("limited", float(os.environ["TEST_CPU_QUOTA"])) if os.environ.get("TEST_CPU_QUOTA") else ("unlimited", None), "memory": ("unlimited", None)}}
+module.cgroup_scopes = lambda: json.loads(os.environ.get("TEST_SCOPES", "[]"))
+if os.environ.get("TEST_AGED"):
+    module.AGED_SECONDS = float(os.environ["TEST_AGED"])
 headroom = os.environ.get("TEST_HEADROOM")
 module.cgroup_headroom = lambda: int(headroom) if headroom else None
 def unsupervisable(self):
@@ -281,9 +292,10 @@ class AdmissionTests(Case):
             capped.wait(timeout=30)
 
     def test_a_waiter_blocked_only_by_other_reservations_in_its_cgroup_does_not_hold_back_others(self):
-        self.hold("one", "--memory", "2G")
+        inside = scoped(scope("box", memory=8 * GB))
+        self.hold("one", "--memory", "2G", TEST_SCOPES=inside)
         wait_for(lambda: self.started() == ["one"])
-        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_HEADROOM=str(6 * GB)), stderr=subprocess.DEVNULL)
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_HEADROOM=str(6 * GB), TEST_SCOPES=inside), stderr=subprocess.DEVNULL)
         try:
             wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
             time.sleep(0.6)
@@ -294,9 +306,10 @@ class AdmissionTests(Case):
             capped.wait(timeout=30)
 
     def test_a_waiter_limited_by_its_own_cpu_quota_does_not_hold_back_others(self):
-        self.hold("one", "--cpus", "1")
+        box = dict(TEST_SCOPES=scoped(scope("box", cpu=1.0)), TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1")
+        self.hold("one", "--cpus", "1", **box)
         wait_for(lambda: self.started() == ["one"])
-        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", "true"), env=dict(self.env, TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1"), stderr=subprocess.DEVNULL)
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", "true"), env=dict(self.env, **box), stderr=subprocess.DEVNULL)
         try:
             wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
             time.sleep(0.6)
@@ -306,20 +319,148 @@ class AdmissionTests(Case):
             capped.kill()
             capped.wait(timeout=30)
 
-    def test_an_aged_waiter_blocked_by_reservations_leads_but_one_that_cannot_fit_alone_never_does(self):
-        limits = {"cpus": 4, "memory": 32 * GB, "floor": 2 * GB, "cores": 8}
-        host = {"available": 32 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+    def test_an_aged_waiter_holds_back_only_contenders_sharing_the_scope_that_blocks_it(self):
+        limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 16, "host": {"cpus": 16, "memory": 64 * GB, "floor": 2 * GB}}
+        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
-        def ticket(state="waiting", confined=None, since=1000.0):
-            return {"state": state, "project": None, "cpus": 1, "memory": 0, "exclusive": False, "since": since, "seen": 1000.0, "confined": confined}
+        def ticket(scopes, state="waiting", cpus=1, memory=0, since=1000.0, confined=None, exclusive=False):
+            return {"state": state, "project": None, "cpus": cpus, "memory": memory, "exclusive": exclusive, "since": since, "seen": 1000.0, "confined": confined, "scopes": scopes}
 
-        running = ticket("running")
-        young = {"0": running, "1": ticket(confined="reservations"), "2": ticket()}
-        self.assertEqual(ci.chosen(young, limits, host, 1000.0), "2")
-        aged = {"0": running, "1": ticket(confined="reservations", since=800.0), "2": ticket()}
-        self.assertEqual(ci.chosen(aged, limits, host, 1000.0), "1")
-        stuck = {"0": running, "1": ticket(confined="cgroup", since=800.0), "2": ticket()}
-        self.assertEqual(ci.chosen(stuck, limits, host, 1000.0), "2")
+        inner, outer, sibling = scope("inner", cpu=4.0), scope("outer", cpu=6.0), scope("sibling", cpu=4.0)
+        budget = ci.budgets(4, 1 << 62)[0]
+        self.assertEqual(budget, 2)
+        for young, age in ((True, 1000.0), (False, 800.0)):
+            held = ticket([inner], "running", cpus=1)
+            wide = ticket([inner], cpus=2, since=age)
+            same = ticket([inner], cpus=1)
+            unrelated = ticket([sibling], cpus=1)
+            shared_ancestor = ticket([outer], cpus=1)
+            for name, contender, passes in (("same scope", same, young), ("unrelated scope", unrelated, True), ("only a shared ancestor that has room", shared_ancestor, True), ("no limited scope at all", ticket([]), True)):
+                queue = {"0": held, "1": wide, "2": contender}
+                self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2" if passes else None, (name, young))
+        outer_wait = ticket([outer], cpus=5, since=800.0)
+        crowd = ticket([inner, outer], "running", cpus=2)
+        queue = {"0": crowd, "1": outer_wait, "2": ticket([inner, outer], cpus=1), "3": ticket([sibling], cpus=1), "4": ticket([scope("other-outer", cpu=6.0)], cpus=1)}
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "3")
+        del queue["3"]
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "4")
+
+    def test_an_aged_waiter_held_by_scoped_memory_holds_back_only_that_scope(self):
+        limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 16, "host": {"cpus": 16, "memory": 64 * GB, "floor": 2 * GB}}
+        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+
+        def ticket(scopes, state="waiting", memory=0, since=1000.0):
+            return {"state": state, "project": None, "cpus": 1, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": None, "scopes": scopes}
+
+        box = scope("box", memory=8 * GB)
+        queue = {"0": ticket([box], "running", memory=4 * GB), "1": ticket([box], memory=4 * GB, since=800.0), "2": ticket([box], memory=1 * GB), "3": ticket([scope("elsewhere", memory=8 * GB)], memory=4 * GB)}
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "3")
+        del queue["3"]
+        self.assertIsNone(ci.chosen(queue, limits, host, 1000.0))
+        queue["1"]["since"] = 1000.0
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2")
+
+    def test_global_exhaustion_and_an_exclusive_job_hold_back_everyone_whatever_the_scope(self):
+        limits = {"cpus": 4, "memory": 64 * GB, "floor": 2 * GB, "cores": 4, "host": {"cpus": 4, "memory": 64 * GB, "floor": 2 * GB}}
+        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+
+        def ticket(scopes, state="waiting", cpus=1, since=1000.0, exclusive=False):
+            return {"state": state, "project": None, "cpus": cpus, "memory": 0, "exclusive": exclusive, "since": since, "seen": 1000.0, "confined": None, "scopes": scopes}
+
+        busy = {"0": ticket([scope("a")], "running", cpus=3), "1": ticket([scope("b")], cpus=2, since=800.0), "2": ticket([scope("c")], cpus=1)}
+        self.assertIsNone(ci.chosen(busy, limits, host, 1000.0))
+        busy["0"]["cpus"] = 2
+        self.assertEqual(ci.chosen(busy, limits, host, 1000.0), "1")
+        waiting = {"0": ticket([], "running"), "1": ticket([], exclusive=True, since=800.0), "2": ticket([scope("x")])}
+        self.assertIsNone(ci.chosen(waiting, limits, host, 1000.0))
+
+    def test_a_running_ticket_without_scope_information_counts_against_every_scope(self):
+        limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 8, "host": {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB}}
+        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+
+        def ticket(scopes, state="waiting", cpus=1):
+            return {"state": state, "project": None, "cpus": cpus, "memory": 0, "exclusive": False, "since": 1000.0, "seen": 1000.0, "confined": None, "scopes": scopes}
+
+        box = scope("box", cpu=2.0)
+        self.assertEqual(ci.budgets(2, 1 << 62)[0], 1)
+        legacy_running = {"0": ticket(None, "running"), "1": ticket([box])}
+        self.assertIsNone(ci.chosen(legacy_running, limits, host, 1000.0))
+        self.assertEqual(ci.blocker(legacy_running["1"], [legacy_running["0"]], limits, host), "cpus")
+        unknown_waiter = {"0": ticket([], "running", cpus=3), "1": ticket(None, cpus=6)}
+        self.assertEqual(ci.blocker(unknown_waiter["1"], [unknown_waiter["0"]], limits, host), "cpus")
+        self.assertIsNone(ci.chosen(unknown_waiter, limits, host, 1000.0))
+
+    def test_tickets_with_unreadable_scope_information_are_refused_and_older_ones_still_read(self):
+        directory = self.tmp / "scopes-queue"
+        queue = ci.Queue(directory)
+        base = {"state": "waiting", "project": None, "job": None, "step": None, "cpus": 1, "memory": 0, "exclusive": False, "since": 1.0, "seen": 1.0, "waiting_for": "turn", "confined": None}
+        for index, extra in enumerate(({}, {"scopes": None}, {"scopes": []}, {"scopes": [scope("a", cpu=1.5, memory=1)]})):
+            with open(directory / f"{index + 1:012d}-{'0' * 32}.ticket", "w") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                handle.write(json.dumps(dict(base, **extra)))
+                handle.flush()
+                found = queue.tickets()
+                self.assertEqual(found[handle.name.split("/")[-1][:-7]]["scopes"], extra.get("scopes"))
+        for index, bad in enumerate(("x", [1], [{"id": "a"}], [{"id": 1, "cpu": None, "memory": None}], [{"id": "a", "cpu": -1, "memory": None}], [{"id": "a", "cpu": True, "memory": None}])):
+            path = directory / f"{20 + index:012d}-{'0' * 32}.ticket"
+            with open(path, "w") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                handle.write(json.dumps(dict(base, scopes=bad)))
+                handle.flush()
+                with self.assertRaises(ci.Refused) as refused:
+                    queue.tickets()
+                self.assertEqual(refused.exception.status, 70)
+            path.unlink()
+
+    def test_the_scope_identity_depends_on_the_cgroup_only_and_never_shows_a_path_or_a_limit(self):
+        root = self.tmp / "cg"
+        (root / "outer" / "inner").mkdir(parents=True)
+        (root / "outer" / "cpu.max").write_text("200000 100000")
+        (root / "outer" / "inner" / "memory.max").write_text("1000")
+        (root / "outer" / "inner" / "cpu.max").write_text("max 100000")
+        membership = self.tmp / "membership"
+        membership.write_text("0::/outer/inner\n")
+        mounts = self.tmp / "mounts"
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        first = ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        self.assertEqual([(entry["cpu"], entry["memory"]) for entry in first], [(None, 1000), (2.0, None)])
+        (root / "outer" / "cpu.max").write_text("400000 100000")
+        (root / "outer" / "inner" / "memory.max").write_text("2000")
+        second = ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        self.assertEqual([entry["id"] for entry in first], [entry["id"] for entry in second])
+        self.assertEqual(len({entry["id"] for entry in first}), 2)
+        for entry in first:
+            self.assertRegex(entry["id"], "^[0-9a-f]{16}$")
+            self.assertNotIn("outer", json.dumps(entry))
+        (root / "outer" / "inner" / "memory.max").write_text("nonsense")
+        with self.assertRaises(ci.Refused):
+            ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        membership.write_text("")
+        self.assertIsNone(ci.cgroup_scopes(str(root), str(membership), str(mounts)))
+        shutil.rmtree(root)
+        root.mkdir()
+        membership.write_text("0::/\n")
+        self.assertEqual(ci.cgroup_scopes(str(root), str(membership), str(mounts)), [])
+
+    def test_an_aged_cpu_quota_waiter_does_not_stall_outside_jobs_and_goes_first_when_its_scope_frees(self):
+        box = dict(TEST_SCOPES=scoped(scope("box", cpu=1.0)), TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1", TEST_AGED="0.5")
+        self.hold("one", "--cpus", "1", **box)
+        wait_for(lambda: self.started() == ["one"])
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", sys.executable, "-c", f"open({str(self.tmp / 'capped')!r}, 'w')"), env=dict(self.env, **box), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
+            time.sleep(1.5)
+            for _ in range(3):
+                self.assertEqual(self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker(), TEST_AGED="0.5").returncode, 0)
+            self.assertEqual([job["project"] for job in self.jobs() if job["state"] == "waiting"], ["boxed"])
+            same = self.ci("run", "--cpus", "1", "--max-wait", "1", *self.marker(), **box)
+            self.assertEqual(same.returncode, 75, same.stderr)
+            self.release("one")
+            capped.wait(timeout=30)
+            self.assertTrue((self.tmp / "capped").exists())
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
 
     def test_an_entry_that_is_not_a_ticket_file_cannot_hold_the_queue(self):
         self.queue.mkdir()
