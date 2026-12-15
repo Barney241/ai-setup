@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -IS
 import errno
+import json
 import os
 import pwd
 import re
@@ -7,6 +8,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 
 PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -17,10 +19,23 @@ USAGE = (
 )
 USAGE_EXIT = 2
 SCHEDULER_EXIT = 70
+WAIT_EXIT = 75
 DEFAULT_GRACE_SECONDS = "25"
 GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
 OFF_VALUES = ("0", "off", "false", "no", "disabled")
 SCHEDULING_FLAGS = ("--cpus", "--memory", "--max-wait")
+SCHEDULE_VARIABLE = "AI_SETUP_LOCAL_GATE_SCHEDULE"
+RESERVE_VARIABLE = "AI_SETUP_LOCAL_GATE_RESERVE"
+CPUS_VARIABLE = "AI_SETUP_LOCAL_GATE_CPUS"
+MEMORY_VARIABLE = "AI_SETUP_LOCAL_GATE_MEMORY"
+WAIT_VARIABLE = "AI_SETUP_LOCAL_GATE_MAX_WAIT"
+PHASE_CPUS = {"setup": 1, "lint": 1, "build": 2, "test": 2, "package": 2}
+DEFAULT_MAX_WAIT = 1800
+WAIT_LIMIT = 86400
+SIZE = re.compile(r"([1-9][0-9]{0,14})([KMG]?)")
+HEAVY_GATE_NAME = "heavy-gate.sh"
+ANCESTOR_DEPTH = 24
+SHELLS = ("bash", "sh", "dash", "zsh")
 
 
 def say(message):
@@ -93,6 +108,174 @@ def switched_off(environ):
     if "CI" in environ or "GITHUB_ACTIONS" in environ:
         return "running in CI"
     return None
+
+
+class Misconfigured(Exception):
+    pass
+
+
+def whole_number(variable, text, least=1, most=None):
+    if not re.fullmatch(r"[0-9]{1,9}", text) or int(text) < least or (most is not None and int(text) > most):
+        raise Misconfigured(variable)
+    return int(text)
+
+
+def reserve_table(text):
+    table = {}
+    for entry in text.split(","):
+        phase, separator, count = entry.partition("=")
+        if not separator or phase not in PHASES or phase in table:
+            raise Misconfigured(RESERVE_VARIABLE)
+        table[phase] = whole_number(RESERVE_VARIABLE, count)
+    return table
+
+
+def memory_bytes(text):
+    match = SIZE.fullmatch(text)
+    if not match:
+        raise Misconfigured(MEMORY_VARIABLE)
+    return int(match[1]) * 1024 ** ("KMG".index(match[2]) + 1 if match[2] else 0)
+
+
+def configured_reservation(environ, phase):
+    table = reserve_table(environ[RESERVE_VARIABLE]) if environ.get(RESERVE_VARIABLE) else {}
+    cpus = whole_number(CPUS_VARIABLE, environ[CPUS_VARIABLE]) if environ.get(CPUS_VARIABLE) else table.get(phase)
+    memory = environ.get(MEMORY_VARIABLE) or None
+    if memory:
+        memory_bytes(memory)
+    wait = whole_number(WAIT_VARIABLE, environ[WAIT_VARIABLE], 1, WAIT_LIMIT) if environ.get(WAIT_VARIABLE) else DEFAULT_MAX_WAIT
+    return cpus, memory, wait
+
+
+class QueueBusy(Exception):
+    pass
+
+
+def stop_probe_on(probe):
+    def handler(number, frame):
+        probe.kill()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    return {number: signal.signal(number, handler) for number in (signal.SIGTERM, signal.SIGINT)}
+
+
+def effective_budget(tool, wait):
+    try:
+        probe = subprocess.Popen([*interpreter(), tool, "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    previous = stop_probe_on(probe)
+    try:
+        try:
+            stdout, _ = probe.communicate(timeout=wait)
+        except subprocess.TimeoutExpired:
+            probe.kill()
+            probe.communicate()
+            raise QueueBusy from None
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    try:
+        report = json.loads(stdout.decode("utf-8"))
+        cpus, memory = report["cpu_budget"], report["memory_budget_bytes"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if probe.returncode != 0 or not all(isinstance(value, int) and not isinstance(value, bool) and value >= 1 for value in (cpus, memory)):
+        return None
+    return cpus, memory
+
+
+def process_command(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return [part.decode("utf-8", "replace") for part in handle.read().split(b"\0") if part]
+    except OSError:
+        return []
+
+
+def script_operand(command):
+    if not command:
+        return ""
+    if os.path.basename(command[0]) not in SHELLS:
+        return command[0]
+    skip = 0
+    for part in command[1:]:
+        if skip:
+            skip -= 1
+        elif part in ("--rcfile", "--init-file"):
+            skip = 1
+        elif part == "--":
+            skip = 0
+            continue
+        elif part.startswith("--"):
+            continue
+        elif part.startswith(("-", "+")) and len(part) > 1:
+            letters = part[1:]
+            if "s" in letters or "c" in letters:
+                return ""
+            skip = letters.count("o") + letters.count("O")
+        else:
+            return part
+    return ""
+
+
+def parent_of(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return int(handle.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def under_heavy_gate():
+    pid = os.getppid()
+    for _ in range(ANCESTOR_DEPTH):
+        if pid <= 1:
+            return False
+        if os.path.basename(script_operand(process_command(pid))) == HEAVY_GATE_NAME:
+            return True
+        pid = parent_of(pid)
+    return False
+
+
+def automatic_reservation(environ, phase, tool):
+    if environ.get(SCHEDULE_VARIABLE, "").lower() in OFF_VALUES or under_heavy_gate():
+        return []
+    try:
+        cpus, memory, wait = configured_reservation(environ, phase)
+    except Misconfigured as error:
+        say(f"{error.args[0]} is not usable, running without a reservation")
+        return []
+    chosen = cpus if cpus is not None else PHASE_CPUS.get(phase)
+    if chosen is None and memory is None:
+        return []
+    wanted = ["--cpus", "--max-wait"] + (["--memory"] if memory else [])
+    if not schedules(tool, wanted):
+        say("this ai-setup-ci cannot schedule, running without a reservation")
+        return []
+    started = time.monotonic()
+    try:
+        budget = effective_budget(tool, wait)
+    except QueueBusy:
+        say(f"not started: the scheduler did not answer within {wait} s")
+        sys.exit(WAIT_EXIT)
+    wait -= int(time.monotonic() - started)
+    if wait < 1:
+        say("not started: the scheduler budget took the whole wait")
+        sys.exit(WAIT_EXIT)
+    if budget is None:
+        say("the scheduler budget could not be read, running without a reservation")
+        return []
+    if cpus is None and chosen is not None:
+        chosen = min(chosen, budget[0])
+    if (chosen is not None and chosen > budget[0]) or (memory and memory_bytes(memory) > budget[1]):
+        say("the configured reservation is larger than this machine's scheduler budget, running without a reservation")
+        return []
+    flags = ["--cpus", str(chosen if chosen is not None else 1)]
+    if memory:
+        flags += ["--memory", memory]
+    return [*flags, "--max-wait", str(wait)]
 
 
 def inside_parent(environ):
@@ -214,6 +397,9 @@ def main(arguments, own_path):
         probed = None
     if scheduling and not schedules(tool, scheduling):
         refuse_unscheduled("this ai-setup-ci cannot schedule")
+    explicit = bool(scheduling)
+    if not explicit:
+        scheduling = automatic_reservation(environ, phase, tool)
     launch_environ = dict(environ)
     if GRACE_VARIABLE not in launch_environ:
         launch_environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
@@ -228,7 +414,7 @@ def main(arguments, own_path):
             raise OSError(errno.EACCES, "the tool changed while it was being checked")
         os.execve(argv[0], argv, launch_environ)
     except OSError as error:
-        if scheduling:
+        if explicit:
             refuse_unscheduled(f"ai-setup-ci could not start ({error.strerror})")
         say(f"ai-setup-ci could not start ({error.strerror}), running the command without metrics")
         run_plainly(command)
