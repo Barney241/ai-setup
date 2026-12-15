@@ -23,6 +23,13 @@ STUB = textwrap.dedent(
     """
     import json, os, sys
     out = os.environ["STUB_OUT"]
+    if sys.argv[1:2] == ["status"]:
+        with open(out + ".status", "a") as handle:
+            handle.write(json.dumps(sys.argv[1:]) + "\\n")
+        if os.environ.get("STUB_STATUS") == "bad":
+            sys.exit(1)
+        print(json.dumps({"cpu_budget": int(os.environ.get("STUB_CPUS", "8")), "memory_budget_bytes": int(os.environ.get("STUB_MEMORY", str(16 << 30)))}))
+        sys.exit(0)
     if "--help" in sys.argv:
         mode = os.environ.get("STUB_SCHEDULES")
         if mode == "1":
@@ -203,10 +210,15 @@ class RecordingTests(Case):
 
     def test_added_environment_is_only_the_ci_linkage_and_a_default_grace(self):
         script = "import os,json; print(json.dumps(sorted(k for k in os.environ if k.startswith('AI_SETUP_'))))"
-        done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script)
-        added = set(json.loads(done.stdout)) - {"AI_SETUP_CI_DIR"}
+        done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"})
+        added = set(json.loads(done.stdout)) - {"AI_SETUP_CI_DIR", "AI_SETUP_LOCAL_GATE_SCHEDULE"}
         self.assertEqual(
             added, {"AI_SETUP_CI_JOB_RUN", "AI_SETUP_CI_PARENT", "AI_SETUP_CI_DEPTH", "AI_SETUP_CI_GRACE_SECONDS"}
+        )
+        reserved = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script)
+        self.assertEqual(
+            set(json.loads(reserved.stdout)) - {"AI_SETUP_CI_DIR"},
+            added | {"AI_SETUP_CI_SLOT"},
         )
 
     def test_default_grace_is_25_seconds_and_a_configured_one_wins(self):
@@ -427,7 +439,7 @@ class ResolutionTests(Case):
 class SchedulingTests(Case):
     def test_nothing_is_scheduled_unless_asked(self):
         tree = self.stub_tree()
-        self.gate("demo", "unit", "test", "--", "true", tree=tree, env={"STUB_SCHEDULES": "1"})
+        self.gate("demo", "unit", "test", "--", "true", tree=tree, env={"STUB_SCHEDULES": "1", "AI_SETUP_LOCAL_GATE_SCHEDULE": "off"})
         (call,) = self.stub_calls()
         for flag in ("--cpus", "--memory", "--exclusive", "--max-wait"):
             self.assertNotIn(flag, call["argv"])
@@ -515,6 +527,195 @@ class SchedulingTests(Case):
             done = self.gate("--exclusive", "demo", "bench", "test", "--", "sh", "-c", "exit 6", tree=tree, env=env)
             self.assertEqual(done.returncode, 6)
         self.assertEqual(self.stub_calls(), [])
+
+
+class AutomaticReservationTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.stubbed = self.stub_tree()
+
+    def automatic(self, *gate, env=None, tree=None):
+        tree = tree or self.stubbed
+        done = self.gate(*gate, tree=tree, env=dict({"STUB_SCHEDULES": "1"}, **(env or {})))
+        return done, self.stub_calls()
+
+    def flags(self, call):
+        argv = call["argv"]
+        return argv[argv.index("--phase") + 2 : argv.index("--")]
+
+    def status_calls(self):
+        path = pathlib.Path(str(self.stub_log) + ".status")
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_each_phase_gets_its_conservative_default_and_deploy_and_other_are_only_measured(self):
+        expected = {"setup": 1, "lint": 1, "build": 2, "test": 2, "package": 2}
+        tree = self.stubbed
+        for phase, cpus in expected.items():
+            self.stub_log.unlink(missing_ok=True)
+            done, (call,) = self.automatic("demo", "unit", phase, "--", "true", tree=tree)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.flags(call), ["--cpus", str(cpus), "--max-wait", "1800"], phase)
+        for phase in ("deploy", "other"):
+            self.stub_log.unlink(missing_ok=True)
+            done, (call,) = self.automatic("demo", "unit", phase, "--", "true", tree=tree)
+            self.assertEqual(self.flags(call), [], phase)
+
+    def test_the_default_never_exceeds_the_scheduler_budget(self):
+        done, (call,) = self.automatic("demo", "unit", "test", "--", "true", env={"STUB_CPUS": "1"})
+        self.assertEqual(self.flags(call), ["--cpus", "1", "--max-wait", "1800"])
+        self.assertEqual(len(self.status_calls()), 1)
+
+    def test_configuration_chooses_cpus_memory_and_wait_and_is_checked_against_the_budget(self):
+        done, (call,) = self.automatic(
+            "demo", "unit", "test", "--", "true",
+            env={"AI_SETUP_LOCAL_GATE_RESERVE": "test=4,build=3", "AI_SETUP_LOCAL_GATE_MEMORY": "2G", "AI_SETUP_LOCAL_GATE_MAX_WAIT": "60"},
+        )
+        self.assertEqual(self.flags(call), ["--cpus", "4", "--memory", "2G", "--max-wait", "60"])
+        self.stub_log.unlink(missing_ok=True)
+        done, (call,) = self.automatic("demo", "unit", "lint", "--", "true", env={"AI_SETUP_LOCAL_GATE_CPUS": "6", "AI_SETUP_LOCAL_GATE_RESERVE": "lint=2"})
+        self.assertEqual(self.flags(call), ["--cpus", "6", "--max-wait", "1800"])
+        self.stub_log.unlink(missing_ok=True)
+        done, (call,) = self.automatic("demo", "unit", "deploy", "--", "true", env={"AI_SETUP_LOCAL_GATE_RESERVE": "deploy=1"})
+        self.assertEqual(self.flags(call), ["--cpus", "1", "--max-wait", "1800"])
+
+    def test_a_configuration_that_cannot_be_used_is_named_not_echoed_and_the_command_still_runs_unreserved(self):
+        secret = "hunter2-token"
+        cases = (
+            ({"AI_SETUP_LOCAL_GATE_CPUS": secret}, "AI_SETUP_LOCAL_GATE_CPUS"),
+            ({"AI_SETUP_LOCAL_GATE_CPUS": "0"}, "AI_SETUP_LOCAL_GATE_CPUS"),
+            ({"AI_SETUP_LOCAL_GATE_RESERVE": f"test={secret}"}, "AI_SETUP_LOCAL_GATE_RESERVE"),
+            ({"AI_SETUP_LOCAL_GATE_RESERVE": "nope=2"}, "AI_SETUP_LOCAL_GATE_RESERVE"),
+            ({"AI_SETUP_LOCAL_GATE_RESERVE": "test=2,test=3"}, "AI_SETUP_LOCAL_GATE_RESERVE"),
+            ({"AI_SETUP_LOCAL_GATE_MEMORY": secret}, "AI_SETUP_LOCAL_GATE_MEMORY"),
+            ({"AI_SETUP_LOCAL_GATE_MAX_WAIT": "0"}, "AI_SETUP_LOCAL_GATE_MAX_WAIT"),
+            ({"AI_SETUP_LOCAL_GATE_MAX_WAIT": "99999999"}, "AI_SETUP_LOCAL_GATE_MAX_WAIT"),
+        )
+        for env, name in cases:
+            self.stub_log.unlink(missing_ok=True)
+            done, (call,) = self.automatic("demo", "unit", "test", "--", "true", env=env)
+            self.assertEqual(done.returncode, 0, env)
+            self.assertEqual(self.flags(call), [], env)
+            self.assertIn(name, done.stderr)
+            self.assertNotIn(secret, done.stderr)
+
+    def test_a_configured_request_larger_than_the_budget_is_not_reduced_silently(self):
+        for env in ({"AI_SETUP_LOCAL_GATE_CPUS": "9"}, {"AI_SETUP_LOCAL_GATE_MEMORY": "32G"}):
+            self.stub_log.unlink(missing_ok=True)
+            done, (call,) = self.automatic("demo", "unit", "test", "--", "true", env=env)
+            self.assertEqual(done.returncode, 0)
+            self.assertEqual(self.flags(call), [])
+            self.assertIn("larger than this machine's scheduler budget", done.stderr)
+
+    def test_an_explicit_request_is_passed_unchanged_and_never_combined_with_a_default(self):
+        done, (call,) = self.automatic("--cpus", "7", "demo", "unit", "test", "--", "true", env={"AI_SETUP_LOCAL_GATE_CPUS": "3"})
+        self.assertEqual(self.flags(call), ["--cpus", "7"])
+        self.assertEqual(self.status_calls(), [])
+
+    def test_every_opt_out_and_nesting_run_without_a_reservation_or_a_budget_query(self):
+        tree = self.stubbed
+        for env in (
+            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
+            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "FALSE"},
+            {"AI_SETUP_LOCAL_GATE": "off"},
+            {"CI": ""},
+            {"GITHUB_ACTIONS": "true"},
+            {"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B},
+        ):
+            self.stub_log.unlink(missing_ok=True)
+            done = self.gate("demo", "unit", "test", "--", "true", tree=tree, env=dict({"STUB_SCHEDULES": "1"}, **env))
+            self.assertEqual(done.returncode, 0, env)
+            for call in self.stub_calls():
+                self.assertEqual(self.flags(call), [], env)
+        self.assertEqual(self.status_calls(), [])
+
+    def test_a_helper_that_cannot_schedule_or_report_a_budget_still_runs_the_gate_with_metrics(self):
+        for env in ({"STUB_SCHEDULES": "0"}, {"STUB_SCHEDULES": "2"}, {"STUB_SCHEDULES": "1", "STUB_STATUS": "bad"}):
+            self.stub_log.unlink(missing_ok=True)
+            done = self.gate("demo", "unit", "test", "--", "true", tree=self.stubbed, env=env)
+            self.assertEqual(done.returncode, 0, env)
+            (call,) = self.stub_calls()
+            self.assertEqual(self.flags(call), [], env)
+
+    def test_the_helper_exit_status_passes_through_with_no_second_start(self):
+        for code in (2, 70, 75, 3):
+            self.stub_log.unlink(missing_ok=True)
+            done, calls = self.automatic("demo", "unit", "test", "--", "true", env={"STUB_EXIT": str(code)})
+            self.assertEqual(done.returncode, code)
+            self.assertEqual(len(calls), 1)
+
+    def under(self, wrapper_name, tree, env):
+        wrapper = self.tmp / "wrappers" / wrapper_name
+        wrapper.parent.mkdir(exist_ok=True)
+        wrapper.write_text('#!/usr/bin/env bash\nset -euo pipefail\nsetsid "$@" <&0 &\nwait $!\n')
+        wrapper.chmod(0o755)
+        return subprocess.run(
+            [str(wrapper), *self.gate_argv(tree, "demo", "unit", "test", "--", "true")],
+            env=dict(self.env, STUB_SCHEDULES="1", **env), capture_output=True, text=True, timeout=60,
+        )
+
+    def test_an_outer_heavy_gate_is_recognised_by_the_process_tree_and_the_variable_alone_does_not_matter(self):
+        tree = self.stubbed
+        self.assertEqual(self.under("heavy-gate.sh", tree, {}).returncode, 0)
+        self.assertEqual([self.flags(call) for call in self.stub_calls()], [[]])
+        self.stub_log.unlink(missing_ok=True)
+        self.assertEqual(self.under("other-wrapper.sh", tree, {"HEAVY_GATE_KILL_GRACE_SECONDS": "35"}).returncode, 0)
+        self.assertEqual([self.flags(call) for call in self.stub_calls()], [["--cpus", "2", "--max-wait", "1800"]])
+
+    def test_a_real_gate_without_flags_holds_a_reservation_visible_in_status_and_leaves_no_secret_behind(self):
+        queue = self.tmp / "queue"
+        env = {"AI_SETUP_CI_QUEUE_DIR": str(queue), "AI_SETUP_CI_CPU_BUDGET": "4"}
+        script = f"import os,time; open({str(self.marker('up'))!r}, 'w').close(); time.sleep(30)"
+        running = self.spawn("alpha", "unit", "test", "--", sys.executable, "-c", script, env=env)
+        self.addCleanup(lambda: (running.kill(), running.wait()))
+        wait_for(self.marker("up").exists)
+        status = json.loads(subprocess.run([sys.executable, "-IS", str(TOOL), "status", "--json"], env=dict(self.env, **env), capture_output=True, text=True, timeout=60).stdout)
+        self.assertEqual([(job["project"], job["cpus"], job["state"]) for job in status["jobs"]], [("alpha", 2, "running")])
+        self.assertNotIn(str(self.tmp), json.dumps(status))
+        running.terminate()
+        running.wait(timeout=60)
+
+    def test_six_sessions_from_two_projects_stay_within_the_budget_and_all_finish(self):
+        queue = self.tmp / "queue"
+        env = {"AI_SETUP_CI_QUEUE_DIR": str(queue), "AI_SETUP_CI_CPU_BUDGET": "4"}
+        script = (
+            "import os,sys,time\n"
+            f"d={str(self.out)!r}\n"
+            "n=sys.argv[1]\n"
+            "open(os.path.join(d,'on-'+n),'w').close()\n"
+            "time.sleep(0.6)\n"
+            "peak=len([f for f in os.listdir(d) if f.startswith('on-')])\n"
+            "open(os.path.join(d,'peak-'+n),'w').write(str(peak))\n"
+            "os.unlink(os.path.join(d,'on-'+n))\n"
+        )
+        processes = [
+            self.spawn("alpha" if number % 2 else "beta", "unit", "test", "--", sys.executable, "-c", script, str(number), env=env)
+            for number in range(6)
+        ]
+        for process in processes:
+            self.assertEqual(process.wait(timeout=120), 0)
+        peaks = [int((self.out / f"peak-{number}").read_text()) for number in range(6)]
+        self.assertEqual(len(peaks), 6)
+        self.assertLessEqual(max(peaks), 2)
+
+    def test_a_waiting_gate_that_is_cancelled_or_times_out_never_starts_its_command(self):
+        queue = self.tmp / "queue"
+        env = {"AI_SETUP_CI_QUEUE_DIR": str(queue), "AI_SETUP_CI_CPU_BUDGET": "2"}
+        holder = self.spawn("alpha", "unit", "test", "--", sys.executable, "-c", f"import time; open({str(self.marker('hold'))!r}, 'w').close(); time.sleep(60)", env=env)
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        wait_for(self.marker("hold").exists)
+        timed = self.gate("beta", "unit", "test", "--", "touch", str(self.marker("timed")), env=dict(env, AI_SETUP_LOCAL_GATE_MAX_WAIT="1"))
+        self.assertEqual(timed.returncode, 75, timed.stderr)
+        self.assertFalse(self.marker("timed").exists())
+        waiting = self.spawn("beta", "unit", "test", "--", "touch", str(self.marker("cancelled")), env=env, stderr=subprocess.DEVNULL)
+        wait_for(lambda: any(job["state"] == "waiting" for job in json.loads(subprocess.run([sys.executable, "-IS", str(TOOL), "status", "--json"], env=dict(self.env, **env), capture_output=True, text=True, timeout=60).stdout)["jobs"]))
+        waiting.send_signal(signal.SIGTERM)
+        self.assertEqual(waiting.wait(timeout=60), -signal.SIGTERM)
+        self.assertFalse(self.marker("cancelled").exists())
+        holder.terminate()
+        holder.wait(timeout=60)
+        after = self.gate("beta", "unit", "test", "--", "touch", str(self.marker("after")), env=env)
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertTrue(self.marker("after").exists())
 
 
 class CancellationTests(Case):
