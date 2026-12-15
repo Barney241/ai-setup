@@ -56,16 +56,7 @@
         "127.0.0.1:14500",
         "github.com",
         "api.github.com",
-        "codeload.github.com",
-        "raw.githubusercontent.com",
-        "objects.githubusercontent.com",
-        "docs.github.com",
-        "registry.npmjs.org",
-        "pypi.org",
-        "files.pythonhosted.org",
-        "proxy.golang.org",
-        "sum.golang.org",
-        "dl-cdn.alpinelinux.org"
+        "docs.github.com"
       ]
     },
     "excludedCommands": [
