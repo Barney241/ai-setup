@@ -51,6 +51,23 @@
         "~/.config/agent-vault"
       ]
     },
+    "network": {
+      "allowedDomains": [
+        "127.0.0.1:14500",
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "docs.github.com",
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "dl-cdn.alpinelinux.org"
+      ]
+    },
     "excludedCommands": [
       "ai-setup report*",
       "ai-setup schema*",
@@ -111,6 +128,12 @@
   },
   "worktree": {
     "bgIsolation": "none"
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Reaching the local agent-vault broker at 127.0.0.1:14500, through agent-vault agent run or the steller-cli and vault/run.sh shims under ~/.config/<project>/, is the sanctioned way for agents to use credentials: it hands out placeholders, never real secret values. Reading anything under ~/.config/agent-vault or printing environment values stays denied."
+    ]
   },
   "askUserQuestionTimeout": "never",
   "skipWorkflowUsageWarning": true,
