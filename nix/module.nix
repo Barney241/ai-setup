@@ -41,7 +41,7 @@ let
   playwrightTools = with pkgs; [ playwright-test playwright-mcp ];
 
   servicePath = lib.concatStringsSep ":" [
-    (lib.makeBinPath ([ aiSetup ] ++ toolchain ++ playwrightTools))
+    (lib.makeBinPath ([ aiSetup aiSetupCi ] ++ toolchain ++ playwrightTools))
     "/etc/profiles/per-user/${config.home.username}/bin"
     "/run/current-system/sw/bin"
   ];
@@ -109,6 +109,38 @@ in
       };
     };
 
+    ci.export = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Every 15 minutes send new local CI run records (`ai-setup-ci run`) to `telemetry.endpoint`, the one private collector, and nothing else. Off by default because it sends data off this machine. Needs `telemetry.endpoint`. Set to false to stop; the unit and timer are removed and nothing is deleted. See docs/ci-export.md.";
+      };
+
+      onCalendar = lib.mkOption {
+        type = lib.types.str;
+        default = "*:0/15";
+        description = "When to export, as a systemd calendar expression.";
+      };
+
+      backfillDays = lib.mkOption {
+        type = lib.types.ints.between 0 14;
+        default = 0;
+        description = "Applied once, on the first run. 0 sends only runs recorded after the first run. A number up to 14 also sends the runs of that many days back. Ignored after the first run.";
+      };
+
+      maxAgeDays = lib.mkOption {
+        type = lib.types.ints.between 1 14;
+        default = 14;
+        description = "Runs older than this are never sent automatically.";
+      };
+
+      maxRecords = lib.mkOption {
+        type = lib.types.ints.between 1 2000;
+        default = 2000;
+        description = "Most unsent runs sent per run of the unit, newest first. The rest wait for the next run.";
+      };
+    };
+
     reviewPoll = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -148,6 +180,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [{
+      assertion = !cfg.ci.export.enable || cfg.telemetry.endpoint != null;
+      message = "programs.ai-setup.ci.export.enable needs programs.ai-setup.telemetry.endpoint.";
+    }];
+
     home.packages = [ aiSetup aiSetupCi ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
 
     home.sessionVariables = aiSetupEnv // playwrightEnv;
@@ -205,6 +242,38 @@ in
       Timer = {
         OnBootSec = "2min";
         OnUnitActiveSec = "5min";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+
+    systemd.user.services.ai-setup-ci-export = lib.mkIf cfg.ci.export.enable {
+      Unit.Description = "Send new local CI run records to the private telemetry collector";
+      Service = {
+        Type = "oneshot";
+        ExecStart = lib.concatStringsSep " " [
+          "${aiSetupCi}/bin/ai-setup-ci export --auto"
+          "--max-age-days ${toString cfg.ci.export.maxAgeDays}"
+          "--max-records ${toString cfg.ci.export.maxRecords}"
+          "--backfill-days ${toString cfg.ci.export.backfillDays}"
+        ];
+        Environment = [
+          "PATH=${servicePath}"
+          "AI_SETUP_TELEMETRY_ENDPOINT=${cfg.telemetry.endpoint}"
+        ];
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        CPUWeight = 10;
+        TimeoutStartSec = 150;
+        NoNewPrivileges = true;
+      };
+    };
+
+    systemd.user.timers.ai-setup-ci-export = lib.mkIf cfg.ci.export.enable {
+      Unit.Description = "Export local CI run records";
+      Timer = {
+        OnCalendar = cfg.ci.export.onCalendar;
+        RandomizedDelaySec = "1min";
+        Persistent = false;
       };
       Install.WantedBy = [ "timers.target" ];
     };
