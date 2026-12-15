@@ -345,7 +345,7 @@ class LifecycleTests(Case):
         wait_for(lambda: self.jobs() == [])
 
     def test_background_processes_left_by_a_finished_command_do_not_keep_the_reservation(self):
-        leave = f"import subprocess, sys; p = subprocess.Popen(['sleep', '30']); open({str(self.tmp / 'daemon.pid')!r}, 'w').write(str(p.pid))"
+        leave = f"import subprocess, sys; p = subprocess.Popen(['sleep', '30'], stdin=-3, stdout=-3, stderr=-3); open({str(self.tmp / 'daemon.pid')!r}, 'w').write(str(p.pid))"
         self.assertEqual(self.ci("run", "--cpus", "2", "--", sys.executable, "-c", leave).returncode, 0)
         self.assertTrue(alive(int((self.tmp / "daemon.pid").read_text())))
         self.assertEqual(self.jobs(), [])
