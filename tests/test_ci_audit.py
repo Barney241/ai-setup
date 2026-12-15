@@ -169,6 +169,22 @@ class DiffTests(unittest.TestCase):
         status, result = self.diff(*WARM, *listed(COVERED, COVERED, COVERED))
         self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
 
+    def test_a_swap_inside_one_step_blocks_the_job_even_when_another_step_covers_both_tests(self):
+        names = COVERED.read_text().split()
+        steps = {f"unit/{step}": names for step in ("setup", "test", "pytest")}
+        whole = self.keyed(steps, "whole.ids")
+        swapped = self.keyed({**steps, "unit/test": names[:-1], "unit/pytest": [*names, names[-1]]}, "swapped.ids")
+        for position in range(3):
+            lists = [whole, whole, whole]
+            lists[position] = swapped
+            for flag in ("after", "control"):
+                options = {"before": [whole] * 3, "after": [whole] * 3, "control": [whole] * 3}
+                options[flag] = lists
+                status, result = self.diff(*WARM, "--covered-before", *options["before"], "--covered-after", *options["after"], "--covered-control", *options["control"])
+                self.assertEqual(status, 3, (position, flag))
+                self.assertEqual(result["jobs"][0]["verdict"], "uncertain", (position, flag))
+                self.assertTrue(any(reason.startswith("step test: covered tests differ between the repeats") for reason in result["jobs"][0]["reasons"]), result["jobs"][0]["reasons"])
+
     def test_a_retried_repeat_cannot_stand_in_for_a_missing_one(self):
         def report(runs):
             row = dict(self.before["rows"][0], runs=runs, p50_seconds=6.0, p95_seconds=6.0, total_seconds=6.0 * runs)

@@ -317,6 +317,9 @@ def compare_job(job, before, after, control, lists, listed_needed, shared_reason
     old, new = tops[:2]
     for side, report, own, rows, top in zip(("before", "after"), reports, keys, every, tops):
         reasons += reliability_reasons(side, rows) + uneven_reasons(side, report, own) if top else [f"job not run {side}"]
+    for key in sorted({*keys[0], *keys[1]}, key=repr):
+        label = f"{key[1]}/{key[2]}"
+        reasons += [f"step {key[2] or '(unnamed)'}: {reason}" for reason in scoped_coverage_reasons(lists, repeats, lambda entry, label=label: entry == label, listed_needed, "step")]
     if changed_steps:
         reasons.append(f"steps added or removed: {', '.join(changed_steps)}")
     sides = [(old, before["repeats"]), (new, after["repeats"])]
