@@ -64,7 +64,7 @@ ai-setup-ci status
 | `--cpus N` | CPUs to reserve, default 1 when another reservation option is given |
 | `--memory SIZE` | memory to reserve, in bytes or with `K`, `M`, `G`; default none |
 | `--exclusive` | the whole CPU budget, and no other scheduled job beside it |
-| `--max-wait SECONDS` | give up after this long with exit 75; default wait without limit |
+| `--max-wait SECONDS` | give up after this long with exit 75; default wait without limit. Nothing is started more than 0.25 s past it. |
 
 Reservations are **advisory**: nothing caps what the command then uses, and work started without a reservation is noticed only through pressure and free memory.
 Work that a daemon does for the command, such as a Nix or Docker build, is outside them too.
@@ -73,7 +73,7 @@ Work that a daemon does for the command, such as a Nix or Docker build, is outsi
 
 - CPU budget: the CPUs available, less an eighth and at least two. `AI_SETUP_CI_CPU_BUDGET` sets another, up to the CPUs available.
 - Memory budget: three quarters of the memory. `AI_SETUP_CI_MEMORY_BUDGET` sets another. A floor of 5%, at least 2 GiB (a quarter of a small machine), always stays free: free memory must cover every reservation plus that floor.
-- A container's cgroup limits lower both.
+- A cgroup's limits lower both. Under a memory limit, free memory is the smaller of the machine's and what the tightest limit has left, counting inactive file cache as free.
 - Pressure (`/proc/pressure`): nothing starts while memory is fully stalled 10% of the time. A second job does not start above 50% CPU pressure, and nothing starts above 80%. Without pressure figures the 1-minute load per CPU is used, above 1.5 and 3.
 - Every job should see the same budgets; each one decides with its own.
 
@@ -92,7 +92,7 @@ A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 - The queue is one locked file per job in `~/.cache/ai-setup-ci/queue` (`AI_SETUP_CI_QUEUE_DIR`). There is no daemon. Jobs that see different directories do not see each other.
 - A reservation ends when the command ends, even if the command left background processes running.
 - Cancelling a waiting run ends it with that signal and starts nothing. No record is written for a run that never started.
-- If `ai-setup-ci run` is killed while its command runs, a small guard keeps the reservation, shown as `orphaned`, while any process still carries `AI_SETUP_CI_SLOT`. A daemon the command started keeps it too; a process that cleared its environment, or one of another user, is not seen.
+- A scheduled command runs under a small `ci-reservation` process. If `ai-setup-ci run` is killed, that process sends the command `SIGTERM` and keeps the reservation, shown as `orphaned`, until every process below it has ended, including ones that changed their environment or session. A daemon the command started keeps it too; work handed to a process that was already running is not seen.
 - A nested reserving run uses the enclosing reservation without waiting. Asking for more than it holds is refused with exit 2. Siblings are not added up.
 - Caches, the working directory, the environment (apart from `AI_SETUP_CI_*`) and tool job counts are left alone: pass `-j` or the like yourself to stay inside `--cpus`.
 

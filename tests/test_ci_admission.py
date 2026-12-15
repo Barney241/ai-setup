@@ -28,6 +28,8 @@ module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.
 loader.exec_module(module)
 module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
 module.cgroup_limits = lambda: {{"cpu": ("unlimited", None), "memory": ("unlimited", None)}}
+headroom = os.environ.get("TEST_HEADROOM")
+module.cgroup_headroom = lambda: int(headroom) if headroom else None
 os.sched_getaffinity = lambda pid: set(range(8))
 module.main()
 """
@@ -253,6 +255,25 @@ class AdmissionTests(Case):
         self.host()
         self.assertIn("reserved memory", self.refused(75, "--memory", "3G", "--max-wait", "0.3", AI_SETUP_CI_MEMORY_BUDGET="8G"))
 
+    def test_a_capped_cgroup_limits_the_memory_that_counts_as_free(self):
+        self.assertIn("available memory", self.refused(75, "--memory", "3G", "--max-wait", "0", TEST_HEADROOM=str(4 * GB)))
+        self.assertEqual(self.ci("run", "--memory", "1G", *self.marker(), TEST_HEADROOM=str(6 * GB)).returncode, 0)
+
+    def test_headroom_is_the_tightest_level_without_reclaimable_cache(self):
+        root = self.tmp / "cgroup"
+        (root / "outer" / "inner").mkdir(parents=True)
+        for level, limit, used, cache in (("outer", "1000", "700", 100), ("outer/inner", "max", "600", 0)):
+            (root / level / "memory.max").write_text(limit)
+            (root / level / "memory.current").write_text(used)
+            (root / level / "memory.stat").write_text(f"anon 1\ninactive_file {cache}\n")
+        membership = self.tmp / "membership"
+        membership.write_text("0::/outer/inner\n")
+        mounts = self.tmp / "mounts"
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        self.assertEqual(ci.cgroup_headroom(str(root), str(membership), str(mounts)), 400)
+        (root / "outer" / "memory.max").write_text("max")
+        self.assertIsNone(ci.cgroup_headroom(str(root), str(membership), str(mounts)))
+
     def test_a_head_that_cannot_fit_an_idle_host_does_not_block_others_and_old_waiters_lead(self):
         limits = {"cpus": 4, "memory": 32 * GB, "floor": 2 * GB, "cores": 8}
         host = {"available": 8 * GB, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
@@ -315,9 +336,55 @@ class LifecycleTests(Case):
         wait_for(lambda: self.states() == ["running", "waiting"])
         with open(self.queue / "lock") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.assertEqual(waiting.wait(timeout=20), 75)
+            self.assertEqual(waiting.wait(timeout=8), 75)
         self.assertFalse((self.tmp / "ran").exists())
         self.assertEqual(self.states(), ["running"])
+
+    def test_a_lock_that_opens_after_max_wait_starts_nothing(self):
+        self.queue.mkdir()
+        with open(self.queue / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = subprocess.Popen(self.argv("run", "--cpus", "1", "--max-wait", "0.3", *self.marker()), env=self.env, stderr=subprocess.DEVNULL)
+            time.sleep(1.2)
+        self.assertEqual(waiting.wait(timeout=20), 75)
+        self.assertFalse((self.tmp / "ran").exists())
+
+    def test_work_that_clears_its_environment_keeps_the_reservation(self):
+        inner = f"echo $$ >{self.tmp / 'stripped.pid'}; trap '' TERM; exec sleep 60"
+        outer = f"import os, subprocess; subprocess.Popen(['/bin/sh', '-c', {inner!r}], env={{'PATH': os.environ['PATH']}}, start_new_session=True).wait()"
+        wrapper = subprocess.Popen(self.argv("run", "--exclusive", "--", sys.executable, "-c", outer), env=self.env)
+        marker = self.tmp / "stripped.pid"
+        wait_for(lambda: marker.exists() and marker.read_text().strip())
+        wrapper.kill()
+        wrapper.wait(timeout=30)
+        wait_for(lambda: self.states() == ["orphaned"])
+        time.sleep(1.5)
+        self.refused(75, "--cpus", "1", "--max-wait", "0.5")
+        os.kill(int(marker.read_text()), signal.SIGKILL)
+        wait_for(lambda: self.jobs() == [])
+
+    def test_a_scheduled_command_keeps_its_figures_and_signal_delivery(self):
+        work = "import time; data = bytearray(80 * 1024 * 1024); end = time.process_time() + 0.5\nwhile time.process_time() < end: pass"
+        self.assertEqual(self.ci("run", "--cpus", "1", "--job", "busy", "--", sys.executable, "-c", work).returncode, 0)
+        record = self.records()[0]
+        self.assertGreater(record["cpu_user_seconds"] + record["cpu_system_seconds"], 0.4)
+        self.assertGreater(record["max_process_rss_bytes"], 80 * 1024 * 1024)
+        self.assertLess(record["tree_rss_peak_bytes"], record["max_process_rss_bytes"] + 8 * 1024 * 1024)
+        self.assertEqual(record["processes_left_running"], 0)
+        seen = self.tmp / "seen"
+        ready = self.tmp / "ready"
+        trap = f"trap 'echo x >>{seen}; exit 3' INT TERM; : >{ready}; while :; do sleep 0.05; done"
+        for signum, group in ((signal.SIGTERM, False), (signal.SIGINT, True)):
+            seen.unlink(missing_ok=True)
+            ready.unlink(missing_ok=True)
+            process = subprocess.Popen(self.argv("run", "--cpus", "1", "--", "sh", "-c", trap), env=self.env, start_new_session=True)
+            wait_for(ready.exists)
+            if group:
+                os.killpg(process.pid, signum)
+            else:
+                process.send_signal(signum)
+            self.assertEqual(process.wait(timeout=30), 3)
+            self.assertEqual(seen.read_text().split(), ["x"])
 
     def test_cancelling_a_waiting_job_starts_nothing(self):
         self.hold("one", "--cpus", "2")
