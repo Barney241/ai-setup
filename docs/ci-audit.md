@@ -12,7 +12,7 @@ It reads and runs things on this machine only.
 | Option | Meaning |
 |---|---|
 | `--control` | the before side measured again after the after side |
-| `--repeats` | times the whole workload ran on each side. Job figures are totals divided by it, so retries count. |
+| `--repeats` | times the whole workload ran on each side. Job figures are totals divided by it, so retries count. A step recorded fewer times than this is uncertain. |
 | `--covered-before`, `--covered-after` | files naming what actually ran, one test, target or file a line, or `job/step`, a tab and the id; order and repeats are ignored |
 | `--cache-before`, `--cache-after` | `cold` or `warm` |
 | `--min-runs` | fewest runs per step and repeats per job, default 3 |

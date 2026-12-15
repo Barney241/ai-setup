@@ -193,6 +193,14 @@ def workload_reasons(options, before, after, control, lists):
     return reasons
 
 
+def short_reasons(side, rows, repeats):
+    return [
+        f"only {row['runs']} runs of {row['step'] or '(unnamed)'} {side} for {repeats} repeats"
+        for row in rows
+        if not row["nested"] and row["runs"] < repeats
+    ]
+
+
 def reliability_reasons(side, rows):
     reasons = []
     for field, word in (("failed", "failed"), ("cancelled", "cancelled")):
@@ -207,13 +215,13 @@ def compare_step(key, old, new, control, options, lists, listed_needed, shared_r
     reasons = shared_reasons + scoped_coverage_reasons(lists, lambda entry: entry == label, listed_needed, "step")
     if control is not None:
         row = control.get(key)
-        reasons += reliability_reasons("in the control", [row]) if row else []
+        reasons += reliability_reasons("in the control", [row]) + short_reasons("in the control", [row], options.repeats) if row else []
         reasons += drift_reasons((old or {}).get("p50_seconds"), (row or {}).get("p50_seconds"), (new or {}).get("p50_seconds"))
     for side, row in (("before", old), ("after", new)):
         if row is None:
             reasons.append(f"not run {side}")
             continue
-        reasons += reliability_reasons(side, [row])
+        reasons += reliability_reasons(side, [row]) + short_reasons(side, [row], options.repeats)
         if row["runs"] < options.min_runs:
             reasons.append(f"only {row['runs']} runs {side}")
     measured = [row for row in (old, new, (control or {}).get(key)) if row]
@@ -240,7 +248,7 @@ def compare_job(job, every, control, options, lists, listed_needed, shared_reaso
     reasons = shared_reasons + scoped_coverage_reasons(lists, lambda entry: entry.startswith(f"{job[1]}/"), listed_needed, "job")
     old, new = ([row for row in rows if not row["nested"]] for rows in every)
     for side, rows, top in (("before", every[0], old), ("after", every[1], new)):
-        reasons += reliability_reasons(side, rows) if top else [f"job not run {side}"]
+        reasons += reliability_reasons(side, rows) + short_reasons(side, rows, options.repeats) if top else [f"job not run {side}"]
     if options.repeats < options.min_runs:
         reasons.append(f"only {options.repeats} repeats")
     if changed_steps:
@@ -248,7 +256,7 @@ def compare_job(job, every, control, options, lists, listed_needed, shared_reaso
     seconds = [per_repeat(rows, "total_seconds", None, options.repeats) for rows in (old, new)]
     cpu = [per_repeat(rows, "cpu_seconds", "cpu_measured", options.repeats) for rows in (old, new)]
     if control is not None:
-        reasons += reliability_reasons("in the control", control)
+        reasons += reliability_reasons("in the control", control) + short_reasons("in the control", control, options.repeats)
         again = per_repeat([row for row in control if not row["nested"]], "total_seconds", None, options.repeats)
         reasons += drift_reasons(seconds[0], again, seconds[1])
     sides = [rows for rows in (old, new, control and [row for row in control if not row["nested"]]) if rows]

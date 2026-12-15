@@ -104,6 +104,19 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(result["jobs"][0]["reasons"], ["the change is within the run-to-run spread of 50.00 s"])
         self.assertEqual(result["steps"][0]["verdict"], "uncertain")
 
+    def test_fewer_recorded_runs_than_repeats_claim_nothing(self):
+        for report in (self.before, self.after):
+            report["rows"] = [report["rows"][0]]
+        self.after["rows"][0].update(p50_seconds=6.0, p95_seconds=6.0, total_seconds=18.0)
+        self.before["rows"][0].update(p50_seconds=6.0, p95_seconds=6.0, total_seconds=18.0)
+        short = json.loads(json.dumps(self.before))
+        short["rows"][0].update(runs=1, total_seconds=6.0)
+        for side, reports in {"before": {"before": short}, "after": {"after": short}, "in the control": {"control": short}}.items():
+            status, result = self.diff(**reports)
+            self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"), side)
+            self.assertIn(f"only 1 runs of setup {side} for 3 repeats", result["jobs"][0]["reasons"])
+            self.assertEqual(result["steps"][0]["verdict"], "uncertain", side)
+
     def test_tests_moved_between_steps_or_jobs_are_seen(self):
         everything = COVERED.read_text().split()
         first, second = everything[:4], everything[4:]
