@@ -23,7 +23,7 @@ A time change is clear at 10% and 0.5 s or more.
 It counts only when the control stays clear of the baseline and agrees with the change, and the change is larger than the run-to-run spread (p95 minus p50).
 Three repeats cannot rule out chance, so use more on a busy machine.
 
-A job or step is `uncertain` when a covered list is missing, is not one per repeat, or differs between repeats, sides or the control (a job is uncertain when any one of its steps differs, even if another step covers the same tests), when the cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
+A job or step is `uncertain` when a covered list is missing, is not one per repeat, or differs between repeats, sides or the control (a job is uncertain when any one of its steps differs, even if another step covers the same tests), when the cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only. It is also uncertain when covered tests moved between steps with the same pooled list, the control has different steps, resources were measured in only some control runs, one name is used by several projects, the change is within the spread of repeat medians or of whole-job totals per repeat, or one file is given as more than one measurement (including copies by link). Labels may only use letters, digits, dots, dashes and underscores, timings must be finite and not negative, and an input that breaks this is refused (exit 1) with its side and repeat number but never its path or value.
 The numbers are still printed.
 A reused record directory makes each report include the earlier repeats, which the tool cannot see.
 The lists are what you collected: the tool cannot check that they are what ran, so say how you made them.
@@ -46,7 +46,7 @@ The script chooses the workload, lists what ran in each repeat and the control, 
 Each measurement gets its own record directory or timings file, for example:
 
 ```sh
-ci-compare diff --before base-1.json base-2.json base-3.json \
+<skill>/scripts/ci-compare diff --before base-1.json base-2.json base-3.json \
   --after new-1.json new-2.json new-3.json \
   --control again-1.json again-2.json again-3.json \
   --covered-before base-1.ids base-2.ids base-3.ids \

@@ -1,9 +1,11 @@
 import json
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -314,6 +316,106 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(mixed.returncode, 3)
         self.assertIn("one side was timed without ai-setup-ci", mixed.stdout)
 
+    def reports(self, field_values, **fixed):
+        reports = []
+        for values in field_values:
+            rows = [dict(self.before["rows"][0], runs=1, failed=0, cancelled=0, total_seconds=values[0], p50_seconds=values[0], p95_seconds=values[0], **fixed)]
+            rows += [dict(self.before["rows"][1], runs=1, failed=0, cancelled=0, total_seconds=value, p50_seconds=value, p95_seconds=value, **fixed) for value in values[1:]]
+            reports.append({"schema": 1, "skipped_records": 0, "rows": rows})
+        return reports
+
+    def test_a_shard_move_is_seen_even_when_only_one_step_is_timed(self):
+        names = COVERED.read_text().split()
+        first, second = names[:4], names[4:]
+        old = self.keyed({"unit/setup": first, "unit/test": second}, "old.ids")
+        moved = self.keyed({"unit/setup": second, "unit/test": first}, "moved.ids")
+        timed = [dict(report, rows=[report["rows"][0]]) for report in (self.before, self.after)]
+        self.before, self.after = timed
+        for position in range(3):
+            lists = [moved if index == position else old for index in range(3)]
+            status, result = self.diff(*WARM, "--covered-before", old, old, old, "--covered-after", *lists, "--covered-control", old, old, old)
+            self.assertEqual((status, result["jobs"][0]["verdict"], result["steps"][0]["verdict"]), (3, "uncertain", "uncertain"), position)
+
+    def test_a_control_with_other_steps_cannot_vouch_for_the_job(self):
+        control = json.loads(json.dumps(self.before))
+        del control["rows"][2]
+        status, result = self.diff(control=control)
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"))
+        self.assertIn("steps differ in the control: pytest", result["jobs"][0]["reasons"])
+
+    def test_a_median_of_repeat_medians_cannot_reverse_the_measured_direction(self):
+        before = self.reports([(10, 10), (10, 10), (100, 100)])
+        after = self.reports([(30, 30), (30, 30), (30, 30)])
+        status, result = self.diff(*MATCHED, before=before, after=after, control=before)
+        self.assertEqual(status, 3)
+        self.assertEqual({self.steps(result)["setup"]["verdict"], self.steps(result)["test"]["verdict"], result["jobs"][0]["verdict"]}, {"uncertain"})
+
+    def test_job_spread_comes_from_whole_job_totals_in_each_repeat(self):
+        before = self.reports([(10, 10), (50, 50), (10, 10)])
+        after = self.reports([(20, 20), (20, 20), (20, 20)])
+        status, result = self.diff(*WARM, *listed(COVERED, COVERED, COVERED), before=before, after=after, control=before)
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"))
+        self.assertTrue(any("run-to-run spread" in reason for reason in result["jobs"][0]["reasons"]), result["jobs"][0]["reasons"])
+
+    def test_a_control_measured_in_only_some_runs_cannot_support_a_contention_claim(self):
+        after = json.loads(json.dumps(self.before))
+        after["rows"][1].update(p50_seconds=90.0, total_seconds=270.0)
+        control = json.loads(json.dumps(self.before))
+        control["rows"][1].update(cpu_measured=1, io_measured=1, tree_rss_measured=1)
+        status, result = self.diff(after=after, control=control)
+        self.assertEqual(status, 3)
+        self.assertFalse(result["jobs"][0]["waiting_or_contention"])
+        self.assertIn("resources were measured in only some control runs", result["jobs"][0]["reasons"])
+
+    def test_invalid_numbers_and_labels_are_refused_without_echoing_them(self):
+        for text in ("unit\ttest\tnan\t0\n", "unit\ttest\t-1\t0\n", "unit\ttest\tinf\t0\n", "/home/secret\ttest\t5\t0\n"):
+            (self.tmp / "bad").write_text(text)
+            result = compare("diff", "--before", self.tmp / "bad", "--after", FIXTURES / "after.json", *MATCHED)
+            self.assertEqual(result.returncode, 1, text)
+            self.assertNotIn("secret", result.stderr + result.stdout)
+            self.assertNotIn(str(self.tmp), result.stderr + result.stdout)
+        for field, value in (("total_seconds", float("nan")), ("p50_seconds", -1.0), ("job", "/home/secret"), ("cpu_seconds", float("inf"))):
+            broken = json.loads(json.dumps(self.before))
+            broken["rows"][0][field] = value
+            (self.tmp / "bad.json").write_text(json.dumps(broken))
+            result = compare("diff", "--before", self.tmp / "bad.json", "--after", FIXTURES / "after.json", *MATCHED)
+            self.assertEqual(result.returncode, 1, (field, value))
+            self.assertNotIn("secret", result.stderr + result.stdout)
+            self.assertNotIn(str(self.tmp), result.stderr + result.stdout)
+
+    def test_one_measurement_cannot_stand_in_for_an_independent_control(self):
+        before = self.files("before", self.before)
+        linked = self.tmp / "linked.json"
+        linked.hardlink_to(before[0])
+        copy = self.tmp / "copy.json"
+        copy.symlink_to(before[1])
+        for other in (linked, copy):
+            result = compare("diff", "--before", *before, "--after", *self.files("after", self.after), "--control", other, *before[1:], "--json", *MATCHED)
+            self.assertEqual(result.returncode, 1, other)
+            self.assertIn("give separate measurements", result.stderr)
+        result = compare("diff", "--before", *before, "--after", *before, "--json", *MATCHED)
+        self.assertEqual(result.returncode, 1)
+        missing = compare("diff", "--before", self.tmp / "absent.json", "--after", *self.files("after", self.after), *MATCHED)
+        self.assertEqual((missing.returncode, "cannot read a measurement file" in missing.stderr), (1, True))
+        self.assertNotIn(str(self.tmp), missing.stderr)
+
+    def test_a_name_used_by_several_projects_cannot_borrow_coverage(self):
+        for report in (self.before, self.after):
+            report["rows"] = [*report["rows"], *[dict(row, project="other") for row in report["rows"]]]
+        status, result = self.diff()
+        self.assertEqual(status, 3)
+        self.assertIn("several projects use this name, so covered tests cannot be assigned to it", result["jobs"][0]["reasons"])
+        self.assertIn("several projects use this name, so covered tests cannot be assigned to it", self.steps(result)["test"]["reasons"])
+
+    def test_a_missing_covered_list_is_refused(self):
+        result = compare("diff", "--before", *self.files("before", self.before), "--after", *self.files("after", self.after), *WARM, "--covered-before", self.tmp / "gone.ids", self.tmp / "gone.ids", self.tmp / "gone.ids")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(str(self.tmp), result.stderr)
+
+    def test_a_zero_minimum_of_repeats_is_refused(self):
+        result = compare("diff", "--before", *self.files("before", self.before), "--after", *self.files("after", self.after), "--min-runs", "0")
+        self.assertEqual(result.returncode, 2)
+
     def test_unreadable_input_is_refused(self):
         for content in ("", "not a timing line", '{"schema": 2, "rows": []}', '{"schema": 1, "skipped_records": 0, "rows": [{}]}'):
             (self.tmp / "bad").write_text(content)
@@ -335,6 +437,20 @@ class RecordTests(unittest.TestCase):
             lines = [line.split("\t") for line in timings.read_text().splitlines()]
             self.assertEqual([(line[0], line[1], line[3]) for line in lines], [("unit", "test", "7"), ("unit", "test", "127")])
             self.assertNotIn(code, timings.read_text())
+
+    def test_a_cancelled_record_still_writes_its_row(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            timings = pathlib.Path(temporary) / "timings.tsv"
+            ready = pathlib.Path(temporary) / "ready"
+            code = f"import pathlib, time; pathlib.Path({str(ready)!r}).write_text('x'); time.sleep(60)"
+            process = subprocess.Popen([sys.executable, str(SCRIPT), "record", "--file", str(timings), "--job", "unit", "--step", "test", "--", sys.executable, "-c", code])
+            for _ in range(200):
+                if ready.exists():
+                    break
+                time.sleep(0.05)
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=30), 143)
+            self.assertEqual([line.split("\t")[::3] for line in timings.read_text().splitlines()], [["unit", "143"]])
 
 
 if __name__ == "__main__":

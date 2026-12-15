@@ -2,6 +2,8 @@
 import argparse
 import json
 import math
+import os
+import re
 import signal
 import statistics
 import subprocess
@@ -14,6 +16,8 @@ CLEAR_RATIO = 0.10
 CLEAR_SECONDS = 0.5
 UNCERTAIN_EXIT = 3
 STEP_KEY = ("project", "job", "step", "phase", "nested")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+METRICS = ("cpu_seconds", "read_bytes", "write_bytes", "sampled_tree_rss_bytes", "p50_queue_seconds", "cpu_measured", "tree_rss_measured", "io_measured", "queue_measured", "process_rss_measured", "max_process_rss_bytes", "cores_used")
 
 
 class BadInput(Exception):
@@ -22,8 +26,8 @@ class BadInput(Exception):
 
 def record(options):
     command = options.command[1:] if options.command[:1] == ["--"] else options.command
-    if not command or any(set("\t\n") & set(label) for label in (options.job, options.step)):
-        raise BadInput("record needs a command, and labels without tabs or newlines")
+    if not command or not all(LABEL.fullmatch(label) for label in (options.job, options.step)):
+        raise BadInput("record needs a command, and labels of letters, digits, dots, dashes and underscores")
     started = time.monotonic()
     try:
         process = subprocess.Popen(command)
@@ -31,6 +35,7 @@ def record(options):
         print(f"ci-compare: cannot start: {error.strerror}", file=sys.stderr)
         status = 127
     else:
+        signal.signal(signal.SIGTERM, lambda number, _: process.send_signal(number))
         while True:
             try:
                 status = process.wait()
@@ -43,11 +48,22 @@ def record(options):
     return status
 
 
+def finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def timing_rows(text):
     groups = {}
     for line in text.splitlines():
         job, step, seconds, status = line.split("\t")
-        groups.setdefault((job, step), []).append((float(seconds), int(status)))
+        elapsed = float(seconds)
+        if not finite(elapsed) or not LABEL.fullmatch(job) or not LABEL.fullmatch(step):
+            raise ValueError
+        groups.setdefault((job, step), []).append((elapsed, int(status)))
     rows = []
     for (job, step), runs in groups.items():
         seconds = sorted(elapsed for elapsed, _ in runs)
@@ -68,21 +84,41 @@ def timing_rows(text):
     return rows
 
 
-def load(path):
+def checked(row):
+    for field in ("project", "job", "step", "phase"):
+        if row[field] not in (None, "") and not (isinstance(row[field], str) and LABEL.fullmatch(row[field])):
+            raise ValueError
+    if not count(row["nested"]) and not isinstance(row["nested"], bool):
+        raise ValueError
+    for field in ("runs", "failed", "cancelled"):
+        if not count(row[field]):
+            raise ValueError
+    for field in ("p50_seconds", "p95_seconds", "total_seconds"):
+        if not finite(row[field]):
+            raise ValueError
+    for field in METRICS:
+        if row.get(field) is not None and not finite(row[field]):
+            raise ValueError
+
+
+def load(side, index, path):
     try:
         text = Path(path).read_text()
         if not text.lstrip().startswith("{"):
             return {"source": "timings", "skipped": 0, "rows": timing_rows(text)}
         report = json.loads(text)
         if report["schema"] != SCHEMA:
-            raise BadInput(f"{path}: unknown report schema {report['schema']}")
+            raise BadInput(f"{side} repeat {index + 1}: unknown report schema")
         rows = report["rows"]
         for row in rows:
             for field in (*STEP_KEY, "runs", "failed", "cancelled", "p50_seconds", "p95_seconds", "total_seconds"):
                 row[field]
+            checked(row)
+        if not count(report["skipped_records"]):
+            raise ValueError
         return {"source": "ai-setup-ci", "skipped": report["skipped_records"], "rows": rows}
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise BadInput(f"{path}: not a report or timings file ({error!r})") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise BadInput(f"{side} repeat {index + 1}: not a report or timings file with valid labels and finite, non-negative numbers") from None
 
 
 def merged(rows):
@@ -91,6 +127,7 @@ def merged(rows):
         row[field] = sum(one[field] for one in rows)
     row["p50_seconds"] = statistics.median(one["p50_seconds"] for one in rows)
     row["p95_seconds"] = max(one["p95_seconds"] for one in rows)
+    row["p50_range"] = max(one["p50_seconds"] for one in rows) - min(one["p50_seconds"] for one in rows)
     for field in ("cpu_measured", "tree_rss_measured", "io_measured", "queue_measured"):
         row[field] = sum(one.get(field) or 0 for one in rows)
     for field, combine in (
@@ -107,9 +144,7 @@ def merged(rows):
 def load_side(side, paths):
     if not paths:
         return None
-    if len({Path(path).resolve() for path in paths}) < len(paths):
-        raise BadInput(f"the same file is given twice {side}, give one file per repeat")
-    reports = [load(path) for path in paths]
+    reports = [load(side, index, path) for index, path in enumerate(paths)]
     found = {}
     for index, report in enumerate(reports):
         for row in report["rows"]:
@@ -121,6 +156,7 @@ def load_side(side, paths):
         "skipped": sum(report["skipped"] for report in reports),
         "repeats": len(reports),
         "rows": {key: merged([row for rows in each.values() for row in rows]) for key, each in found.items()},
+        "totals": {key: [sum(row["total_seconds"] for row in each.get(index, [])) for index in range(len(reports))] for key, each in found.items()},
         "counts": {key: [sum(row["runs"] for row in each.get(index, [])) for index in range(len(reports))] for key, each in found.items()},
     }
 
@@ -165,11 +201,11 @@ def waiting(time_verdict, cpu_before, cpu_after):
     return cpu_after <= cpu_before * (1 + CLEAR_RATIO)
 
 
-def covered(path):
+def covered(side, index, path):
     try:
         lines = Path(path).read_text().splitlines()
-    except (OSError, ValueError) as error:
-        raise BadInput(f"{path}: cannot read the covered list ({error!r})") from None
+    except (OSError, ValueError):
+        raise BadInput(f"{side} repeat {index + 1}: cannot read the covered list") from None
     return {tuple(line.strip().split("\t", 1)) if "\t" in line.strip() else ("", line.strip()) for line in lines if line.strip()}
 
 
@@ -182,7 +218,7 @@ def difference(old, new, where):
 
 
 def side_lists(options):
-    return {side: [covered(path) for path in paths] if paths else None for side, paths in (("before", options.covered_before), ("after", options.covered_after), ("in the control", options.covered_control))}
+    return {side: [covered(side, index, path) for index, path in enumerate(paths)] if paths else None for side, paths in (("before", options.covered_before), ("after", options.covered_after), ("in the control", options.covered_control))}
 
 
 def identity_reasons(lists, wanted):
@@ -206,7 +242,15 @@ def coverage_reasons(lists, repeats):
         return reasons
     if any(not entry for found in lists.values() if found for entry in found):
         return ["a covered list is empty"]
-    return identity_reasons(lists, lambda key: True)
+    return identity_reasons(lists, lambda key: True) or assignment_reasons(lists)
+
+
+def assignment_reasons(lists):
+    found = {side: entries for side, entries in lists.items() if entries}
+    if not any(key for entries in found.values() for entry in entries for key, _ in entry):
+        return []
+    reference = found["before"][0]
+    return [f"covered tests were assigned to different steps {side}" for side, entries in found.items() if any(entry != reference for entry in entries)]
 
 
 def scoped_coverage_reasons(lists, repeats, wanted, needed, scope):
@@ -271,14 +315,24 @@ def reliability_reasons(side, rows):
     return reasons
 
 
-def compare_step(key, before, after, control, lists, listed_needed, shared_reasons):
+def partial_reasons(rows):
+    partial = any(0 < row.get(field, 0) < row["runs"] for row in rows for field in ("cpu_measured", "tree_rss_measured", "io_measured"))
+    return ["resources were measured in only some control runs"] if partial else []
+
+
+def clash_reasons(clash, label):
+    return ["several projects use this name, so covered tests cannot be assigned to it"] if label in clash else []
+
+
+def compare_step(key, before, after, control, lists, listed_needed, shared_reasons, clash=frozenset()):
     label = f"{key[1]}/{key[2]}"
     repeats = {"before": before["repeats"], "after": after["repeats"], "in the control": control["repeats"] if control else 0}
-    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry == label, listed_needed, "step")
+    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry == label, listed_needed, "step") + clash_reasons(clash, label)
     old, new = before["rows"].get(key), after["rows"].get(key)
     again = control["rows"].get(key) if control else None
     if control:
         reasons += reliability_reasons("in the control", [again]) if again else []
+        reasons += partial_reasons([again]) if again else []
         reasons += uneven_reasons("in the control", control, [key])
         row = again
         reasons += drift_reasons((old or {}).get("p50_seconds"), (row or {}).get("p50_seconds"), (new or {}).get("p50_seconds"))
@@ -289,7 +343,7 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
         reasons += reliability_reasons(side, [run]) + uneven_reasons(side, report, [key])
     measured = [run for run in (old, new, again) if run]
     old, new = old or {}, new or {}
-    reasons += noise_reasons(old.get("p50_seconds"), new.get("p50_seconds"), max(spread([row], lambda row: 1) for row in measured))
+    reasons += noise_reasons(old.get("p50_seconds"), new.get("p50_seconds"), max(max(spread([row], lambda row: 1), row["p50_range"]) for row in measured))
     cpu = [per_run(row, "cpu_seconds", "cpu_measured") for row in (old, new)]
     time_verdict = moved(old.get("p50_seconds"), new.get("p50_seconds"))
     return {
@@ -307,9 +361,14 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
     }
 
 
-def compare_job(job, before, after, control, lists, listed_needed, shared_reasons, changed_steps):
+def repeat_range(report, keys):
+    totals = [sum(report["totals"][key][index] for key in keys) for index in range(report["repeats"])]
+    return max(totals) - min(totals)
+
+
+def compare_job(job, before, after, control, lists, listed_needed, shared_reasons, changed_steps, clash=frozenset()):
     repeats = {"before": before["repeats"], "after": after["repeats"], "in the control": control["repeats"] if control else 0}
-    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry.startswith(f"{job[1]}/"), listed_needed, "job")
+    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry.startswith(f"{job[1]}/"), listed_needed, "job") + clash_reasons(clash, job[1])
     reports = [report for report in (before, after, control) if report]
     keys = [sorted((key for key in report["rows"] if key[:2] == job), key=repr) for report in reports]
     every = [[report["rows"][key] for key in own] for report, own in zip(reports, keys)]
@@ -326,9 +385,13 @@ def compare_job(job, before, after, control, lists, listed_needed, shared_reason
     seconds = [per_repeat(rows, "total_seconds", None, repeats) for rows, repeats in sides]
     cpu = [per_repeat(rows, "cpu_seconds", "cpu_measured", repeats) for rows, repeats in sides]
     if control:
-        reasons += reliability_reasons("in the control", every[2]) + uneven_reasons("in the control", control, keys[2])
+        reasons += reliability_reasons("in the control", every[2]) + uneven_reasons("in the control", control, keys[2]) + partial_reasons(every[2])
+        different = sorted({key[2] or "(unnamed)" for key in {*keys[0], *keys[2]} if (key in keys[0]) != (key in keys[2])})
+        if different:
+            reasons.append(f"steps differ in the control: {', '.join(different)}")
         reasons += drift_reasons(seconds[0], per_repeat(tops[2], "total_seconds", None, control["repeats"]), seconds[1])
     spreads = [spread(top, lambda row: row["runs"] / report["repeats"]) for report, top in zip(reports, tops) if top]
+    spreads += [repeat_range(report, [key for key in own if not report["rows"][key]["nested"]]) for report, own, top in zip(reports, keys, tops) if top]
     if spreads:
         reasons += noise_reasons(*seconds, max(spreads))
     time_verdict = moved(*seconds)
@@ -345,7 +408,33 @@ def compare_job(job, before, after, control, lists, listed_needed, shared_reason
     }
 
 
+def distinct_inputs(options):
+    seen = {}
+    for side, paths in (("before", options.before), ("after", options.after), ("in the control", options.control)):
+        for path in paths or []:
+            try:
+                info = os.stat(path)
+            except OSError:
+                raise BadInput(f"{side}: cannot read a measurement file") from None
+            identity = (info.st_dev, info.st_ino)
+            if identity in seen:
+                holder = seen[identity]
+                raise BadInput(f"the same file is given twice {side}, give one file per repeat" if holder == side else f"the same file is given {holder} and {side}, give separate measurements")
+            seen[identity] = side
+
+
+def scope_clashes(keys, lists):
+    if not any(key for found in lists.values() for entries in found or [] for key, _ in entries):
+        return frozenset()
+    projects = {}
+    for key in keys:
+        for label in (f"{key[1]}/{key[2]}", key[1]):
+            projects.setdefault(label, set()).add(key[0])
+    return frozenset(label for label, found in projects.items() if len(found) > 1)
+
+
 def compare(options):
+    distinct_inputs(options)
     before, after, control = (load_side(side, paths) for side, paths in (("before", options.before), ("after", options.after), ("in the control", options.control)))
     lists = side_lists(options)
     if control is None:
@@ -353,12 +442,13 @@ def compare(options):
     shared = workload_reasons(options, before, after, control, lists)
     keys = sorted({*before["rows"], *after["rows"]}, key=repr)
     several_steps = {job for job in {key[:2] for key in keys} if len({key[2] for key in keys if key[:2] == job}) > 1}
-    steps = [compare_step(key, before, after, control, lists, key[:2] in several_steps, shared) for key in keys]
+    clash = scope_clashes(keys, lists)
+    steps = [compare_step(key, before, after, control, lists, key[:2] in several_steps, shared, clash) for key in keys]
     jobs = []
     names = sorted({key[:2] for key in keys}, key=repr)
     for job in names:
         changed = sorted({key[2] or "(unnamed)" for key in keys if key[:2] == job and (key in before["rows"]) != (key in after["rows"])})
-        jobs.append(compare_job(job, before, after, control, lists, len(names) > 1, shared, changed))
+        jobs.append(compare_job(job, before, after, control, lists, len(names) > 1, shared, changed, clash))
     return {"schema": SCHEMA, "sources": [before["source"], after["source"]], "jobs": jobs, "steps": steps}
 
 
