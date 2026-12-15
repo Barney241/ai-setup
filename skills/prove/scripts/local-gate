@@ -1,4 +1,5 @@
 #!/usr/bin/env -S python3 -IS
+import errno
 import os
 import pwd
 import re
@@ -20,6 +21,7 @@ DEFAULT_GRACE_SECONDS = "25"
 GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
 OFF_VALUES = ("0", "off", "false", "no", "disabled")
 STORE = "/nix/store/"
+MAX_LINK_DEPTH = 16
 SCHEDULING_FLAGS = ("--cpus", "--memory", "--max-wait")
 
 
@@ -88,7 +90,7 @@ def run_plainly(command):
 def switched_off(environ):
     if environ.get("AI_SETUP_LOCAL_GATE", "").lower() in OFF_VALUES:
         return "disabled by AI_SETUP_LOCAL_GATE"
-    if environ.get("CI") or environ.get("GITHUB_ACTIONS"):
+    if "CI" in environ or "GITHUB_ACTIONS" in environ:
         return "running in CI"
     return None
 
@@ -100,25 +102,43 @@ def inside_parent(environ):
     )
 
 
+def hop_is_safe(path, me, depth):
+    if depth > MAX_LINK_DEPTH:
+        return False
+    parts = os.path.abspath(path).split(os.sep)[1:]
+    current = os.sep
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode):
+            if info.st_uid not in (0, me):
+                return False
+            target = os.path.join(os.path.dirname(current), os.readlink(current))
+            rest = os.sep.join(parts[index + 1:])
+            return hop_is_safe(os.path.join(target, rest) if rest else target, me, depth + 1)
+        if stat.S_ISDIR(info.st_mode) and index < len(parts) - 1:
+            if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+                return False
+    return True
+
+
+def identity(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
 def trusted(path):
     me = os.geteuid()
     try:
+        if not hop_is_safe(path, me, 0):
+            return None
         real = os.path.realpath(path)
         info = os.stat(real)
         if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, me) or info.st_mode & 0o022:
             return None
-        if real.startswith(STORE):
-            return real
-        parent = os.path.dirname(real)
-        if os.stat(parent).st_uid not in (0, me):
+        if not real.startswith(STORE) and os.stat(os.path.dirname(real)).st_uid not in (0, me):
             return None
-        while True:
-            folder = os.stat(parent)
-            if folder.st_mode & 0o022 and not folder.st_mode & stat.S_ISVTX:
-                return None
-            if parent == os.path.dirname(parent):
-                return real
-            parent = os.path.dirname(parent)
+        return real
     except OSError:
         return None
 
@@ -155,14 +175,18 @@ def interpreter():
     return [sys.executable, "-IS"]
 
 
-def schedules(tool):
+def option_tokens(text):
+    return set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text))
+
+
+def schedules(tool, scheduling):
     try:
-        done = subprocess.run(
-            [*interpreter(), tool, "run", "--help"], capture_output=True, text=True, timeout=20, check=False
-        )
+        done = subprocess.run([*interpreter(), tool, "run", "--help"], capture_output=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0 and all(flag in done.stdout for flag in ("--exclusive", "--max-wait"))
+    advertised = option_tokens(done.stdout.decode("utf-8", "replace"))
+    wanted = {token for token in scheduling if token.startswith("--")}
+    return done.returncode == 0 and wanted <= advertised and "--max-wait" in advertised
 
 
 def refuse_unscheduled(reason):
@@ -181,10 +205,12 @@ def main(arguments, own_path):
             refuse_unscheduled("no trusted ai-setup-ci was found")
         say("no trusted ai-setup-ci found, running the command without metrics")
         run_plainly(command)
-    if scheduling and not schedules(tool):
+    probed = identity(tool)
+    if scheduling and not schedules(tool, scheduling):
         refuse_unscheduled("this ai-setup-ci cannot schedule")
-    if not environ.get(GRACE_VARIABLE):
-        environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
+    launch_environ = dict(environ)
+    if GRACE_VARIABLE not in launch_environ:
+        launch_environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
     argv = [
         *interpreter(), tool, "run",
         "--project", project, "--job", job, "--step", job, "--phase", phase,
@@ -192,7 +218,9 @@ def main(arguments, own_path):
     ]
     restore_defaults()
     try:
-        os.execv(argv[0], argv)
+        if identity(tool) != probed or trusted(tool) != tool:
+            raise OSError(errno.EACCES, "the tool changed while it was being checked")
+        os.execve(argv[0], argv, launch_environ)
     except OSError as error:
         if scheduling:
             refuse_unscheduled(f"ai-setup-ci could not start ({error.strerror})")

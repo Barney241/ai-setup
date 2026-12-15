@@ -24,8 +24,13 @@ STUB = textwrap.dedent(
     import json, os, sys
     out = os.environ["STUB_OUT"]
     if "--help" in sys.argv:
-        if os.environ.get("STUB_SCHEDULES") == "1":
+        mode = os.environ.get("STUB_SCHEDULES")
+        if mode == "1":
             print("usage: run [--cpus N] [--memory SIZE] [--exclusive] [--max-wait SECONDS]")
+        elif mode == "2":
+            print("usage: run [--exclusive] [--max-wait SECONDS]")
+        elif mode == "bad":
+            sys.stdout.buffer.write(b"\\xff\\xfe")
         else:
             print("usage: run [--job J] [--step S]")
         sys.exit(0)
@@ -252,6 +257,26 @@ class PlainRunTests(Case):
         done = self.assert_plain({"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B})
         self.assertEqual(done.stdout, RUN_B)
 
+    def test_an_empty_ci_value_still_counts_as_ci(self):
+        self.assert_plain({"CI": ""})
+
+    def test_an_explicitly_empty_grace_is_left_to_the_tool(self):
+        script = "import os; print(repr(os.environ['AI_SETUP_CI_GRACE_SECONDS']), end='')"
+        done = self.gate(
+            "demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_CI_GRACE_SECONDS": ""}
+        )
+        self.assertEqual(done.stdout, "''")
+
+    def test_sigpipe_starts_at_its_default_in_the_command_with_or_without_metrics(self):
+        script = "grep SigIgn /proc/self/status"
+        for env in ({}, {"AI_SETUP_LOCAL_GATE": "off"}):
+            done = self.gate(
+                "demo", "unit", "test", "--", "sh", "-c", script, env=env,
+                preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN),
+            )
+            ignored = int(done.stdout.split()[1], 16)
+            self.assertFalse(ignored & (1 << (signal.SIGPIPE - 1)), (env, done.stdout))
+
     def test_a_malformed_parent_is_not_nested(self):
         done = self.gate(
             "demo", "unit", "test", "--", "true", env={"AI_SETUP_CI_PARENT": "nope", "AI_SETUP_CI_JOB_RUN": RUN_B}
@@ -346,6 +371,27 @@ class ResolutionTests(Case):
         self.assertEqual(done.returncode, 0)
         self.assertEqual(self.stub_calls(), [])
 
+    def test_a_tool_below_a_world_writable_ancestor_is_not_trusted(self):
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        tree = self.make_tree(shared / "tree", tool_text=STUB)
+        shared.chmod(0o777)
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_a_tool_reached_through_a_symlink_into_a_writable_directory_is_not_trusted(self):
+        shared = self.tmp / "shared"
+        (shared / "bin").mkdir(parents=True)
+        (shared / "bin" / "ai-setup-ci").write_text(STUB)
+        (shared / "bin" / "ai-setup-ci").chmod(0o755)
+        shared.chmod(0o777)
+        tree = self.make_tree(self.tmp / "linked")
+        (tree / "bin").symlink_to(shared / "bin")
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
     def test_a_tool_in_a_world_writable_directory_is_not_trusted(self):
         tree = self.stub_tree()
         (tree / "bin").chmod(0o777)
@@ -381,16 +427,32 @@ class SchedulingTests(Case):
 
     def test_an_explicit_request_is_passed_to_a_tool_that_can_schedule(self):
         tree = self.stub_tree()
+        for flags in (["--exclusive", "--max-wait", "30"], ["--cpus", "2", "--memory", "4G", "--max-wait", "5"]):
+            self.stub_log.unlink(missing_ok=True)
+            done = self.gate(*flags, "demo", "bench", "test", "--", "true", tree=tree, env={"STUB_SCHEDULES": "1"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            (call,) = self.stub_calls()
+            self.assertEqual(call["argv"][call["argv"].index("--phase") + 2 : call["argv"].index("--")], flags)
+
+    def test_a_tool_that_lacks_the_requested_option_fails_closed(self):
+        tree = self.stub_tree()
         done = self.gate(
-            "--exclusive", "--max-wait", "30", "--cpus", "2", "--memory", "4G", "demo", "bench", "test", "--", "true",
-            tree=tree, env={"STUB_SCHEDULES": "1"},
+            "--cpus", "2", "demo", "bench", "test", "--", "touch", str(self.marker()),
+            tree=tree, env={"STUB_SCHEDULES": "2"},
         )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        (call,) = self.stub_calls()
-        self.assertEqual(
-            call["argv"][call["argv"].index("--phase") + 2 : call["argv"].index("--")],
-            ["--exclusive", "--max-wait", "30", "--cpus", "2", "--memory", "4G"],
+        self.assertEqual(done.returncode, 70)
+        self.assertFalse(self.marker().exists())
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_help_that_cannot_be_decoded_fails_closed_without_a_traceback(self):
+        tree = self.stub_tree()
+        done = self.gate(
+            "--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()),
+            tree=tree, env={"STUB_SCHEDULES": "bad"},
         )
+        self.assertEqual(done.returncode, 70)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse(self.marker().exists())
 
     def test_a_request_the_tool_cannot_honour_fails_closed(self):
         tree = self.stub_tree()
@@ -407,10 +469,17 @@ class SchedulingTests(Case):
         self.assertEqual(done.returncode, 70, done.stderr)
         self.assertFalse(self.marker().exists())
 
-    def test_the_real_tool_without_a_scheduler_refuses_a_request(self):
+    def test_the_checkout_tool_either_schedules_or_refuses(self):
+        help_text = subprocess.run(
+            [sys.executable, "-IS", str(TOOL), "run", "--help"], capture_output=True, text=True, timeout=60
+        ).stdout
         done = self.gate("--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()))
-        self.assertEqual(done.returncode, 70, done.stderr)
-        self.assertFalse(self.marker().exists())
+        if "--max-wait" in help_text and "--exclusive" in help_text:
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.marker().exists())
+        else:
+            self.assertEqual(done.returncode, 70, done.stderr)
+            self.assertFalse(self.marker().exists())
 
     def test_scheduler_exit_codes_pass_through_and_nothing_retries(self):
         tree = self.stub_tree()
@@ -471,13 +540,18 @@ class CancellationTests(Case):
         process.wait(timeout=30)
         wait_for(lambda: not any(alive(pid) for pid in pids.values()))
 
-    def test_a_command_that_ignores_sigterm_is_killed_after_the_grace_and_nothing_survives(self):
-        process, pids = self.start("stubborn", {"AI_SETUP_CI_GRACE_SECONDS": "1"})
-        started = time.monotonic()
+    def test_a_command_that_ignores_sigterm_lives_through_the_grace_then_nothing_survives(self):
+        process, pids = self.start("stubborn", {"AI_SETUP_CI_GRACE_SECONDS": "3"})
         process.send_signal(signal.SIGTERM)
+        time.sleep(1.0)
+        self.assertTrue(alive(pids["cmd"]))
+        self.assertIsNone(process.poll())
+        started = time.monotonic()
         process.wait(timeout=30)
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, 15)
         wait_for(lambda: not any(alive(pid) for pid in pids.values()))
+        (record,) = self.records()
+        self.assertEqual(record["outcome"], "cancelled")
 
 
 class DocumentationTests(unittest.TestCase):
