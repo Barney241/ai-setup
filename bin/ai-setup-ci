@@ -552,7 +552,9 @@ def meminfo(field):
 def pressure(resource_name, kind):
     try:
         lines = (SENSOR_ROOT / "pressure" / resource_name).read_text().splitlines()
-    except FileNotFoundError:
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.EOPNOTSUPP):
+            raise
         return None
     for line in lines:
         if line.startswith(f"{kind} "):

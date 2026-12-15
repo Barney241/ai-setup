@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = pathlib.Path(os.environ.get("AI_SETUP_TEST_CI", ROOT / "bin" / "ai-setup-ci"))
@@ -275,6 +277,14 @@ class AdmissionTests(Case):
         self.assertIn("cpu pressure", self.refused(75, "--cpus", "1", "--max-wait", "0"))
         (self.sensors / "loadavg").write_text("4.0 1.0 1.0 1/1 1\n")
         self.assertEqual(self.ci("run", "--cpus", "1", *self.marker()).returncode, 0)
+
+    def test_pressure_switched_off_in_the_kernel_is_not_a_scheduler_failure(self):
+        for number, expected in ((errno.EOPNOTSUPP, None), (errno.ENOENT, None), (errno.EIO, OSError)):
+            with mock.patch.object(pathlib.Path, "read_text", side_effect=OSError(number, "no")):
+                if expected:
+                    self.assertRaises(expected, ci.pressure, "cpu", "some")
+                else:
+                    self.assertIsNone(ci.pressure("cpu", "some"))
 
     def test_a_broken_scheduler_starts_nothing(self):
         blocked = self.tmp / "file"
