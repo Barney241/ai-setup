@@ -495,11 +495,13 @@ class AdmissionTests(Case):
             self.assertEqual([(ticket["confined"], ticket["binding"]) for ticket in waiting], [("reservations", ["leaf"])])
             sibling = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker(), TEST_SCOPES=scoped(other, parent), TEST_ROOMS=json.dumps({"other": 6 * GB, "parent": 40 * GB}), TEST_AGED="0.5")
             self.assertEqual(sibling.returncode, 0, sibling.stderr)
-            same = self.ci("run", "--cpus", "1", "--max-wait", "1", "--memory", "1G", "--", "true", TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5")
+            same = self.ci("run", "--cpus", "1", "--max-wait", "1", *self.marker(), TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5")
             self.assertEqual(same.returncode, 75, same.stderr)
         finally:
             capped.kill()
             capped.wait(timeout=30)
+        control = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker(), TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5")
+        self.assertEqual(control.returncode, 0, "the same job passes once the aged waiter is gone: " + control.stderr)
 
     def test_a_binding_parent_protects_an_aged_waiter_from_siblings_under_it(self):
         parent = scope("parent", memory=24 * GB)
@@ -562,6 +564,108 @@ class AdmissionTests(Case):
         env = self.cgroup_tree("0::/\n")
         self.assertEqual(self.ci("run", "--cpus", "1", *self.marker(), **env).returncode, 0)
 
+    def test_a_membership_that_does_not_name_one_existing_absolute_cgroup_fails_closed_on_a_cgroup_v2_host(self):
+        root = self.tmp / "cg"
+        (root / "real").mkdir(parents=True)
+        (root / "strict ").mkdir()
+        mounts = self.tmp / "m"
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        membership = self.tmp / "ms"
+        for text in ("0::relative\n", "0::\n", "0::/nothere\n", "0::/real\n0::/real\n", "0::/real\n0::/\n"):
+            membership.write_text(text)
+            with self.assertRaises(ci.Refused, msg=text) as refused:
+                ci.cgroup_scopes(str(root), str(membership), str(mounts))
+            self.assertEqual(refused.exception.status, 70, text)
+        membership.write_text("0::/real\n")
+        self.assertEqual(ci.cgroup_scopes(str(root), str(membership), str(mounts)), [])
+        (root / "strict " / "memory.max").write_text("1000\n")
+        membership.write_text("0::/strict \n")
+        self.assertEqual([found["memory"] for found in ci.cgroup_scopes(str(root), str(membership), str(mounts))], [1000])
+        mounts.write_text("1 1 0:1 / /sys rw - sysfs sysfs rw\n")
+        membership.write_text("0::relative\n")
+        self.assertIsNone(ci.cgroup_scopes(str(root), str(membership), str(mounts)))
+        mounts.unlink()
+        (root / "cgroup.controllers").write_text("memory cpu\n")
+        membership.write_text("0::relative\n")
+        with self.assertRaises(ci.Refused):
+            ci.cgroup_scopes(str(root), str(membership), str(mounts))
+
+    def test_a_live_ticket_with_values_that_cannot_be_used_leaves_stale_tickets_in_place(self):
+        directory = self.queue
+        directory.mkdir(parents=True, exist_ok=True)
+        good = {"state": "running", "project": None, "job": None, "step": None, "cpus": 1, "memory": 0, "exclusive": False, "since": 1.0, "seen": 1.0, "waiting_for": None, "confined": None}
+        for field, value in (("memory", "invalid"), ("cpus", -10), ("cpus", True), ("cpus", 0), ("memory", -1), ("state", "other"), ("exclusive", "yes"), ("since", "now"), ("seen", float("inf")), ("project", 3), ("confined", "maybe")):
+            stale = directory / f"{1:012d}-{'0' * 32}.ticket"
+            stale.write_text("not a live ticket")
+            with open(directory / f"{2:012d}-{'1' * 32}.ticket", "w") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                handle.write(json.dumps(dict(good, **{field: value})))
+                handle.flush()
+                with self.assertRaises(ci.Refused, msg=(field, value)):
+                    ci.Queue(directory).tickets()
+                self.assertTrue(stale.exists(), (field, value))
+            (directory / f"{2:012d}-{'1' * 32}.ticket").unlink()
+            stale.unlink()
+        with open(directory / f"{2:012d}-{'1' * 32}.ticket", "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handle.write(json.dumps(good))
+            handle.flush()
+            stale.write_text("x")
+            self.assertEqual(list(ci.Queue(directory).tickets()), [f"{2:012d}-{'1' * 32}"])
+            self.assertFalse(stale.exists())
+
+    def test_many_stale_tickets_are_cleaned_with_a_small_descriptor_limit(self):
+        directory = self.queue
+        directory.mkdir(parents=True, exist_ok=True)
+        for number in range(1, 41):
+            (directory / f"{number:012d}-{'0' * 32}.ticket").write_text("stale")
+        probe = (
+            "import importlib.machinery, importlib.util, pathlib, resource, sys\n"
+            "resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))\n"
+            f"loader = importlib.machinery.SourceFileLoader('m', {str(SCRIPT)!r})\n"
+            "module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
+            "loader.exec_module(module)\n"
+            f"print(len(module.Queue(pathlib.Path({str(directory)!r})).tickets()))\n"
+        )
+        result = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "0"), result.stderr)
+        self.assertEqual(list(directory.glob("*.ticket")), [])
+
+    def test_an_explicit_budget_is_the_budget_inside_a_limited_cgroup_too(self):
+        limits = ci.capacity({"AI_SETUP_CI_CPU_BUDGET": "1"})
+        self.assertEqual(limits["overrides"], {"cpus": 1, "memory": None})
+        limits = {"cpus": 4, "memory": 14 * GB, "floor": 2 * GB, "cores": 4, "overrides": {"cpus": 4, "memory": 14 * GB}}
+        ticket = {"scopes": [scope("box", cpu=4.0, memory=16 * GB)]}
+        self.assertEqual(ci.scope_blocks(ticket, [], limits), {"box": (4, 14 * GB)})
+        limits = dict(limits, overrides={"cpus": None, "memory": None})
+        cpu, memory = ci.scope_blocks(ticket, [], limits)["box"]
+        self.assertLess(cpu, 4)
+        self.assertLess(memory, 14 * GB)
+        limits = dict(limits, overrides={"cpus": 4, "memory": 15 * GB})
+        self.assertEqual(ci.scope_blocks(ticket, [], limits)["box"][1], 16 * GB - ci.budgets(1, 16 * GB)[2])
+
+    def test_the_real_readers_find_the_parent_binding_when_the_leaf_has_more_room_than_the_reservations_need(self):
+        root = self.tmp / "cgroup"
+        for level, limit, used in (("outer", 10 * GB, 4 * GB), ("outer/leaf", 8 * GB, 3 * GB), ("outer/sibling", 8 * GB, 0)):
+            (root / level).mkdir(parents=True, exist_ok=True)
+            (root / level / "memory.max").write_text(str(limit))
+            (root / level / "memory.current").write_text(str(used))
+            (root / level / "memory.stat").write_text("anon 1\ninactive_file 0\n")
+        mounts = self.tmp / "mounts"
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        membership = self.tmp / "membership"
+        membership.write_text("0::/outer/leaf\n")
+        rooms = ci.cgroup_rooms(str(root), str(membership), str(mounts))
+        found = {entry["id"]: entry for entry in ci.cgroup_scopes(str(root), str(membership), str(mounts))}
+        leaf = next(identifier for identifier, entry in found.items() if entry["memory"] == 8 * GB)
+        outer = next(identifier for identifier, entry in found.items() if entry["memory"] == 10 * GB)
+        self.assertEqual(rooms, {leaf: 5 * GB, outer: 6 * GB})
+        self.assertEqual(ci.cgroup_headroom(str(root), str(membership), str(mounts)), 5 * GB)
+        sibling = {"scopes": [{"id": outer, "cpu": None, "memory": 10 * GB}], "memory": 3 * GB}
+        waiter = {"memory": 3 * GB, "scopes": [{"id": leaf, "cpu": None, "memory": 8 * GB}, {"id": outer, "cpu": None, "memory": 10 * GB}]}
+        self.assertEqual(ci.confinement(waiter, [sibling], rooms, 1 * GB), ("reservations", [outer]))
+        self.assertEqual(ci.confinement(waiter, [], rooms, 1 * GB), (None, None))
+
     def test_a_refused_queue_entry_leaves_every_other_entry_untouched(self):
         directory = self.queue
         directory.mkdir(parents=True, exist_ok=True)
@@ -597,7 +701,8 @@ class AdmissionTests(Case):
         box = dict(TEST_SCOPES=scoped(scope("box", cpu=1.0)), TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1", TEST_AGED="0.5")
         self.hold("one", "--cpus", "1", **box)
         wait_for(lambda: self.started() == ["one"])
-        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", sys.executable, "-c", f"open({str(self.tmp / 'capped')!r}, 'w')"), env=dict(self.env, **box), stderr=subprocess.DEVNULL)
+        order = self.tmp / "order"
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", sys.executable, "-c", f"open({str(order)!r}, 'a').write('capped')"), env=dict(self.env, **box), stderr=subprocess.DEVNULL)
         try:
             wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
             time.sleep(1.5)
@@ -606,9 +711,12 @@ class AdmissionTests(Case):
             self.assertEqual([job["project"] for job in self.jobs() if job["state"] == "waiting"], ["boxed"])
             same = self.ci("run", "--cpus", "1", "--max-wait", "1", *self.marker(), **box)
             self.assertEqual(same.returncode, 75, same.stderr)
+            late = subprocess.Popen(self.argv("run", "--project", "late", "--cpus", "1", "--", sys.executable, "-c", f"open({str(order)!r}, 'a').write('late')"), env=dict(self.env, **box), stderr=subprocess.DEVNULL)
+            wait_for(lambda: "late" in [job["project"] for job in self.jobs()])
             self.release("one")
             capped.wait(timeout=30)
-            self.assertTrue((self.tmp / "capped").exists())
+            late.wait(timeout=30)
+            self.assertEqual(order.read_text(), "cappedlate")
         finally:
             capped.kill()
             capped.wait(timeout=30)

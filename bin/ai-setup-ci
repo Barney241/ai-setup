@@ -500,29 +500,36 @@ def cgroup2_mounted(root, mounts):
                 if len(fields) > 4 and unescaped(fields[4]) == root and right.split()[:1] == ["cgroup2"]:
                     return True
     except OSError:
-        pass
+        return os.path.exists(os.path.join(root, "cgroup.controllers"))
     return False
+
+
+def unified_path(membership):
+    try:
+        with open(membership) as handle:
+            paths = [line.rstrip("\n").split("::", 1)[1] for line in handle if line.startswith("0::")]
+    except OSError:
+        return None
+    return paths[0] if len(paths) == 1 and paths[0].startswith("/") else None
 
 
 def cgroup_levels(root, membership, mounts, strict=False):
     mounted = strict and cgroup2_mounted(root, mounts)
-    try:
-        with open(membership) as handle:
-            paths = [line.split("::", 1)[1].strip() for line in handle if line.startswith("0::")]
-    except OSError:
-        paths = []
-    if not paths:
+    path = unified_path(membership)
+    if path is None:
         if mounted:
             raise Refused(SCHEDULER_EXIT, "cannot tell which cgroup this job is in, so its limits are unknown")
         return None
     base = pathlib.Path(root)
     visible_root = mounted_root(root, mounts)
-    relative = os.path.relpath(paths[0], visible_root)
+    relative = os.path.relpath(path, visible_root)
     if relative.split(os.sep)[0] == "..":
         if mounted:
             raise Refused(SCHEDULER_EXIT, "this job's cgroup is outside the mounted cgroup tree, so its limits are unknown")
         return None
     node = base / relative
+    if mounted and not node.is_dir():
+        raise Refused(SCHEDULER_EXIT, "this job's cgroup is not in the mounted cgroup tree, so its limits are unknown")
     levels = [node, *node.parents]
     return levels[: levels.index(base) + 1] if base in levels else [base], visible_root
 
@@ -670,7 +677,8 @@ def capacity(environ):
         memory = host_memory = size_bytes(wanted)
         if not 0 < memory <= total - floor:
             raise Refused(2, f"AI_SETUP_CI_MEMORY_BUDGET must leave {floor} of {total} bytes free")
-    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "host": {"cpus": host_cpus, "memory": host_memory, "floor": host_floor}}
+    overrides = {"cpus": cpus if environ.get("AI_SETUP_CI_CPU_BUDGET") else None, "memory": memory if environ.get("AI_SETUP_CI_MEMORY_BUDGET") else None}
+    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "overrides": overrides, "host": {"cpus": host_cpus, "memory": host_memory, "floor": host_floor}}
 
 
 def reservation(options, limits):
@@ -707,9 +715,14 @@ def scope_blocks(ticket, running, limits):
     if scopes is None:
         return {"*": (limits["cpus"], limits["memory"])}
     found = {}
+    wanted = limits.get("overrides") or {}
     for scope in scopes:
         cpu = budgets(max(1, int(scope["cpu"])), 1 << 62)[0] if scope["cpu"] is not None else None
         memory = min(scope["memory"] * 3 // 4, scope["memory"] - budgets(1, scope["memory"])[2]) if scope["memory"] is not None else None
+        if cpu is not None and wanted.get("cpus"):
+            cpu = min(max(1, int(scope["cpu"])), wanted["cpus"])
+        if memory is not None and wanted.get("memory"):
+            memory = min(wanted["memory"], scope["memory"] - budgets(1, scope["memory"])[2])
         found[scope["id"]] = (cpu, memory)
     return found
 
@@ -818,6 +831,23 @@ def readable_scopes(scopes):
     )
 
 
+def integer_from(value, least):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def stamp(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def readable_ticket(ticket):
+    return (
+        ticket["state"] in {"waiting", "running", "orphaned"}
+        and all(ticket[label] is None or isinstance(ticket[label], str) for label in ("project", "job", "step", "waiting_for"))
+        and integer_from(ticket["cpus"], 1) and integer_from(ticket["memory"], 0) and isinstance(ticket["exclusive"], bool)
+        and stamp(ticket["since"]) and stamp(ticket["seen"]) and ticket["confined"] in {None, "cgroup", "reservations"}
+    )
+
+
 def readable_binding(binding):
     return binding is None or (isinstance(binding, list) and all(isinstance(scope, str) for scope in binding))
 
@@ -858,37 +888,50 @@ class Queue:
 
     def tickets(self):
         found, stale = {}, []
-        try:
-            for path in sorted(self.directory.glob("*.ticket")):
+        for path in sorted(self.directory.glob("*.ticket")):
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file") from None
+            plain_file(descriptor, path)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                info = os.fstat(descriptor)
+                stale.append((path, info.st_dev, info.st_ino))
+                os.close(descriptor)
+            except BlockingIOError:
                 try:
-                    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file") from None
-                plain_file(descriptor, path)
+                    content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
+                    ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
+                    keys = set(ticket) if isinstance(ticket, dict) else set()
+                    if not TICKET_FIELDS - {"scopes", "binding"} <= keys <= TICKET_FIELDS or not readable_ticket(ticket) or not readable_scopes(ticket.get("scopes")) or not readable_binding(ticket.get("binding")):
+                        raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
+                finally:
+                    os.close(descriptor)
+                ticket.setdefault("scopes", None)
+                ticket.setdefault("binding", None)
+                found[path.stem] = ticket
+        for path, device, inode in stale:
+            self.discard(path, device, inode)
+        return found
+
+    def discard(self, path, device, inode):
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError:
+            return
+        try:
+            info = os.fstat(descriptor)
+            if (info.st_dev, info.st_ino) == (device, inode):
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    stale.append((path, descriptor))
                 except BlockingIOError:
-                    try:
-                        content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
-                        ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
-                        keys = set(ticket) if isinstance(ticket, dict) else set()
-                        if not TICKET_FIELDS - {"scopes", "binding"} <= keys <= TICKET_FIELDS or not readable_scopes(ticket.get("scopes")) or not readable_binding(ticket.get("binding")):
-                            raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
-                    finally:
-                        os.close(descriptor)
-                    ticket.setdefault("scopes", None)
-                    ticket.setdefault("binding", None)
-                    found[path.stem] = ticket
-            for path, _ in stale:
+                    return
                 path.unlink(missing_ok=True)
         finally:
-            for _, descriptor in stale:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
-        return found
+            os.close(descriptor)
 
     def add(self, ticket):
         last = max((int(path.name.split("-")[0]) for path in self.directory.glob("*.ticket")), default=0)
