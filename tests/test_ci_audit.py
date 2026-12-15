@@ -25,11 +25,22 @@ class DiffTests(unittest.TestCase):
         self.tmp = pathlib.Path(temporary.name)
         self.before = json.loads((FIXTURES / "before.json").read_text())
         self.after = json.loads((FIXTURES / "after.json").read_text())
+        everything = COVERED.read_text().split()
+        self.per_step = self.keyed({f"unit/{step}": everything for step in ("setup", "test", "pytest")})
 
-    def diff(self, *options, before=None, after=None):
+    def keyed(self, steps, name="keyed.ids"):
+        path = self.tmp / name
+        path.write_text("".join(f"{step}\t{test}\n" for step, tests in steps.items() for test in tests))
+        return path
+
+    def diff(self, *options, before=None, after=None, control=None):
+        options = options or (*MATCHED, "--covered-before", self.per_step, "--covered-after", self.per_step)
+        if control is not False:
+            options = (*options, "--control", self.tmp / "control.json")
+        (self.tmp / "control.json").write_text(json.dumps(control or before or self.before))
         for name, report in (("before", before or self.before), ("after", after or self.after)):
             (self.tmp / f"{name}.json").write_text(json.dumps(report))
-        result = compare("diff", self.tmp / "before.json", self.tmp / "after.json", "--json", *(options or MATCHED))
+        result = compare("diff", self.tmp / "before.json", self.tmp / "after.json", "--json", *options)
         return result.returncode, json.loads(result.stdout)
 
     def steps(self, result):
@@ -69,6 +80,38 @@ class DiffTests(unittest.TestCase):
         status, result = self.diff("--repeats", "3", *WARM, "--covered-before", COVERED, "--covered-after", shuffled)
         self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
 
+    def test_a_missing_or_drifting_control_claims_nothing(self):
+        status, result = self.diff(control=False)
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["no control run, so drift on this machine is unmeasured"]))
+        drifted = json.loads(json.dumps(self.before))
+        drifted["rows"][1].update(p50_seconds=90.0, total_seconds=270.0)
+        status, result = self.diff(control=drifted)
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["the baseline moved from 100.00 s to 130.00 s between runs"]))
+        self.assertEqual(self.steps(result)["test"]["verdict"], "uncertain")
+        self.assertEqual(self.steps(result)["setup"]["verdict"], "faster")
+        drifted["rows"][1]["failed"] = 1
+        self.assertIn("1 failed runs in the control", self.diff(control=drifted)[1]["jobs"][0]["reasons"])
+
+    def test_tests_moved_between_steps_or_jobs_are_seen(self):
+        everything = COVERED.read_text().split()
+        first, second = everything[:4], everything[4:]
+        old = self.keyed({"unit/setup": first, "unit/test": second}, "old.ids")
+        new = self.keyed({"unit/setup": [*first[:3], second[0]], "unit/test": [first[3], *second[1:]]}, "new.ids")
+        _, result = self.diff(*MATCHED[:2], *WARM, "--covered-before", old, "--covered-after", new)
+        for step in ("setup", "test"):
+            self.assertEqual(self.steps(result)[step]["verdict"], "uncertain")
+            self.assertIn("covered tests differ: 1 only before, 1 only after", self.steps(result)[step]["reasons"])
+        _, result = self.diff(*MATCHED)
+        self.assertIn("covered tests not listed for this step", self.steps(result)["setup"]["reasons"])
+        for report in (self.before, self.after):
+            report["rows"] = [dict(report["rows"][0], job=job) for job in ("a", "b")]
+        old = self.keyed({"a/setup": first, "b/setup": second}, "old.ids")
+        new = self.keyed({"a/setup": second, "b/setup": first}, "new.ids")
+        status, result = self.diff(*MATCHED[:2], *WARM, "--covered-before", old, "--covered-after", new)
+        self.assertEqual((status, {job["verdict"] for job in result["jobs"]}), (3, {"uncertain"}))
+        status, result = self.diff(*MATCHED)
+        self.assertIn("covered tests not listed for this job", result["jobs"][0]["reasons"])
+
     def test_failed_or_dropped_nested_runs_block_the_job_verdict(self):
         self.after["rows"][2]["failed"] = 3
         status, result = self.diff()
@@ -107,7 +150,8 @@ class DiffTests(unittest.TestCase):
         self.assertFalse(self.steps(result)["setup"]["waiting_or_contention"])
 
     def test_timings_without_the_wrapper_report_time_only(self):
-        result = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.tsv", "--json", *MATCHED)
+        control = ("--control", FIXTURES / "before.tsv")
+        result = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.tsv", "--json", *MATCHED, *control)
         job = json.loads(result.stdout)["jobs"][0]
         self.assertEqual((result.returncode, job["verdict"], job["step_seconds_per_repeat"]), (0, "faster", [21, 11]))
         self.assertEqual((job["cpu_seconds_per_repeat"], job["tree_rss_bytes"], job["read_bytes_per_repeat"]), ([None, None], [None, None], [None, None]))

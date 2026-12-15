@@ -57,16 +57,22 @@ Same commit inputs, same selection, same cache state, same labels, at least 3
 repeats per side. For each side write the ids of what actually ran to a file,
 one a line: test ids from the runner's verbose or JSON output, or the targets
 or files a build or lint step covered. A result replayed from a cache did not
-run. A count is not enough, because one test can replace another. Never count a
-nested step twice.
+run. A count is not enough, because one test can replace another. With several
+steps or jobs, such as shards, prefix each line with `job/step` and a tab, so a
+test moved between them is seen. Never count a nested step twice.
+
+Measure before, after, then before again as the control, and alternate the
+variants repeat by repeat when you can. A baseline that moves by itself means
+the machine drifted, not that the change worked.
 
 ```sh
-<skill>/scripts/ci-compare diff before.json after.json --repeats 3 \
+<skill>/scripts/ci-compare diff before.json after.json --control again.json --repeats 3 \
   --covered-before before.ids --covered-after after.ids \
   --cache-before warm --cache-after warm
 ```
 
-Exit 3 means a job is uncertain: give the reasons, claim no win. A step can be
+Exit 3 means a job is uncertain: give the reasons, claim no win. A step marked
+uncertain claims nothing either, even when its job has a verdict. A step can be
 faster while its job is slower, so lead with the job. Step time is summed, so
 it is wall time only when steps do not overlap.
 
