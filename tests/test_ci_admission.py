@@ -38,11 +38,22 @@ module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.
 loader.exec_module(module)
 module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
 module.cgroup_limits = lambda: {{"cpu": ("limited", float(os.environ["TEST_CPU_QUOTA"])) if os.environ.get("TEST_CPU_QUOTA") else ("unlimited", None), "memory": ("unlimited", None)}}
+real_scopes = module.cgroup_scopes
 module.cgroup_scopes = lambda: json.loads(os.environ.get("TEST_SCOPES", "[]"))
 if os.environ.get("TEST_AGED"):
     module.AGED_SECONDS = float(os.environ["TEST_AGED"])
 headroom = os.environ.get("TEST_HEADROOM")
-module.cgroup_headroom = lambda: int(headroom) if headroom else None
+if os.environ.get("TEST_ROOMS"):
+    rooms = json.loads(os.environ["TEST_ROOMS"])
+elif headroom:
+    rooms = {{scope["id"]: int(headroom) for scope in json.loads(os.environ.get("TEST_SCOPES", "[]")) if scope["memory"] is not None}} or {{"unscoped": int(headroom)}}
+else:
+    rooms = {{}}
+module.cgroup_rooms = lambda: rooms
+module.cgroup_headroom = lambda: min(rooms.values(), default=None)
+if os.environ.get("TEST_CGROUP_ROOT"):
+    import functools
+    module.cgroup_scopes = functools.partial(real_scopes, os.environ["TEST_CGROUP_ROOT"], os.environ["TEST_CGROUP_MEMBERSHIP"], os.environ["TEST_CGROUP_MOUNTS"])
 def unsupervisable(self):
     raise OSError(24, "Too many open files")
 if os.environ.get("TEST_NO_SUPERVISION"):
@@ -321,7 +332,7 @@ class AdmissionTests(Case):
 
     def test_an_aged_waiter_holds_back_only_contenders_sharing_the_scope_that_blocks_it(self):
         limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 16, "host": {"cpus": 16, "memory": 64 * GB, "floor": 2 * GB}}
-        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+        host = {"available": 64 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(scopes, state="waiting", cpus=1, memory=0, since=1000.0, confined=None, exclusive=False):
             return {"state": state, "project": None, "cpus": cpus, "memory": memory, "exclusive": exclusive, "since": since, "seen": 1000.0, "confined": confined, "scopes": scopes}
@@ -347,7 +358,7 @@ class AdmissionTests(Case):
 
     def test_an_aged_waiter_held_by_scoped_memory_holds_back_only_that_scope(self):
         limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 16, "host": {"cpus": 16, "memory": 64 * GB, "floor": 2 * GB}}
-        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+        host = {"available": 64 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(scopes, state="waiting", memory=0, since=1000.0):
             return {"state": state, "project": None, "cpus": 1, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": None, "scopes": scopes}
@@ -362,7 +373,7 @@ class AdmissionTests(Case):
 
     def test_global_exhaustion_and_an_exclusive_job_hold_back_everyone_whatever_the_scope(self):
         limits = {"cpus": 4, "memory": 64 * GB, "floor": 2 * GB, "cores": 4, "host": {"cpus": 4, "memory": 64 * GB, "floor": 2 * GB}}
-        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+        host = {"available": 64 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(scopes, state="waiting", cpus=1, since=1000.0, exclusive=False):
             return {"state": state, "project": None, "cpus": cpus, "memory": 0, "exclusive": exclusive, "since": since, "seen": 1000.0, "confined": None, "scopes": scopes}
@@ -376,7 +387,7 @@ class AdmissionTests(Case):
 
     def test_a_running_ticket_without_scope_information_counts_against_every_scope(self):
         limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 8, "host": {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB}}
-        host = {"available": 64 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+        host = {"available": 64 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(scopes, state="waiting", cpus=1):
             return {"state": state, "project": None, "cpus": cpus, "memory": 0, "exclusive": False, "since": 1000.0, "seen": 1000.0, "confined": None, "scopes": scopes}
@@ -436,11 +447,151 @@ class AdmissionTests(Case):
         with self.assertRaises(ci.Refused):
             ci.cgroup_scopes(str(root), str(membership), str(mounts))
         membership.write_text("")
-        self.assertIsNone(ci.cgroup_scopes(str(root), str(membership), str(mounts)))
+        with self.assertRaises(ci.Refused) as unknown:
+            ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        self.assertEqual(unknown.exception.status, 70)
         shutil.rmtree(root)
         root.mkdir()
         membership.write_text("0::/\n")
         self.assertEqual(ci.cgroup_scopes(str(root), str(membership), str(mounts)), [])
+
+    def test_an_aged_waiter_holds_back_only_contenders_sharing_a_scope_that_actually_binds_it(self):
+        limits = {"cpus": 8, "memory": 64 * GB, "floor": 2 * GB, "cores": 16, "host": {"cpus": 16, "memory": 64 * GB, "floor": 2 * GB}}
+        host = {"available": 64 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+        leaf, other, parent = scope("leaf", memory=8 * GB), scope("other", memory=8 * GB), scope("parent", memory=24 * GB)
+
+        def ticket(scopes, state="waiting", memory=1 * GB, since=1000.0, confined=None, binding=None):
+            return {"state": state, "project": None, "cpus": 1, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": confined, "scopes": scopes, "binding": binding}
+
+        def outcome(binding, contender_scopes, since=800.0, **fields):
+            queue = {"0": ticket([leaf, parent], "running"), "1": ticket([leaf, parent], since=since, confined="reservations", binding=binding), "2": ticket(contender_scopes, **fields)}
+            return ci.chosen(queue, limits, host, 1000.0) == "2"
+
+        self.assertFalse(outcome(["leaf"], [leaf, parent]), "same scope keeps its priority")
+        self.assertTrue(outcome(["leaf"], [other, parent]), "a sibling sharing only a parent that does not bind passes")
+        self.assertTrue(outcome(["leaf"], []), "no limited scope passes")
+        self.assertFalse(outcome(["parent"], [other, parent]), "a binding parent protects the waiter from everyone under it")
+        self.assertTrue(outcome(["parent"], [other]), "an unrelated scope passes")
+        self.assertFalse(outcome(["leaf", "parent"], [other, parent]), "simultaneous limits all bind")
+        self.assertFalse(outcome(["leaf", "parent"], [leaf]), "simultaneous limits all bind")
+        self.assertTrue(outcome(["leaf", "parent"], [other]), "an unrelated scope passes")
+        self.assertTrue(outcome(["leaf"], [leaf, parent], since=1000.0), "a young waiter holds nobody")
+        legacy = {"0": ticket([leaf, parent], "running"), "1": ticket([leaf, parent], since=800.0, confined="reservations"), "2": ticket([other, parent])}
+        del legacy["1"]["binding"]
+        self.assertIsNone(ci.chosen(legacy, limits, host, 1000.0), "a ticket without binding data holds every scope it limits on")
+
+    def test_the_waiting_owner_records_which_scopes_bind_it_and_a_nonbinding_parent_does_not_stall_a_sibling(self):
+        parent = scope("parent", memory=24 * GB)
+        leaf, other = scope("leaf", memory=8 * GB), scope("other", memory=8 * GB)
+        self.hold("one", "--memory", "2G", TEST_SCOPES=scoped(leaf, parent))
+        wait_for(lambda: self.started() == ["one"])
+        rooms = json.dumps({"leaf": 6 * GB, "parent": 40 * GB})
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5"), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
+            time.sleep(1.5)
+            tickets = ci.Queue(self.queue).tickets()
+            waiting = [ticket for ticket in tickets.values() if ticket["state"] == "waiting"]
+            self.assertEqual([(ticket["confined"], ticket["binding"]) for ticket in waiting], [("reservations", ["leaf"])])
+            sibling = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker(), TEST_SCOPES=scoped(other, parent), TEST_ROOMS=json.dumps({"other": 6 * GB, "parent": 40 * GB}), TEST_AGED="0.5")
+            self.assertEqual(sibling.returncode, 0, sibling.stderr)
+            same = self.ci("run", "--cpus", "1", "--max-wait", "1", "--memory", "1G", "--", "true", TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5")
+            self.assertEqual(same.returncode, 75, same.stderr)
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
+
+    def test_a_binding_parent_protects_an_aged_waiter_from_siblings_under_it(self):
+        parent = scope("parent", memory=24 * GB)
+        leaf, other = scope("leaf", memory=8 * GB), scope("other", memory=8 * GB)
+        self.hold("one", "--memory", "2G", TEST_SCOPES=scoped(leaf, parent))
+        wait_for(lambda: self.started() == ["one"])
+        rooms = json.dumps({"leaf": 40 * GB, "parent": 6 * GB})
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_SCOPES=scoped(leaf, parent), TEST_ROOMS=rooms, TEST_AGED="0.5"), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
+            time.sleep(1.5)
+            self.assertEqual([ticket["binding"] for ticket in ci.Queue(self.queue).tickets().values() if ticket["state"] == "waiting"], [["parent"]])
+            under = self.ci("run", "--cpus", "1", "--max-wait", "1", *self.marker(), TEST_SCOPES=scoped(other, parent), TEST_ROOMS=json.dumps({"other": 40 * GB, "parent": 6 * GB}), TEST_AGED="0.5")
+            self.assertEqual(under.returncode, 75, under.stderr)
+            elsewhere = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker(), TEST_SCOPES=scoped(scope("far", memory=8 * GB)), TEST_AGED="0.5")
+            self.assertEqual(elsewhere.returncode, 0, elsewhere.stderr)
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
+
+    def cgroup_tree(self, membership=None, mounted=True):
+        root = self.tmp / "cgroup"
+        root.mkdir(exist_ok=True)
+        mounts = self.tmp / "mountinfo"
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n" if mounted else "1 1 0:1 / /sys rw - sysfs sysfs rw\n")
+        path = self.tmp / "membership"
+        if membership is not None:
+            path.write_text(membership)
+        return dict(TEST_CGROUP_ROOT=str(root), TEST_CGROUP_MEMBERSHIP=str(path), TEST_CGROUP_MOUNTS=str(mounts))
+
+    def test_an_unknown_cgroup_membership_fails_closed_while_a_host_without_cgroup_v2_and_the_root_run(self):
+        mounts = self.tmp / "m"
+        root = self.tmp / "cg"
+        root.mkdir()
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        for text in (None, "", "1:name=systemd:/x\n"):
+            membership = self.tmp / "ms"
+            membership.unlink(missing_ok=True)
+            if text is not None:
+                membership.write_text(text)
+            with self.assertRaises(ci.Refused) as refused:
+                ci.cgroup_scopes(str(root), str(membership), str(mounts))
+            self.assertEqual(refused.exception.status, 70, text)
+        membership.write_text("0::/elsewhere\n")
+        mounts.write_text(f"1 1 0:1 /inside {root} rw - cgroup2 cgroup2 rw\n")
+        with self.assertRaises(ci.Refused):
+            ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        mounts.write_text("1 1 0:1 / /sys rw - sysfs sysfs rw\n")
+        membership.unlink()
+        self.assertIsNone(ci.cgroup_scopes(str(root), str(membership), str(mounts)))
+        mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
+        membership.write_text("0::/\n")
+        self.assertEqual(ci.cgroup_scopes(str(root), str(membership), str(mounts)), [])
+        for variant, mounted in (("missing file", True), ("no cgroup v2 here", False)):
+            env = self.cgroup_tree(None, mounted)
+            result = self.ci("run", "--cpus", "1", *self.marker(), **env)
+            self.assertEqual(result.returncode, 70 if mounted else 0, (variant, result.stderr))
+            self.assertEqual((self.tmp / "ran").exists(), not mounted, variant)
+            (self.tmp / "ran").unlink(missing_ok=True)
+        env = self.cgroup_tree("0::/\n")
+        self.assertEqual(self.ci("run", "--cpus", "1", *self.marker(), **env).returncode, 0)
+
+    def test_a_refused_queue_entry_leaves_every_other_entry_untouched(self):
+        directory = self.queue
+        directory.mkdir(parents=True, exist_ok=True)
+        stale = directory / f"{1:012d}-{'0' * 32}.ticket"
+        stale.write_text("not a live ticket")
+        bad = directory / f"{2:012d}-{'1' * 32}.ticket"
+        with open(bad, "w") as handle:
+            handle.write("x" * 100000)
+        refused = self.ci("run", "--cpus", "1", *self.marker())
+        self.assertEqual(refused.returncode, 70, refused.stderr)
+        self.assertIn(str(bad), refused.stderr)
+        self.assertTrue(stale.exists() and bad.exists())
+        self.assertFalse((self.tmp / "ran").exists())
+        self.assertEqual(refused.stderr.count("delete that file"), 1)
+        bad.unlink()
+        self.assertEqual(self.ci("run", "--cpus", "1", *self.marker()).returncode, 0)
+        self.assertFalse(stale.exists())
+
+    def test_a_live_ticket_this_version_cannot_read_leaves_stale_tickets_in_place(self):
+        directory = self.queue
+        directory.mkdir(parents=True, exist_ok=True)
+        stale = directory / f"{1:012d}-{'0' * 32}.ticket"
+        stale.write_text("not a live ticket")
+        with open(directory / f"{2:012d}-{'1' * 32}.ticket", "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handle.write(json.dumps({"state": "waiting"}))
+            handle.flush()
+            with self.assertRaises(ci.Refused):
+                ci.Queue(directory).tickets()
+            self.assertTrue(stale.exists())
 
     def test_an_aged_cpu_quota_waiter_does_not_stall_outside_jobs_and_goes_first_when_its_scope_frees(self):
         box = dict(TEST_SCOPES=scoped(scope("box", cpu=1.0)), TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1", TEST_AGED="0.5")
@@ -660,7 +811,7 @@ class LifecycleTests(Case):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
             limits = {"cpus": 4, "memory": 8 * GB, "floor": GB, "cores": 8}
-            idle = {"available": 32 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+            idle = {"available": 32 * GB, "headroom": None, "rooms": {}, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
             wanted = {"cpus": 1, "memory": 0, "exclusive": False}
             labels = {"project": None, "job": None, "step": None}
             with mock.patch.object(ci.time, "monotonic", lambda: clock[0]), mock.patch.object(ci.time, "sleep", later), mock.patch.object(ci, "host_state", lambda cores: idle):

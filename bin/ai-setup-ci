@@ -491,27 +491,45 @@ def mounted_root(mount_point, mounts):
     return found
 
 
-def cgroup_levels(root, membership, mounts):
+def cgroup2_mounted(root, mounts):
+    try:
+        with open(mounts) as handle:
+            for line in handle:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) > 4 and unescaped(fields[4]) == root and right.split()[:1] == ["cgroup2"]:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def cgroup_levels(root, membership, mounts, strict=False):
+    mounted = strict and cgroup2_mounted(root, mounts)
     try:
         with open(membership) as handle:
             paths = [line.split("::", 1)[1].strip() for line in handle if line.startswith("0::")]
     except OSError:
-        return None
+        paths = []
     if not paths:
+        if mounted:
+            raise Refused(SCHEDULER_EXIT, "cannot tell which cgroup this job is in, so its limits are unknown")
         return None
     base = pathlib.Path(root)
     visible_root = mounted_root(root, mounts)
     relative = os.path.relpath(paths[0], visible_root)
     if relative.split(os.sep)[0] == "..":
+        if mounted:
+            raise Refused(SCHEDULER_EXIT, "this job's cgroup is outside the mounted cgroup tree, so its limits are unknown")
         return None
     node = base / relative
     levels = [node, *node.parents]
     return levels[: levels.index(base) + 1] if base in levels else [base], visible_root
 
 
-def cgroup_headroom(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+def cgroup_rooms(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
     found = cgroup_levels(root, membership, mounts)
-    rooms = []
+    rooms = {}
     for level in found[0] if found else []:
         try:
             limit = (level / "memory.max").read_text().strip()
@@ -521,8 +539,12 @@ def cgroup_headroom(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mount
             continue
         used = int((level / "memory.current").read_text())
         stats = dict(line.split() for line in (level / "memory.stat").read_text().splitlines())
-        rooms.append(max(0, int(limit) - used + int(stats.get("inactive_file", 0))))
-    return min(rooms, default=None)
+        rooms[scope_id(level)] = max(0, int(limit) - used + int(stats.get("inactive_file", 0)))
+    return rooms
+
+
+def cgroup_headroom(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    return min(cgroup_rooms(root, membership, mounts).values(), default=None)
 
 
 def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
@@ -554,7 +576,7 @@ def scope_id(path):
 
 
 def cgroup_scopes(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
-    found = cgroup_levels(root, membership, mounts)
+    found = cgroup_levels(root, membership, mounts, strict=True)
     if not found:
         return None
     scopes = []
@@ -667,7 +689,7 @@ def host_state(cores):
     stall = pressure("memory", "full")
     cpu = pressure("cpu", "some")
     load = None if cpu is not None else float((SENSOR_ROOT / "loadavg").read_text().split()[0]) / cores
-    return {"available": meminfo("MemAvailable"), "headroom": cgroup_headroom(), "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
+    return {"available": meminfo("MemAvailable"), "headroom": cgroup_headroom(), "rooms": cgroup_rooms(), "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
 
 
 def scope_ids(ticket):
@@ -765,7 +787,7 @@ def chosen(tickets, limits, host, now):
             continue
         if full or confined == "reservations":
             if now - ticket["since"] >= AGED_SECONDS:
-                holders.append(full or {scope["id"] for scope in ticket["scopes"] or [] if scope["memory"] is not None} or {"*"})
+                holders.append(set(full or ()) | set(ticket.get("binding") or ()) or {scope["id"] for scope in ticket["scopes"] or [] if scope["memory"] is not None} or {"*"})
         else:
             holders.append(None)
     return None
@@ -783,7 +805,7 @@ def write_ticket(descriptor, ticket):
     os.ftruncate(descriptor, len(payload))
 
 
-TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined", "scopes"}
+TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined", "scopes", "binding"}
 
 
 def readable_scopes(scopes):
@@ -794,6 +816,12 @@ def readable_scopes(scopes):
         and all(scope[field] is None or (isinstance(scope[field], (int, float)) and not isinstance(scope[field], bool) and scope[field] > 0) for field in ("cpu", "memory"))
         for scope in scopes
     )
+
+
+def readable_binding(binding):
+    return binding is None or (isinstance(binding, list) and all(isinstance(scope, str) for scope in binding))
+
+
 MAX_TICKET_BYTES = 65536
 
 
@@ -829,26 +857,35 @@ class Queue:
         return self.directory / f"{name}.ticket"
 
     def tickets(self):
-        found = {}
-        for path in sorted(self.directory.glob("*.ticket")):
-            try:
-                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file") from None
-            try:
+        found, stale = {}, []
+        try:
+            for path in sorted(self.directory.glob("*.ticket")):
+                try:
+                    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file") from None
                 plain_file(descriptor, path)
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    stale.append((path, descriptor))
+                except BlockingIOError:
+                    try:
+                        content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
+                        ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
+                        keys = set(ticket) if isinstance(ticket, dict) else set()
+                        if not TICKET_FIELDS - {"scopes", "binding"} <= keys <= TICKET_FIELDS or not readable_scopes(ticket.get("scopes")) or not readable_binding(ticket.get("binding")):
+                            raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
+                    finally:
+                        os.close(descriptor)
+                    ticket.setdefault("scopes", None)
+                    ticket.setdefault("binding", None)
+                    found[path.stem] = ticket
+            for path, _ in stale:
                 path.unlink(missing_ok=True)
-            except BlockingIOError:
-                content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
-                ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
-                if not isinstance(ticket, dict) or set(ticket) not in (TICKET_FIELDS, TICKET_FIELDS - {"scopes"}) or not readable_scopes(ticket.get("scopes")):
-                    raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
-                ticket.setdefault("scopes", None)
-                found[path.stem] = ticket
-            finally:
+        finally:
+            for _, descriptor in stale:
                 with contextlib.suppress(OSError):
                     os.close(descriptor)
         return found
@@ -989,9 +1026,20 @@ def inside(queue, parent, wanted, deadline):
     return True
 
 
+def confinement(ticket, running, rooms, floor):
+    need = ticket["memory"] + floor
+    if any(room < need for room in rooms.values()):
+        return "cgroup", None
+    binding = sorted(
+        scope for scope, room in rooms.items()
+        if room < need + sum(other["memory"] for other in running if scope_ids(other) is None or scope in scope_ids(other))
+    )
+    return ("reservations", binding) if binding else (None, None)
+
+
 def wait_for_slot(queue, wanted, limits, labels, deadline, received):
     max_wait, began = deadline.max_wait, deadline.began
-    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None, scopes=cgroup_scopes())
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None, binding=None, scopes=cgroup_scopes())
 
     def cancelled():
         if received:
@@ -1013,15 +1061,9 @@ def wait_for_slot(queue, wanted, limits, labels, deadline, received):
                 now = time.monotonic()
                 host = host_state(limits["cores"])
                 running = [other for other in tickets.values() if other["state"] != "waiting"]
-                confined = None
-                if host["headroom"] is not None:
-                    peers = sum(other["memory"] for other in running if shares(ticket, other))
-                    if host["headroom"] < ticket["memory"] + limits["floor"]:
-                        confined = "cgroup"
-                    elif host["headroom"] < peers + ticket["memory"] + limits["floor"]:
-                        confined = "reservations"
-                tickets[name].update(seen=now, confined=confined)
-                ticket.update(seen=now, confined=confined)
+                confined, binding = confinement(ticket, running, host["rooms"], limits["floor"])
+                tickets[name].update(seen=now, confined=confined, binding=binding)
+                ticket.update(seen=now, confined=confined, binding=binding)
                 admitted = chosen(tickets, limits, host, now) == name
                 if not admitted:
                     ticket["waiting_for"] = blocker(ticket, running, limits, host) or ("available memory" if confined else "turn")
