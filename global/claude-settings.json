@@ -63,7 +63,7 @@
       "ai-setup report*",
       "ai-setup schema*",
       "ai-setup query*",
-      "ai-setup hub*",
+      "ai-setup hub*","ai-setup stack *","tilt *",
       "env -u GH_TOKEN*",
       "gh pr *",
       "gh api *"
