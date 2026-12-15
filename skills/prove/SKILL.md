@@ -23,6 +23,18 @@ the repo's `AGENTS.md` / `CLAUDE.md`, then whatever CI runs
 every row whose path matches. Run the narrowest check while iterating and the
 full row before calling the work done.
 
+### Timing a gate
+
+Run a gate through `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` to record what it cost, for example
+`~/.agents/skills/prove/scripts/local-gate agent-vault fmt-check lint -- make fmt-check`.
+
+- `project` is the repo name and `job` the gate name. Both are 1-64 letters, digits, `.`, `_` or `-`, never a path, branch or secret. `phase` is `setup`, `build`, `test`, `lint`, `package`, `deploy` or `other`. A bad label exits 2 without running the command.
+- The command is a native argv: nothing is evaluated by a shell. Its streams, working directory, `AI_SETUP_CI_JOB_RUN` and exit status are untouched, and `AI_SETUP_CI_GRACE_SECONDS` defaults to 25 unless set.
+- The command runs plainly, with no record, when `AI_SETUP_LOCAL_GATE=off`, `CI` or `GITHUB_ACTIONS` is set, a valid parent run exists, or no trusted `ai-setup-ci` is found (the checkout's `bin/ai-setup-ci` under `python3 -IS`, else the Home Manager package).
+- It never schedules. `--cpus N`, `--memory SIZE`, `--exclusive` and `--max-wait S` before the labels ask for a slot; a tool that cannot schedule exits 70 without starting the command, and 2, 70 and 75 pass through with no retry.
+- A repo's own heavy gate stays outermost: `dev_scripts/heavy-gate.sh ~/.agents/skills/prove/scripts/local-gate print-api-v2 test test -- go test ...`. Never ask for a slot inside one.
+- Read the records with `ai-setup-ci report`; nothing is exported until `ai-setup-ci export` is run on purpose.
+
 ## 3. Proof rules
 
 - **Reproduce first.** Reproduce the original failure, apply the fix, then
