@@ -23,12 +23,6 @@ New project started from `templates/verify/`: use `./verify fast` while
 iterating and `./verify full` before calling the work done. Exit 3 means a
 required check did not run, so the result is incomplete.
 
-## Native gates
-
-List entrypoints that already time and schedule themselves (agents run them with no prefix or flags); delete the section if none.
-
-- `./verify fast`, `./verify full`
-
 ## Live verification
 
 How to run the app or stack, the test user, and what to drive by hand.
