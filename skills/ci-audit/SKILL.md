@@ -33,12 +33,13 @@ Measure only gates that are safe to run locally: no deploy, publish, migration,
 paid service or credential. Run one benchmark at a time on a shared machine
 (`flock <lock> ...`), and measure nothing else heavy beside it.
 
-With `command -v ai-setup-ci`, give each variant its own record directory:
+With `command -v ai-setup-ci`, give every repeat of every variant its own record
+directory and report:
 
 ```sh
-export AI_SETUP_CI_DIR="$scratch/before"
+export AI_SETUP_CI_DIR="$scratch/before-1"
 ai-setup-ci run --project demo --job unit --step test --phase test -- make test
-ai-setup-ci report --json >"$scratch/before.json"
+ai-setup-ci report --json >"$scratch/before-1.json"
 ```
 
 Wrap the whole job as one outer step when steps overlap: nested steps are
@@ -48,7 +49,7 @@ Without it, say so in the report. `ci-compare record` keeps time and exit
 status only, and everything else stays unknown:
 
 ```sh
-<skill>/scripts/ci-compare record --file "$scratch/before.tsv" --job unit --step test -- make test
+<skill>/scripts/ci-compare record --file "$scratch/before-1.tsv" --job unit --step test -- make test
 ```
 
 ## 4. Compare the same workload
@@ -67,7 +68,7 @@ the machine drifted, not that the change worked. A change smaller than the
 run-to-run spread is noise too: add repeats or wait for a quieter machine.
 
 ```sh
-<skill>/scripts/ci-compare diff before.json after.json --control again.json --repeats 3 \
+<skill>/scripts/ci-compare diff --before before-*.json --after after-*.json --control again-*.json \
   --covered-before before.ids --covered-after after.ids \
   --cache-before warm --cache-after warm
 ```

@@ -1,5 +1,6 @@
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,11 +12,38 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "ci_audit"
 COVERED = FIXTURES / "covered.txt"
 WARM = ("--cache-before", "warm", "--cache-after", "warm")
 SAME = ("--covered-before", COVERED, "--covered-after", COVERED)
-MATCHED = ("--repeats", "3", *SAME, *WARM)
+MATCHED = (*SAME, *WARM)
 
 
 def compare(*arguments):
     return subprocess.run([sys.executable, str(SCRIPT), *map(str, arguments)], capture_output=True, text=True, timeout=60)
+
+
+def split(report, repeats=3):
+    parts = [dict(report, rows=[], skipped_records=report["skipped_records"] if index == 0 else 0) for index in range(repeats)]
+    for row in report["rows"]:
+        unplaced = {field: row[field] for field in row if field in ("failed", "cancelled") or field.endswith("_measured")}
+        for index, part in enumerate(parts):
+            runs = row["runs"] // repeats + (index < row["runs"] % repeats)
+            share = dict(row, runs=runs, total_seconds=row["total_seconds"] * runs / row["runs"])
+            for field in ("cpu_seconds", "read_bytes", "write_bytes"):
+                if share.get(field) is not None:
+                    share[field] = share[field] * runs / row["runs"]
+            for field in unplaced:
+                share[field] = min(unplaced[field], runs)
+                unplaced[field] -= share[field]
+            if runs:
+                part["rows"].append(share)
+    return parts
+
+
+def timing_files(folder, side):
+    lines = (FIXTURES / f"{side}.tsv").read_text().splitlines(True)
+    paths = []
+    for index in range(3):
+        paths.append(pathlib.Path(folder) / f"{side}-{index}.tsv")
+        paths[-1].write_text("".join(lines[index::3]))
+    return paths
 
 
 class DiffTests(unittest.TestCase):
@@ -33,14 +61,18 @@ class DiffTests(unittest.TestCase):
         path.write_text("".join(f"{step}\t{test}\n" for step, tests in steps.items() for test in tests))
         return path
 
+    def files(self, name, reports):
+        paths = []
+        for index, report in enumerate(reports if isinstance(reports, list) else split(reports)):
+            paths.append(self.tmp / f"{name}-{index}.json")
+            paths[-1].write_text(json.dumps(report))
+        return paths
+
     def diff(self, *options, before=None, after=None, control=None):
         options = options or (*MATCHED, "--covered-before", self.per_step, "--covered-after", self.per_step)
         if control is not False:
-            options = (*options, "--control", self.tmp / "control.json")
-        (self.tmp / "control.json").write_text(json.dumps(control or before or self.before))
-        for name, report in (("before", before or self.before), ("after", after or self.after)):
-            (self.tmp / f"{name}.json").write_text(json.dumps(report))
-        result = compare("diff", self.tmp / "before.json", self.tmp / "after.json", "--json", *options)
+            options = (*options, "--control", *self.files("control", control or before or self.before))
+        result = compare("diff", "--before", *self.files("before", before or self.before), "--after", *self.files("after", after or self.after), "--json", *options)
         return result.returncode, json.loads(result.stdout)
 
     def steps(self, result):
@@ -69,7 +101,7 @@ class DiffTests(unittest.TestCase):
             "cache state not stated, so the workloads may differ": SAME,
         }
         for reason, options in cases.items():
-            status, result = self.diff("--repeats", "3", *options)
+            status, result = self.diff(*options)
             self.assertEqual(status, 3, reason)
             self.assertEqual({entry["verdict"] for entry in result["jobs"] + result["steps"]}, {"uncertain"}, reason)
             self.assertIn(reason, result["jobs"][0]["reasons"])
@@ -77,7 +109,7 @@ class DiffTests(unittest.TestCase):
     def test_the_order_and_repeats_of_a_covered_list_do_not_matter(self):
         shuffled = self.tmp / "shuffled.ids"
         shuffled.write_text("".join(sorted(COVERED.read_text().splitlines(True), reverse=True) * 2))
-        status, result = self.diff("--repeats", "3", *WARM, "--covered-before", COVERED, "--covered-after", shuffled)
+        status, result = self.diff(*WARM, "--covered-before", COVERED, "--covered-after", shuffled)
         self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
 
     def test_a_missing_or_drifting_control_claims_nothing(self):
@@ -104,25 +136,39 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(result["jobs"][0]["reasons"], ["the change is within the run-to-run spread of 50.00 s"])
         self.assertEqual(result["steps"][0]["verdict"], "uncertain")
 
-    def test_fewer_recorded_runs_than_repeats_claim_nothing(self):
-        for report in (self.before, self.after):
-            report["rows"] = [report["rows"][0]]
-        self.after["rows"][0].update(p50_seconds=6.0, p95_seconds=6.0, total_seconds=18.0)
-        self.before["rows"][0].update(p50_seconds=6.0, p95_seconds=6.0, total_seconds=18.0)
-        short = json.loads(json.dumps(self.before))
-        short["rows"][0].update(runs=1, total_seconds=6.0)
-        for side, reports in {"before": {"before": short}, "after": {"after": short}, "in the control": {"control": short}}.items():
-            status, result = self.diff(**reports)
-            self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"), side)
-            self.assertIn(f"only 1 runs of setup {side} for 3 repeats", result["jobs"][0]["reasons"])
-            self.assertEqual(result["steps"][0]["verdict"], "uncertain", side)
+    def test_a_retried_repeat_cannot_stand_in_for_a_missing_one(self):
+        def report(runs):
+            row = dict(self.before["rows"][0], runs=runs, p50_seconds=6.0, p95_seconds=6.0, total_seconds=6.0 * runs)
+            return {"schema": 1, "skipped_records": 0, "rows": [row] if runs else []}
+
+        complete = [report(1), report(1), report(1)]
+        status, result = self.diff(before=complete, after=complete)
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (0, "no clear change"))
+        status, result = self.diff(before=[report(2), report(2), report(2)], after=complete)
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (0, "faster"))
+        for counts in ((2, 0, 1), (1, 0, 1), (2, 1, 1)):
+            uneven = [report(runs) for runs in counts]
+            for side, name in (("before", "before"), ("after", "after"), ("control", "in the control")):
+                status, result = self.diff(**{"before": complete, "after": complete, side: uneven})
+                reason = f"setup ran {'/'.join(map(str, counts))} times in the repeats {name}"
+                self.assertEqual((status, result["jobs"][0]["verdict"], result["steps"][0]["verdict"]), (3, "uncertain", "uncertain"), reason)
+                self.assertIn(reason, result["jobs"][0]["reasons"])
+
+    def test_one_aggregate_report_is_one_repeat_and_a_file_counts_once(self):
+        status, result = self.diff(before=[self.before], after=[self.after], control=[self.before])
+        self.assertEqual(status, 3)
+        self.assertIn("only 1 repeats before", result["jobs"][0]["reasons"])
+        path = self.files("twice", self.before)[0]
+        repeated = compare("diff", "--before", path, path, "--after", path)
+        self.assertEqual(repeated.returncode, 1)
+        self.assertIn("the same file is given twice before", repeated.stderr)
 
     def test_tests_moved_between_steps_or_jobs_are_seen(self):
         everything = COVERED.read_text().split()
         first, second = everything[:4], everything[4:]
         old = self.keyed({"unit/setup": first, "unit/test": second}, "old.ids")
         new = self.keyed({"unit/setup": [*first[:3], second[0]], "unit/test": [first[3], *second[1:]]}, "new.ids")
-        _, result = self.diff(*MATCHED[:2], *WARM, "--covered-before", old, "--covered-after", new)
+        _, result = self.diff(*WARM, "--covered-before", old, "--covered-after", new)
         for step in ("setup", "test"):
             self.assertEqual(self.steps(result)[step]["verdict"], "uncertain")
             self.assertIn("covered tests differ: 1 only before, 1 only after", self.steps(result)[step]["reasons"])
@@ -132,7 +178,7 @@ class DiffTests(unittest.TestCase):
             report["rows"] = [dict(report["rows"][0], job=job) for job in ("a", "b")]
         old = self.keyed({"a/setup": first, "b/setup": second}, "old.ids")
         new = self.keyed({"a/setup": second, "b/setup": first}, "new.ids")
-        status, result = self.diff(*MATCHED[:2], *WARM, "--covered-before", old, "--covered-after", new)
+        status, result = self.diff(*WARM, "--covered-before", old, "--covered-after", new)
         self.assertEqual((status, {job["verdict"] for job in result["jobs"]}), (3, {"uncertain"}))
         status, result = self.diff(*MATCHED)
         self.assertIn("covered tests not listed for this job", result["jobs"][0]["reasons"])
@@ -155,8 +201,8 @@ class DiffTests(unittest.TestCase):
         self.assertEqual((status, result["jobs"][0]["reasons"]), (3, ["steps added or removed: setup"]))
         self.assertIn("not run after", self.steps(result)["setup"]["reasons"])
         status, result = self.diff(*MATCHED, "--min-runs", "4")
-        self.assertIn("only 3 repeats", result["jobs"][0]["reasons"])
-        self.assertIn("only 3 runs before", self.steps(result)["test"]["reasons"])
+        self.assertIn("only 3 repeats before", result["jobs"][0]["reasons"])
+        self.assertIn("only 3 repeats before", self.steps(result)["test"]["reasons"])
 
     def test_a_partly_measured_resource_stays_unknown(self):
         self.after["rows"][1].update(cpu_measured=5, io_measured=0, read_bytes=None, tree_rss_measured=0, sampled_tree_rss_bytes=None)
@@ -175,22 +221,23 @@ class DiffTests(unittest.TestCase):
         self.assertFalse(self.steps(result)["setup"]["waiting_or_contention"])
 
     def test_timings_without_the_wrapper_report_time_only(self):
-        control = ("--control", FIXTURES / "before.tsv")
-        result = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.tsv", "--json", *MATCHED, *control)
+        before, after = (timing_files(self.tmp, side) for side in ("before", "after"))
+        control = [shutil.copy(path, f"{path}.again") for path in before]
+        result = compare("diff", "--before", *before, "--after", *after, "--control", *control, "--json", *MATCHED)
         job = json.loads(result.stdout)["jobs"][0]
         self.assertEqual((result.returncode, job["verdict"], job["step_seconds_per_repeat"]), (0, "faster", [21, 11]))
         self.assertEqual((job["cpu_seconds_per_repeat"], job["tree_rss_bytes"], job["read_bytes_per_repeat"]), ([None, None], [None, None], [None, None]))
-        mixed = compare("diff", FIXTURES / "before.tsv", FIXTURES / "after.json", *MATCHED)
+        mixed = compare("diff", "--before", *before, "--after", *self.files("after", self.after), *MATCHED)
         self.assertEqual(mixed.returncode, 3)
         self.assertIn("one side was timed without ai-setup-ci", mixed.stdout)
 
     def test_unreadable_input_is_refused(self):
         for content in ("", "not a timing line", '{"schema": 2, "rows": []}', '{"schema": 1, "skipped_records": 0, "rows": [{}]}'):
             (self.tmp / "bad").write_text(content)
-            result = compare("diff", self.tmp / "bad", FIXTURES / "after.json", *MATCHED)
+            result = compare("diff", "--before", self.tmp / "bad", "--after", FIXTURES / "after.json", *MATCHED)
             self.assertEqual(result.returncode, 1, content)
             self.assertTrue(result.stderr.startswith("ci-compare: "), result.stderr)
-        self.assertEqual(compare("diff", FIXTURES / "before.json", FIXTURES / "after.json", "--repeats", "0").returncode, 2)
+        self.assertEqual(compare("diff", "--before", FIXTURES / "before.json").returncode, 2)
 
 
 class RecordTests(unittest.TestCase):
