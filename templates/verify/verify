@@ -115,7 +115,9 @@ def nested_in_scheduler():
 
 
 def schedulable():
-    if any(name in os.environ for name in PLAIN_ENVIRONMENT) or nested_in_scheduler() or os.environ.get("AI_SETUP_LOCAL_GATE") == "off":
+    if os.environ.get("AI_SETUP_LOCAL_GATE") != "on":
+        return False
+    if any(name in os.environ for name in PLAIN_ENVIRONMENT) or nested_in_scheduler():
         return False
     return isinstance(GATE_PROJECT, str) and LABEL.fullmatch(GATE_PROJECT) is not None
 

@@ -1,6 +1,6 @@
 # Automatic gate scheduling
 
-`local-gate` is the prefix agents use for a project's local gates. Besides timing the gate, it now takes a CPU reservation from the `ai-setup-ci` scheduler, so gates started by several sessions on one machine queue instead of piling up. Nothing is intercepted: a command that does not go through `local-gate` is never reserved, and no shell, `PATH` or global hook is changed.
+`local-gate` is the prefix agents use for a project's local gates. Besides timing the gate, it now takes a CPU reservation from the `ai-setup-ci` scheduler, so gates started by several sessions on one machine queue instead of piling up. Local gates run normally by default. The automatic reservation and the metrics record happen only when `AI_SETUP_LOCAL_GATE=on` (exactly that word) is set in the environment, which a machine that wants it sets itself. Unset, empty, `off`, `ON` or any other value runs the command plainly, with no record, no reservation and no warning, even when a trusted tool is installed. Explicit `--cpus`, `--memory` and `--exclusive` requests keep their contract without the variable. Nothing is intercepted: a command that does not go through `local-gate` is never reserved, and no shell, `PATH` or global hook is changed.
 
 ## What is reserved
 

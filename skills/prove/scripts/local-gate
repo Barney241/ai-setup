@@ -24,6 +24,7 @@ DEFAULT_GRACE_SECONDS = "25"
 GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
 OFF_VALUES = ("0", "off", "false", "no", "disabled")
 SCHEDULING_FLAGS = ("--cpus", "--memory", "--max-wait")
+ENABLE_VARIABLE = "AI_SETUP_LOCAL_GATE"
 SCHEDULE_VARIABLE = "AI_SETUP_LOCAL_GATE_SCHEDULE"
 RESERVE_VARIABLE = "AI_SETUP_LOCAL_GATE_RESERVE"
 CPUS_VARIABLE = "AI_SETUP_LOCAL_GATE_CPUS"
@@ -380,7 +381,20 @@ def refuse_unscheduled(reason):
     sys.exit(SCHEDULER_EXIT)
 
 
+def not_opted_in_command(arguments, environ):
+    if environ.get(ENABLE_VARIABLE) == "on" or "--" not in arguments:
+        return None
+    split = arguments.index("--")
+    command = arguments[split + 1:]
+    if not command or {*SCHEDULING_FLAGS, "--exclusive"} & set(arguments[:split]):
+        return None
+    return command
+
+
 def main(arguments, own_path):
+    plain = not_opted_in_command(arguments, os.environ)
+    if plain:
+        run_plainly(plain)
     project, job, phase, scheduling, command = parse(arguments)
     environ = os.environ
     if switched_off(environ) or inside_parent(environ):

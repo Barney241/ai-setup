@@ -276,7 +276,7 @@ class SchedulingHome(ProjectCase):
         self.helper.chmod(0o755)
         self.log = self.project / "helper.log"
         self.environment = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS") and not k.startswith("AI_SETUP_")}
-        self.environment.update(HOME=str(self.home), STUB_LOG=str(self.log))
+        self.environment.update(HOME=str(self.home), STUB_LOG=str(self.log), AI_SETUP_LOCAL_GATE="on")
         self.configure_sample()
 
     def calls(self):
@@ -422,6 +422,38 @@ class ScheduledVerifyTests(SchedulingHome):
         self.helper.write_text("#!/nonexistent/interpreter\n")
         self.assertEqual(self.run_verify("fast").returncode, 0)
         self.assertEqual(self.calls(), [])
+
+
+class OptInTests(SchedulingHome):
+    def test_verify_schedules_only_on_the_exact_word_on(self):
+        self.label()
+        for value in (None, "", "ON", "1", "true", "yes", "off", " on"):
+            with self.subTest(value=value):
+                env = {k: v for k, v in self.environment.items() if k != "AI_SETUP_LOCAL_GATE"}
+                if value is not None:
+                    env["AI_SETUP_LOCAL_GATE"] = value
+                self.log.unlink(missing_ok=True)
+                done = subprocess.run([str(self.script), "fast"], cwd=self.project, capture_output=True, text=True, timeout=120, env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_make_skips_the_wrapper_entirely_and_keeps_its_shell_unless_on(self):
+        shutil.copy(MAKE_DIR / "gate.mk", self.project / "gate.mk")
+        (self.project / "scripts" / "gate").mkdir(parents=True)
+        shutil.copy(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
+        (self.project / "Makefile").write_text(
+            "GATE_PROJECT := demo\ninclude gate.mk\n.PHONY: test\n$(eval $(call gate_target,test,test))\ntest:\n\t@echo $(SHELL)\n"
+        )
+        for value, scheduled in ((None, False), ("", False), ("ON", False), ("off", False), ("on", True)):
+            with self.subTest(value=value):
+                env = {k: v for k, v in self.environment.items() if k != "AI_SETUP_LOCAL_GATE"}
+                if value is not None:
+                    env["AI_SETUP_LOCAL_GATE"] = value
+                self.log.unlink(missing_ok=True)
+                done = subprocess.run(["make", "--no-print-directory", "test"], cwd=self.project, capture_output=True, text=True, timeout=60, env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(bool(self.calls()), scheduled)
+                self.assertEqual("gate/sh" in done.stdout, scheduled, done.stdout)
 
 
 class SchedulingEdgeTests(SchedulingHome):

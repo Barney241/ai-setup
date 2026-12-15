@@ -103,7 +103,7 @@ fi
 if run_id_ok "${AI_SETUP_CI_PARENT-}" && run_id_ok "${AI_SETUP_CI_JOB_RUN-}"; then
   plain=1
 fi
-[ "${AI_SETUP_LOCAL_GATE-}" = "off" ] && plain=1
+[ "${AI_SETUP_LOCAL_GATE-}" = "on" ] || plain=1
 [ -n "${AI_SETUP_GATE_MATCH-}" ] || plain=1
 
 if [ "$plain" -eq 0 ] && label_ok "${AI_SETUP_GATE_LABEL-}" && label_ok "${AI_SETUP_GATE_JOB-}" && label_ok "${AI_SETUP_GATE_PHASE-}" && resolved_helper; then
