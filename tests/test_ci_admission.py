@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import fcntl
 import importlib.machinery
@@ -34,6 +35,10 @@ def unsupervisable(self):
     raise OSError(24, "Too many open files")
 if os.environ.get("TEST_NO_SUPERVISION"):
     module.Supervisor.prepare = unsupervisable
+def refused_group(pid, group):
+    raise PermissionError(1, "Operation not permitted")
+if os.environ.get("TEST_NO_KEEPER"):
+    module.os.setpgid = refused_group
 os.sched_getaffinity = lambda pid: set(range(8))
 module.main()
 """
@@ -384,6 +389,35 @@ class LifecycleTests(Case):
         self.assertEqual(self.jobs(), [])
         self.assertEqual(self.ci("run", *self.marker(), TEST_NO_SUPERVISION="1").returncode, 0)
 
+    def test_nothing_starts_when_the_reservation_holder_cannot_be_set_up(self):
+        refusal = self.refused(70, "--exclusive", TEST_NO_KEEPER="1")
+        self.assertIn("the scheduler failed", refusal)
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(self.ci("run", *self.marker(), TEST_NO_KEEPER="1").returncode, 0)
+
+    def test_a_stale_enclosing_reservation_does_not_restart_the_max_wait_clock(self):
+        self.hold("one", "--exclusive")
+        wait_for(lambda: self.started() == ["one"])
+
+        def opened(process):
+            for entry in pathlib.Path(f"/proc/{process.pid}/fd").iterdir():
+                with contextlib.suppress(OSError):
+                    if os.readlink(entry) == str(self.queue / "lock"):
+                        return True
+            return False
+
+        stale = dict(self.env, AI_SETUP_CI_SLOT=f"{9:012d}-{'0' * 32}")
+        with open(self.queue / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = subprocess.Popen(self.argv("run", "--cpus", "1", "--max-wait", "2", *self.marker()), env=stale, stderr=subprocess.DEVNULL)
+            wait_for(lambda: opened(waiting))
+            began = time.monotonic()
+            time.sleep(1.4)
+        time.sleep(max(0.0, began + 2.7 - time.monotonic()))
+        self.release("one")
+        self.assertEqual(waiting.wait(timeout=20), 75)
+        self.assertFalse((self.tmp / "ran").exists())
+
     def test_a_run_that_had_to_wait_is_not_started_past_max_wait(self):
         queue = ci.Queue(self.queue)
         clock = [100.0]
@@ -400,7 +434,7 @@ class LifecycleTests(Case):
             labels = {"project": None, "job": None, "step": None}
             with mock.patch.object(ci.time, "monotonic", lambda: clock[0]), mock.patch.object(ci.time, "sleep", later), mock.patch.object(ci, "host_state", lambda cores: idle):
                 with self.assertRaises(ci.Refused) as refused:
-                    ci.wait_for_slot(queue, wanted, limits, labels, 0.2, [])
+                    ci.wait_for_slot(queue, wanted, limits, labels, ci.Deadline(0.2), [])
         self.assertEqual(refused.exception.status, 75)
         self.assertEqual(list(self.queue.glob("*.ticket")), [])
         os.close(queue.mutex)

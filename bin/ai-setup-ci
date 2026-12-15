@@ -756,7 +756,7 @@ class Queue:
             fcntl.flock(self.mutex, fcntl.LOCK_UN)
 
 
-def keep(slot, wrapper, command):
+def keep(slot, wrapper, command, ready):
     prctl(PR_SET_NAME, KEEPER_NAME)
     os.setpgid(0, 0)
     signal.set_wakeup_fd(-1)
@@ -767,20 +767,26 @@ def keep(slot, wrapper, command):
         signal.signal(signum, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_BLOCK, wake)
     prctl(PR_SET_PDEATHSIG, signal.SIGUSR1)
-    os.closerange(3, slot.descriptor)
-    os.closerange(slot.descriptor + 1, os.sysconf("SC_OPEN_MAX"))
+    low, high = sorted((slot.descriptor, ready))
+    os.closerange(3, low)
+    os.closerange(low + 1, high)
+    os.closerange(high + 1, os.sysconf("SC_OPEN_MAX"))
     null = os.open(os.devnull, os.O_RDWR)
     for stream in (0, 1, 2):
         os.dup2(null, stream)
+    os.write(ready, b"1")
+    os.close(ready)
     queue = None
     exited = False
     while True:
         if queue is None and os.getppid() != wrapper:
             if not exited:
                 send_signal([command], signal.SIGTERM)
-            queue = Queue(slot.queue.directory)
-            with contextlib.suppress(OSError), queue.locked():
-                write_ticket(slot.descriptor, dict(slot.ticket, state="orphaned", since=time.monotonic()))
+            queue = slot.queue.directory
+            with contextlib.suppress(Exception):
+                marked = dict(slot.ticket, state="orphaned", since=time.monotonic())
+                with Queue(queue).locked():
+                    write_ticket(slot.descriptor, marked)
         try:
             pid, status = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
@@ -795,8 +801,10 @@ def keep(slot, wrapper, command):
         elif not pid:
             signal.sigwait(wake)
     if queue:
-        with queue.locked():
-            queue.remove(slot.token)
+        with contextlib.suppress(Exception):
+            held = Queue(queue)
+            with held.locked():
+                held.remove(slot.token)
     os._exit(0)
 
 
@@ -813,12 +821,19 @@ class Slot:
 
         def prepare():
             prctl(PR_SET_CHILD_SUBREAPER, 1)
+            ready, confirm = (private(end) for end in os.pipe())
             command = os.fork()
             if command == 0:
+                os.close(confirm)
+                if os.read(ready, 1) != b"1":
+                    os.write(2, b"ai-setup-ci: not started, the scheduler failed: cannot hold the reservation\n")
+                    os._exit(SCHEDULER_EXIT)
+                os.close(ready)
                 prepare_child()
                 return
             try:
-                keep(self, wrapper, command)
+                os.close(ready)
+                keep(self, wrapper, command, confirm)
             finally:
                 os._exit(SCHEDULER_EXIT)
 
@@ -848,8 +863,7 @@ class Deadline:
         self.waited = True
 
 
-def inside(queue, parent, wanted, max_wait):
-    deadline = Deadline(max_wait)
+def inside(queue, parent, wanted, deadline):
     with queue.locked(deadline.busy):
         holder = queue.tickets().get(parent)
         deadline.check()
@@ -860,9 +874,8 @@ def inside(queue, parent, wanted, max_wait):
     return True
 
 
-def wait_for_slot(queue, wanted, limits, labels, max_wait, received):
-    deadline = Deadline(max_wait)
-    began = deadline.began
+def wait_for_slot(queue, wanted, limits, labels, deadline, received):
+    max_wait, began = deadline.max_wait, deadline.began
     ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=False)
 
     def cancelled():
@@ -918,11 +931,12 @@ def admit(options, environ):
         return None
     if options.max_wait is not None and not 0 <= options.max_wait < math.inf:
         raise Refused(2, "--max-wait must be zero or more seconds")
+    deadline = Deadline(options.max_wait)
     limits = capacity(environ)
     wanted = reservation(options, limits)
     queue = Queue(queue_dir(environ))
     parent = environ.get(SLOT_VARIABLE, "")
-    if SLOT.fullmatch(parent) and inside(queue, parent, wanted, options.max_wait):
+    if SLOT.fullmatch(parent) and inside(queue, parent, wanted, deadline):
         return None
     labels = {}
     for kind in ("project", "job", "step"):
@@ -935,7 +949,7 @@ def admit(options, environ):
         if signal.getsignal(signum) != signal.SIG_IGN
     }
     try:
-        slot = wait_for_slot(queue, wanted, limits, labels, options.max_wait, received)
+        slot = wait_for_slot(queue, wanted, limits, labels, deadline, received)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)

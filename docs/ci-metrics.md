@@ -93,7 +93,7 @@ A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 - The queue is one locked file per job in `~/.cache/ai-setup-ci/queue` (`AI_SETUP_CI_QUEUE_DIR`). There is no daemon. Jobs that see different directories do not see each other.
 - A reservation ends when the command ends, even if the command left background processes running.
 - Cancelling a waiting run ends it with that signal and starts nothing. No record is written for a run that never started.
-- A scheduled command runs under a small `ci-reservation` process. If `ai-setup-ci run` is killed, that process sends the command `SIGTERM` and keeps the reservation, shown as `orphaned`, until every process below it has ended, including ones that changed their environment or session. A daemon the command started keeps it too; work handed to a process that was already running is not seen.
+- A scheduled command runs under a small `ci-reservation` process. If `ai-setup-ci run` is killed, that process sends the command `SIGTERM` and keeps the reservation, shown as `orphaned`, until every process below it has ended, including ones that changed their environment or session. A daemon the command started keeps it too; work handed to a process that was already running is not seen. If the `ci-reservation` process is itself killed, the command gets `SIGTERM` and the reservation is not kept.
 - A nested reserving run uses the enclosing reservation without waiting. Asking for more than it holds is refused with exit 2. Siblings are not added up.
 - Caches, the working directory, the environment (apart from `AI_SETUP_CI_*`) and tool job counts are left alone: pass `-j` or the like yourself to stay inside `--cpus`.
 
