@@ -29,7 +29,7 @@ loader = importlib.machinery.SourceFileLoader("ai_setup_ci", {script!r})
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)
 module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
-module.cgroup_limits = lambda: {{"cpu": ("unlimited", None), "memory": ("unlimited", None)}}
+module.cgroup_limits = lambda: {{"cpu": ("limited", float(os.environ["TEST_CPU_QUOTA"])) if os.environ.get("TEST_CPU_QUOTA") else ("unlimited", None), "memory": ("unlimited", None)}}
 headroom = os.environ.get("TEST_HEADROOM")
 module.cgroup_headroom = lambda: int(headroom) if headroom else None
 def unsupervisable(self):
@@ -284,6 +284,19 @@ class AdmissionTests(Case):
         self.hold("one", "--memory", "2G")
         wait_for(lambda: self.started() == ["one"])
         capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_HEADROOM=str(6 * GB)), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
+            time.sleep(0.6)
+            self.assertEqual(self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker()).returncode, 0)
+            self.assertEqual([job["project"] for job in self.jobs() if job["state"] == "waiting"], ["boxed"])
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
+
+    def test_a_waiter_limited_by_its_own_cpu_quota_does_not_hold_back_others(self):
+        self.hold("one", "--cpus", "1")
+        wait_for(lambda: self.started() == ["one"])
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--cpus", "1", "--", "true"), env=dict(self.env, TEST_CPU_QUOTA="1", AI_SETUP_CI_CPU_BUDGET="1"), stderr=subprocess.DEVNULL)
         try:
             wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
             time.sleep(0.6)

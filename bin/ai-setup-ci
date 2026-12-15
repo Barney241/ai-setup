@@ -616,7 +616,7 @@ def capacity(environ):
         memory = size_bytes(wanted)
         if not 0 < memory <= total - floor:
             raise Refused(2, f"AI_SETUP_CI_MEMORY_BUDGET must leave {floor} of {total} bytes free")
-    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores}
+    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "cpu_capped": limits["cpu"][0] == "limited"}
 
 
 def reservation(options, limits):
@@ -924,6 +924,8 @@ def wait_for_slot(queue, wanted, limits, labels, deadline, received):
                         confined = "cgroup"
                     elif host["headroom"] < sum(other["memory"] for other in running) + ticket["memory"] + limits["floor"]:
                         confined = "reservations"
+                if confined is None and limits.get("cpu_capped") and sum(other["cpus"] for other in running) + ticket["cpus"] > limits["cpus"]:
+                    confined = "reservations"
                 tickets[name].update(seen=now, confined=confined)
                 ticket.update(seen=now, confined=confined)
                 admitted = chosen(tickets, limits, host, now) == name
