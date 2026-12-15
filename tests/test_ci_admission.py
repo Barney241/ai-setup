@@ -30,6 +30,10 @@ module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
 module.cgroup_limits = lambda: {{"cpu": ("unlimited", None), "memory": ("unlimited", None)}}
 headroom = os.environ.get("TEST_HEADROOM")
 module.cgroup_headroom = lambda: int(headroom) if headroom else None
+def unsupervisable(self):
+    raise OSError(24, "Too many open files")
+if os.environ.get("TEST_NO_SUPERVISION"):
+    module.Supervisor.prepare = unsupervisable
 os.sched_getaffinity = lambda pid: set(range(8))
 module.main()
 """
@@ -259,6 +263,17 @@ class AdmissionTests(Case):
         self.assertIn("available memory", self.refused(75, "--memory", "3G", "--max-wait", "0", TEST_HEADROOM=str(4 * GB)))
         self.assertEqual(self.ci("run", "--memory", "1G", *self.marker(), TEST_HEADROOM=str(6 * GB)).returncode, 0)
 
+    def test_a_waiter_confined_by_its_own_cgroup_does_not_hold_back_others(self):
+        capped = subprocess.Popen(self.argv("run", "--memory", "3G", "--", "true"), env=dict(self.env, TEST_HEADROOM=str(4 * GB)), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: self.states() == ["waiting"])
+            time.sleep(0.6)
+            self.assertEqual(self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker()).returncode, 0)
+            self.assertEqual(self.states(), ["waiting"])
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
+
     def test_headroom_is_the_tightest_level_without_reclaimable_cache(self):
         root = self.tmp / "cgroup"
         (root / "outer" / "inner").mkdir(parents=True)
@@ -279,7 +294,7 @@ class AdmissionTests(Case):
         host = {"available": 8 * GB, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(state="waiting", project=None, cpus=1, memory=0, since=1000.0):
-            return {"state": state, "project": project, "cpus": cpus, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0}
+            return {"state": state, "project": project, "cpus": cpus, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": False}
 
         queue = {"1": ticket(memory=16 * GB), "2": ticket()}
         self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2")
@@ -336,7 +351,7 @@ class LifecycleTests(Case):
         wait_for(lambda: self.states() == ["running", "waiting"])
         with open(self.queue / "lock") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.assertEqual(waiting.wait(timeout=8), 75)
+            self.assertEqual(waiting.wait(timeout=5), 75)
         self.assertFalse((self.tmp / "ran").exists())
         self.assertEqual(self.states(), ["running"])
 
@@ -362,6 +377,33 @@ class LifecycleTests(Case):
         self.refused(75, "--cpus", "1", "--max-wait", "0.5")
         os.kill(int(marker.read_text()), signal.SIGKILL)
         wait_for(lambda: self.jobs() == [])
+
+    def test_nothing_starts_when_the_work_cannot_be_supervised(self):
+        refusal = self.refused(70, "--exclusive", TEST_NO_SUPERVISION="1")
+        self.assertIn("the scheduler failed", refusal)
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(self.ci("run", *self.marker(), TEST_NO_SUPERVISION="1").returncode, 0)
+
+    def test_a_run_that_had_to_wait_is_not_started_past_max_wait(self):
+        queue = ci.Queue(self.queue)
+        clock = [100.0]
+        with open(self.queue / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+
+            def later(seconds):
+                clock[0] += 0.25
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+            limits = {"cpus": 4, "memory": 8 * GB, "floor": GB, "cores": 8}
+            idle = {"available": 32 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+            wanted = {"cpus": 1, "memory": 0, "exclusive": False}
+            labels = {"project": None, "job": None, "step": None}
+            with mock.patch.object(ci.time, "monotonic", lambda: clock[0]), mock.patch.object(ci.time, "sleep", later), mock.patch.object(ci, "host_state", lambda cores: idle):
+                with self.assertRaises(ci.Refused) as refused:
+                    ci.wait_for_slot(queue, wanted, limits, labels, 0.2, [])
+        self.assertEqual(refused.exception.status, 75)
+        self.assertEqual(list(self.queue.glob("*.ticket")), [])
+        os.close(queue.mutex)
 
     def test_a_scheduled_command_keeps_its_figures_and_signal_delivery(self):
         work = "import time; data = bytearray(80 * 1024 * 1024); end = time.process_time() + 0.5\nwhile time.process_time() < end: pass"

@@ -64,7 +64,7 @@ ai-setup-ci status
 | `--cpus N` | CPUs to reserve, default 1 when another reservation option is given |
 | `--memory SIZE` | memory to reserve, in bytes or with `K`, `M`, `G`; default none |
 | `--exclusive` | the whole CPU budget, and no other scheduled job beside it |
-| `--max-wait SECONDS` | give up after this long with exit 75; default wait without limit. Nothing is started more than 0.25 s past it. |
+| `--max-wait SECONDS` | give up after this long with exit 75; default wait without limit. A run that had to wait at all is not started once it has passed; `0` tries once. |
 
 Reservations are **advisory**: nothing caps what the command then uses, and work started without a reservation is noticed only through pressure and free memory.
 Work that a daemon does for the command, such as a Nix or Docker build, is outside them too.
@@ -78,13 +78,14 @@ Work that a daemon does for the command, such as a Nix or Docker build, is outsi
 - Every job should see the same budgets; each one decides with its own.
 
 A reservation that can never fit is refused with exit 2 before queueing.
-If the queue cannot be read or written, a scheduled run exits 70 and does not start the command.
+If the queue cannot be read or written, or the command cannot be supervised, for example with no file descriptors left, a scheduled run exits 70 and does not start the command.
 
 ### Order
 
 The next job is the one whose `--project` holds the fewest reserved CPUs, then the oldest.
 Only that job may start, so a large one is not overtaken by later small ones; after 2 minutes of waiting a job goes before all newer ones.
 When nothing is admitted, a job that does not fit the machine right now does not hold back one that does.
+A job that its own cgroup memory limit cannot fit is passed over until it can.
 A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 
 ### Lifetime

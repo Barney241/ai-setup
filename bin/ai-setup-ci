@@ -54,7 +54,6 @@ POLL_SECONDS = 0.2
 NOTICE_SECONDS = 2.0
 STALE_WAITER_SECONDS = 10.0
 AGED_SECONDS = 120.0
-DEADLINE_GRACE_SECONDS = 0.25
 KEEPER_NAME = b"ci-reservation"
 MEMORY_FLOOR_BYTES = 2 * 1024**3
 CPU_PRESSURE_ALONE = 80.0
@@ -154,14 +153,16 @@ def readable(descriptor, seconds):
 
 def run_unsupervised(command, environ, pending=(), slot=None):
     prctl(PR_SET_CHILD_SUBREAPER, 0)
-    if slot:
-        os.set_inheritable(slot.descriptor, True)
     restore_sigchld()
     for signum in (signal.SIGPIPE, signal.SIGXFSZ, *CANCEL_SIGNALS):
         if signal.getsignal(signum) != signal.SIG_IGN or signum in (signal.SIGPIPE, signal.SIGXFSZ):
             signal.signal(signum, signal.SIG_DFL)
     for signum in pending:
         os.kill(os.getpid(), signum)
+    if slot:
+        slot.release()
+        print("ai-setup-ci: not started, the scheduler failed: cannot supervise the command", file=sys.stderr)
+        sys.exit(SCHEDULER_EXIT)
     try:
         os.execvpe(command[0], command, environ)
     except OSError as error:
@@ -637,7 +638,7 @@ def host_state(cores):
     available = meminfo("MemAvailable")
     if headroom is not None:
         available = min(available, headroom)
-    return {"available": available, "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
+    return {"available": available, "headroom": headroom, "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
 
 
 def blocker(ticket, running, limits, host):
@@ -669,7 +670,7 @@ def waiting_line(tickets, running, now):
         aged = now - ticket["since"] >= AGED_SECONDS
         return (not aged, 0 if aged else used.get(ticket["project"], 0), name)
 
-    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and now - ticket["seen"] < STALE_WAITER_SECONDS]
+    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and not ticket["confined"] and now - ticket["seen"] < STALE_WAITER_SECONDS]
     return sorted(fresh, key=rank)
 
 
@@ -692,7 +693,7 @@ def write_ticket(descriptor, ticket):
     os.ftruncate(descriptor, len(payload))
 
 
-TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for"}
+TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined"}
 
 
 class Queue:
@@ -766,11 +767,11 @@ def keep(slot, wrapper, command):
         signal.signal(signum, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_BLOCK, wake)
     prctl(PR_SET_PDEATHSIG, signal.SIGUSR1)
+    os.closerange(3, slot.descriptor)
+    os.closerange(slot.descriptor + 1, os.sysconf("SC_OPEN_MAX"))
     null = os.open(os.devnull, os.O_RDWR)
     for stream in (0, 1, 2):
         os.dup2(null, stream)
-    os.closerange(3, slot.descriptor)
-    os.closerange(slot.descriptor + 1, os.sysconf("SC_OPEN_MAX"))
     queue = None
     exited = False
     while True:
@@ -832,16 +833,26 @@ class Slot:
             warn(f"reservation not released cleanly: {error.strerror}")
 
 
-def deadline(began, max_wait):
-    if max_wait is not None and time.monotonic() - began > max_wait + DEADLINE_GRACE_SECONDS:
-        raise Refused(MAX_WAIT_EXIT, f"not started: --max-wait {max_wait:g} s passed while the queue was busy")
+class Deadline:
+    def __init__(self, max_wait):
+        self.max_wait = max_wait
+        self.began = time.monotonic()
+        self.waited = False
+
+    def check(self, waiting_for="turn"):
+        if self.max_wait is not None and self.waited and time.monotonic() - self.began >= self.max_wait:
+            raise Refused(MAX_WAIT_EXIT, f"not started: still waiting for {waiting_for} after {self.max_wait:g} s")
+
+    def busy(self):
+        self.check()
+        self.waited = True
 
 
 def inside(queue, parent, wanted, max_wait):
-    began = time.monotonic()
-    with queue.locked(lambda: deadline(began, max_wait)):
+    deadline = Deadline(max_wait)
+    with queue.locked(deadline.busy):
         holder = queue.tickets().get(parent)
-        deadline(began, max_wait)
+        deadline.check()
     if holder is None or holder["state"] == "waiting":
         return False
     if wanted["cpus"] > holder["cpus"] or wanted["memory"] > holder["memory"] or wanted["exclusive"] > holder["exclusive"]:
@@ -850,32 +861,39 @@ def inside(queue, parent, wanted, max_wait):
 
 
 def wait_for_slot(queue, wanted, limits, labels, max_wait, received):
-    began = time.monotonic()
-    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn")
+    deadline = Deadline(max_wait)
+    began = deadline.began
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=False)
 
-    def check():
+    def cancelled():
         if received:
             raise Cancelled(received[0])
-        deadline(began, max_wait)
 
-    with queue.locked(check):
+    def busy():
+        cancelled()
+        deadline.check(ticket["waiting_for"])
+        deadline.waited = True
+
+    with queue.locked(busy):
         name, descriptor = queue.add(ticket)
     noticed = False
     try:
         while True:
-            check()
-            with queue.locked(check):
+            cancelled()
+            with queue.locked(busy):
                 tickets = queue.tickets()
                 now = time.monotonic()
-                ticket["seen"] = tickets[name]["seen"] = now
                 host = host_state(limits["cores"])
+                confined = host["headroom"] is not None and host["headroom"] < ticket["memory"] + limits["floor"]
+                tickets[name].update(seen=now, confined=confined)
+                ticket.update(seen=now, confined=confined)
                 admitted = chosen(tickets, limits, host, now) == name
-                check()
-                if admitted:
-                    ticket.update(state="running", since=now, waiting_for=None)
-                else:
+                if not admitted:
                     running = [other for other in tickets.values() if other["state"] != "waiting"]
                     ticket["waiting_for"] = blocker(ticket, running, limits, host) or "turn"
+                deadline.check(ticket["waiting_for"])
+                if admitted:
+                    ticket.update(state="running", since=now, waiting_for=None)
                 write_ticket(descriptor, ticket)
             if admitted:
                 return Slot(queue, name, descriptor, ticket, now - began)
@@ -886,6 +904,7 @@ def wait_for_slot(queue, wanted, limits, labels, max_wait, received):
                 noticed = True
                 warn(f"waiting for {ticket['waiting_for']}, see ai-setup-ci status")
             time.sleep(POLL_SECONDS if max_wait is None else min(POLL_SECONDS, max(0.0, max_wait - waited)))
+            deadline.waited = True
     except BaseException:
         queue.withdraw(name)
         os.close(descriptor)
