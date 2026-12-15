@@ -296,7 +296,7 @@ class OutageTests(Base):
         result = self.auto(server, "--max-seconds", "2")
         self.assertLess(time.monotonic() - began, 8)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(self.state()["last_error_class"], "timeout")
+        self.assertEqual((self.state()["last_error_class"], self.state()["failures"]), (None, 0))
         self.assertFalse((self.store / f"{FRESH}.exported").exists())
 
     def test_gates_are_not_blocked_while_the_collector_hangs(self):
@@ -494,14 +494,24 @@ class ProtocolFailureTests(Base):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(self.state()["last_error_class"], "bad_response")
 
-    def test_a_dripping_collector_cannot_outlive_the_run_budget(self):
+    def test_a_dripping_collector_is_cut_off_at_the_request_timeout_and_backs_off(self):
+        server = self.prepare()
+        server.drip = 1000
+        began = time.monotonic()
+        result = self.auto(server)
+        self.assertLess(time.monotonic() - began, 16)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual((self.state()["last_error_class"], self.state()["failures"]), ("timeout", 1))
+        self.assertFalse((self.store / f"{FRESH}.exported").exists())
+
+    def test_a_dripping_collector_cannot_outlive_a_short_run_budget_and_is_not_blamed(self):
         server = self.prepare()
         server.drip = 1000
         began = time.monotonic()
         result = self.auto(server, "--max-seconds", "2")
         self.assertLess(time.monotonic() - began, 7)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(self.state()["last_error_class"], "timeout")
+        self.assertEqual((self.state()["last_error_class"], self.state()["failures"]), (None, 0))
         self.assertFalse((self.store / f"{FRESH}.exported").exists())
 
     def test_backoff_counts_from_the_failure_not_from_the_start(self):
@@ -778,6 +788,7 @@ class StateSchemaTests(Base):
             (self.store / "export.state").write_text(json.dumps(dict(good, **change)))
             status = self.ci("export-status")
             self.assertEqual(status.returncode, 0, change)
+            self.assertFalse(json.loads(self.ci("export-status", "--json").stdout)["initialised"], change)
             self.assertNotIn("Traceback", status.stderr, change)
             for leaked in ("/home/", "hunter2", "/etc/passwd", "id_rsa", "later"):
                 self.assertNotIn(leaked, status.stdout + status.stderr, change)

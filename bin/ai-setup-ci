@@ -1884,8 +1884,13 @@ def deliver(directory, endpoint, host, batch, deadline, tally):
     allowed = min(AUTO_REQUEST_SECONDS, deadline - time.monotonic())
     if allowed < MIN_REQUEST_SECONDS:
         raise ExportFailure("deadline")
-    with time_limit(allowed):
-        refused = send(endpoint, otlp_payload(batch, host), allowed)
+    try:
+        with time_limit(allowed):
+            refused = send(endpoint, otlp_payload(batch, host), allowed)
+    except NETWORK_ERRORS as error:
+        if allowed < AUTO_REQUEST_SECONDS and error_class(error) == "timeout":
+            raise ExportFailure("deadline") from None
+        raise
     if refused >= len(batch):
         raise ExportFailure("rejected")
     mark_sent(directory, batch, "partial" if refused else "exported")
