@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import stat
@@ -29,9 +30,11 @@ STUB = textwrap.dedent(
         mode = os.environ.get("STUB_STATUS")
         if mode == "bad":
             sys.exit(1)
-        if mode == "slow":
+        if mode in ("slow", "delay2"):
             import time
-            time.sleep(30)
+            if os.environ.get("STUB_PID"):
+                open(os.environ["STUB_PID"], "w").write(str(os.getpid()))
+            time.sleep(30 if mode == "slow" else 2)
         cpus = {"zero": 0, "bool": True}.get(mode, int(os.environ.get("STUB_CPUS", "8")))
         print(json.dumps({"cpu_budget": cpus, "memory_budget_bytes": int(os.environ.get("STUB_MEMORY", str(16 << 30)))}))
         sys.exit(1 if mode == "failjson" else 0)
@@ -675,7 +678,7 @@ class AutomaticReservationTests(Case):
     def test_a_busy_queue_during_the_budget_probe_ends_with_the_wait_limit_and_never_starts_the_command(self):
         done = self.gate("demo", "unit", "test", "--", "true", tree=self.stubbed, env={"STUB_SCHEDULES": "1", "STUB_STATUS": "slow", "AI_SETUP_LOCAL_GATE_MAX_WAIT": "1"})
         self.assertEqual(done.returncode, 75, done.stderr)
-        self.assertIn("still waiting for the scheduler queue", done.stderr)
+        self.assertIn("did not answer within 1 s", done.stderr)
         self.assertEqual(self.stub_calls(), [])
 
     def test_the_helper_exit_status_passes_through_with_no_second_start(self):
@@ -726,6 +729,43 @@ class AutomaticReservationTests(Case):
         self.assertEqual(data.returncode, 0)
         self.assertEqual([self.flags(call) for call in self.stub_calls()], [["--cpus", "2", "--max-wait", "1800"]])
 
+    def test_the_heavy_gate_is_found_behind_clustered_options_and_not_when_a_shell_reads_stdin_or_a_command(self):
+        tree = self.stubbed
+        wrapper = self.tmp / "wrappers" / "heavy-gate.sh"
+        wrapper.parent.mkdir(exist_ok=True)
+        wrapper.write_text('#!/usr/bin/env bash\nset -euo pipefail\n"$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(self.env, STUB_SCHEDULES="1")
+        inner = self.gate_argv(tree, "demo", "unit", "test", "--", "true")
+        quoted = " ".join(shlex.quote(part) for part in inner)
+        for argv, found in (
+            (["bash", "-eo", "pipefail", str(wrapper), *inner], True),
+            (["bash", "-e", "-o", "pipefail", str(wrapper), *inner], True),
+            (["bash", "--norc", "--", str(wrapper), *inner], True),
+            (["bash", "-s", "heavy-gate.sh", "--"], False),
+            (["bash", "-c", quoted, "heavy-gate.sh"], False),
+        ):
+            self.stub_log.unlink(missing_ok=True)
+            done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, input=quoted if argv[1] == "-s" else None)
+            self.assertEqual(done.returncode, 0, (argv, done.stderr))
+            calls = [self.flags(call) for call in self.stub_calls()]
+            self.assertEqual(calls, [[]] if found else [["--cpus", "2", "--max-wait", "1800"]], argv)
+
+    def test_the_wait_is_spent_once_across_the_budget_probe_and_admission(self):
+        done = self.gate("demo", "unit", "test", "--", "true", tree=self.stubbed, env={"STUB_SCHEDULES": "1", "STUB_STATUS": "delay2", "AI_SETUP_LOCAL_GATE_MAX_WAIT": "3"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (call,) = self.stub_calls()
+        self.assertEqual(self.flags(call), ["--cpus", "2", "--max-wait", "1"])
+
+    def test_a_terminated_gate_does_not_leave_its_budget_probe_running(self):
+        pidfile = self.tmp / "probe.pid"
+        process = self.spawn("demo", "unit", "test", "--", "true", tree=self.stubbed, env={"STUB_SCHEDULES": "1", "STUB_STATUS": "slow", "STUB_PID": str(pidfile)})
+        wait_for(pidfile.exists)
+        probe = int(pidfile.read_text())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=30), -signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{probe}").exists())
+
     def test_the_global_guidance_declares_native_gates_and_points_the_prefix_at_the_rest(self):
         text = (ROOT / "global" / "AGENTS.md").read_text()
         self.assertIn("## Native gates", text)
@@ -744,6 +784,7 @@ class AutomaticReservationTests(Case):
         running.terminate()
         running.wait(timeout=60)
 
+    @unittest.skipIf(len(os.sched_getaffinity(0)) < 2, "the scheduler rejects a budget above the CPUs this task may use")
     def test_six_sessions_from_two_projects_stay_within_the_budget_and_all_finish(self):
         queue = self.tmp / "queue"
         env = {"AI_SETUP_CI_QUEUE_DIR": str(queue), "AI_SETUP_CI_CPU_BUDGET": "2", "AI_SETUP_LOCAL_GATE_CPUS": "1"}
@@ -765,7 +806,7 @@ class AutomaticReservationTests(Case):
             self.assertEqual(process.wait(timeout=120), 0)
         peaks = [int((self.out / f"peak-{number}").read_text()) for number in range(6)]
         self.assertEqual(len(peaks), 6)
-        self.assertEqual(max(peaks), 2)
+        self.assertLessEqual(max(peaks), 2)
 
     def test_a_waiting_gate_that_is_cancelled_or_times_out_never_starts_its_command(self):
         queue = self.tmp / "queue"

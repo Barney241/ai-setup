@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 
 PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -150,16 +151,37 @@ class QueueBusy(Exception):
     pass
 
 
+def stop_probe_on(probe):
+    def handler(number, frame):
+        probe.kill()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    return {number: signal.signal(number, handler) for number in (signal.SIGTERM, signal.SIGINT)}
+
+
 def effective_budget(tool, wait):
     try:
-        done = subprocess.run([*interpreter(), tool, "status", "--json"], capture_output=True, timeout=wait, check=False)
-        report = json.loads(done.stdout.decode("utf-8"))
-        cpus, memory = report["cpu_budget"], report["memory_budget_bytes"]
-    except subprocess.TimeoutExpired:
-        raise QueueBusy from None
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        probe = subprocess.Popen([*interpreter(), tool, "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
         return None
-    if done.returncode != 0 or not all(isinstance(value, int) and not isinstance(value, bool) and value >= 1 for value in (cpus, memory)):
+    previous = stop_probe_on(probe)
+    try:
+        try:
+            stdout, _ = probe.communicate(timeout=wait)
+        except subprocess.TimeoutExpired:
+            probe.kill()
+            probe.communicate()
+            raise QueueBusy from None
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    try:
+        report = json.loads(stdout.decode("utf-8"))
+        cpus, memory = report["cpu_budget"], report["memory_budget_bytes"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if probe.returncode != 0 or not all(isinstance(value, int) and not isinstance(value, bool) and value >= 1 for value in (cpus, memory)):
         return None
     return cpus, memory
 
@@ -177,13 +199,23 @@ def script_operand(command):
         return ""
     if os.path.basename(command[0]) not in SHELLS:
         return command[0]
-    skip = False
+    skip = 0
     for part in command[1:]:
         if skip:
-            skip = False
-        elif part in ("-o", "+o", "-O", "+O"):
-            skip = True
-        elif not part.startswith(("-", "+")):
+            skip -= 1
+        elif part in ("--rcfile", "--init-file"):
+            skip = 1
+        elif part == "--":
+            skip = 0
+            continue
+        elif part.startswith("--"):
+            continue
+        elif part.startswith(("-", "+")) and len(part) > 1:
+            letters = part[1:]
+            if "s" in letters or "c" in letters:
+                return ""
+            skip = letters.count("o") + letters.count("O")
+        else:
             return part
     return ""
 
@@ -222,10 +254,15 @@ def automatic_reservation(environ, phase, tool):
     if not schedules(tool, wanted):
         say("this ai-setup-ci cannot schedule, running without a reservation")
         return []
+    started = time.monotonic()
     try:
         budget = effective_budget(tool, wait)
     except QueueBusy:
-        say(f"not started: still waiting for the scheduler queue after {wait} s")
+        say(f"not started: the scheduler did not answer within {wait} s")
+        sys.exit(WAIT_EXIT)
+    wait -= int(time.monotonic() - started)
+    if wait < 1:
+        say("not started: the scheduler budget took the whole wait")
         sys.exit(WAIT_EXIT)
     if budget is None:
         say("the scheduler budget could not be read, running without a reservation")

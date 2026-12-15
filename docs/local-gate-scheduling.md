@@ -23,7 +23,7 @@
 | `AI_SETUP_LOCAL_GATE_MEMORY` | memory for this run, bytes or `K`, `M`, `G` |
 | `AI_SETUP_LOCAL_GATE_MAX_WAIT` | seconds to wait for a slot, 1 to 86400 |
 
-A value that is not usable, or a configured request larger than the machine's budget, is never reduced silently: the gate prints the name of the variable (never the value) and runs without a reservation. A request larger than the budget names no variable and prints no value.
+A value that is not usable is never reduced silently: the gate prints the name of the variable (never the value) and runs without a reservation. A configured request larger than the machine's budget is not reduced either: the gate prints that it is larger than the scheduler budget (no variable name, no value) and runs without a reservation.
 
 ## Native gates
 
@@ -38,7 +38,7 @@ A repo whose entrypoint already times and schedules itself says so in `.agents/a
 
 Agents run those unchanged: no `local-gate` prefix, no flags, no second slot. Any gate not listed uses the helper above.
 
-## When nothing is reserved
+## When the automatic reservation does not apply
 
 Nothing is reserved in these cases. Which ones keep a metrics record is stated per line.
 
@@ -48,7 +48,7 @@ Nothing is reserved in these cases. Which ones keep a metrics record is stated p
 - A repo's `heavy-gate.sh` is an ancestor process. It holds its own slot, so the gate must not take another. The process tree is what is checked (the script a shell runs, up to 24 ancestors, not any argument that happens to share the name); a `HEAVY_GATE_KILL_GRACE_SECONDS` variable alone proves nothing. Where a different wrapper holds a slot, add `AI_SETUP_LOCAL_GATE_SCHEDULE=off` to the invocation.
 - The installed `ai-setup-ci` cannot schedule or report its budget (an older package): one warning line, then the gate runs with metrics only.
 
-A busy scheduler queue while the budget is read counts against the wait: after the wait the gate exits 75 without starting the command.
+The wait is spent once: the time the budget probe takes is subtracted from the wait given to the scheduler, and a probe that does not answer within the wait ends the gate with exit 75 without starting the command.
 
 ## Exit status and cancellation
 
