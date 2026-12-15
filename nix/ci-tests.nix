@@ -7,6 +7,7 @@ runCommand "ai-setup-ci-tests" {
   mkdir bin tests
   cp ${../bin/ai-setup-ci} bin/ai-setup-ci
   cp ${../tests/test_ci.py} tests/test_ci.py
-  python3 -m unittest -v tests.test_ci.ParityTests
+  cp ${../tests/test_ci_admission.py} tests/test_ci_admission.py
+  python3 -m unittest -v tests.test_ci.ParityTests tests.test_ci_admission
   touch $out
 ''

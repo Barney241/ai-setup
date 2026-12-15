@@ -1,8 +1,11 @@
 #!/usr/bin/env -S python3 -IS
 import argparse
+import contextlib
 import ctypes
 import datetime
 import errno
+import fcntl
+import hashlib
 import json
 import math
 import os
@@ -12,6 +15,7 @@ import resource
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -42,6 +46,23 @@ FOLLOW_SECONDS = 0.05
 EXPORT_BATCH = 500
 SENT_MARKERS = ("exported", "partial")
 INHERITED_SIGCHLD = signal.getsignal(signal.SIGCHLD)
+SENSOR_ROOT = pathlib.Path("/proc")
+SLOT_VARIABLE = "AI_SETUP_CI_SLOT"
+SLOT = re.compile(r"[0-9]{12}-[0-9a-f]{32}")
+SIZE = re.compile(r"([0-9]{1,15})([KMG]?)")
+SCHEDULER_EXIT = 70
+MAX_WAIT_EXIT = 75
+POLL_SECONDS = 0.2
+NOTICE_SECONDS = 2.0
+STALE_WAITER_SECONDS = 10.0
+AGED_SECONDS = 120.0
+KEEPER_NAME = b"ci-reservation"
+MEMORY_FLOOR_BYTES = 2 * 1024**3
+CPU_PRESSURE_ALONE = 80.0
+CPU_PRESSURE_SHARED = 50.0
+LOAD_PER_CORE_ALONE = 3.0
+LOAD_PER_CORE_SHARED = 1.5
+MEMORY_STALL = 10.0
 
 
 def warn(message):
@@ -132,7 +153,7 @@ def readable(descriptor, seconds):
     return bool(poller.poll(max(0.0, seconds) * 1000))
 
 
-def run_unsupervised(command, environ, pending=()):
+def run_unsupervised(command, environ, pending=(), slot=None):
     prctl(PR_SET_CHILD_SUBREAPER, 0)
     restore_sigchld()
     for signum in (signal.SIGPIPE, signal.SIGXFSZ, *CANCEL_SIGNALS):
@@ -140,6 +161,10 @@ def run_unsupervised(command, environ, pending=()):
             signal.signal(signum, signal.SIG_DFL)
     for signum in pending:
         os.kill(os.getpid(), signum)
+    if slot:
+        slot.release()
+        print("ai-setup-ci: not started, the scheduler failed: cannot supervise the command", file=sys.stderr)
+        sys.exit(SCHEDULER_EXIT)
     try:
         os.execvpe(command[0], command, environ)
     except OSError as error:
@@ -289,7 +314,8 @@ class Sentinel:
 
 
 class Supervisor:
-    def __init__(self, argv, environ, grace):
+    def __init__(self, argv, environ, grace, slot=None):
+        self.slot = slot
         self.argv = argv
         self.environ = environ
         self.grace = grace
@@ -328,7 +354,7 @@ class Supervisor:
                 self.argv,
                 env=self.environ,
                 close_fds=False,
-                preexec_fn=prepare_child,
+                preexec_fn=self.slot.keeper() if self.slot else prepare_child,
             )
             self.child = process.pid
             try:
@@ -348,13 +374,18 @@ class Supervisor:
         except Exception as error:
             warn(f"cleanup failed: {type(error).__name__}")
 
+    def commands(self, child):
+        if not self.slot:
+            return [child]
+        return [pid for pid, entry in process_table().items() if entry[0] == child]
+
     def follow(self, child):
         for signum in self.signums:
-            signal.signal(signum, lambda number, _: (self.received.append(number), send_signal([child], number)))
+            signal.signal(signum, lambda number, _: (self.received.append(number), send_signal(self.commands(child), number)))
         if self.status is not None:
             return
         if self.received:
-            send_signal([child], self.received[-1])
+            send_signal(self.commands(child), self.received[-1])
         kill_at = None
         while True:
             pid, status = os.waitpid(child, os.WNOHANG)
@@ -398,7 +429,7 @@ class Supervisor:
         except OSError:
             self.sampling_failed = True
             return {}
-        total = sum(entry[3] for entry in tree.values())
+        total = sum(entry[3] for pid, entry in tree.items() if not (self.slot and pid == self.child))
         if total:
             self.samples += 1
             self.tree_rss_peak = max(self.tree_rss_peak, total)
@@ -460,23 +491,85 @@ def mounted_root(mount_point, mounts):
     return found
 
 
-def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
-    unknown = {"cpu": ("unavailable", None), "memory": ("unavailable", None)}
+def cgroup2_listed(root, mounts):
+    with open(mounts) as handle:
+        for line in handle:
+            left, _, right = line.partition(" - ")
+            fields = left.split()
+            if len(fields) > 4 and unescaped(fields[4]) == root and right.split()[:1] == ["cgroup2"]:
+                return True
+    return False
+
+
+def cgroup2_mounted(root, mounts):
     try:
-        with open(membership) as handle:
-            paths = [line.split("::", 1)[1].strip() for line in handle if line.startswith("0::")]
+        return cgroup2_listed(root, mounts)
     except OSError:
-        return unknown
-    if not paths:
-        return unknown
+        return os.path.exists(os.path.join(root, "cgroup.controllers"))
+
+
+def unified_path(membership):
+    try:
+        with open(membership, newline="\n") as handle:
+            paths = [line.rstrip("\n").split("::", 1)[1] for line in handle if line.startswith("0::")]
+    except OSError:
+        return None
+    return paths[0] if len(paths) == 1 and paths[0].startswith("/") and ".." not in paths[0].split("/") else None
+
+
+def cgroup_levels(root, membership, mounts, strict=False):
+    mounted = strict and cgroup2_mounted(root, mounts)
+    path = unified_path(membership)
+    if path is None:
+        if mounted:
+            raise Refused(SCHEDULER_EXIT, "cannot tell which cgroup this job is in, so its limits are unknown")
+        return None
+    if mounted:
+        try:
+            listed = cgroup2_listed(root, mounts)
+        except OSError:
+            listed = False
+        if not listed:
+            raise Refused(SCHEDULER_EXIT, "cannot tell where the cgroup tree is mounted, so this job's limits are unknown")
     base = pathlib.Path(root)
     visible_root = mounted_root(root, mounts)
-    relative = os.path.relpath(paths[0], visible_root)
+    relative = os.path.relpath(path, visible_root)
     if relative.split(os.sep)[0] == "..":
-        return unknown
+        if mounted:
+            raise Refused(SCHEDULER_EXIT, "this job's cgroup is outside the mounted cgroup tree, so its limits are unknown")
+        return None
     node = base / relative
+    if mounted and not node.is_dir():
+        raise Refused(SCHEDULER_EXIT, "this job's cgroup is not in the mounted cgroup tree, so its limits are unknown")
     levels = [node, *node.parents]
-    levels = levels[: levels.index(base) + 1] if base in levels else [base]
+    return levels[: levels.index(base) + 1] if base in levels else [base], visible_root
+
+
+def cgroup_rooms(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    found = cgroup_levels(root, membership, mounts)
+    rooms = {}
+    for level in found[0] if found else []:
+        try:
+            limit = (level / "memory.max").read_text().strip()
+        except FileNotFoundError:
+            continue
+        if limit == "max":
+            continue
+        used = int((level / "memory.current").read_text())
+        stats = dict(line.split() for line in (level / "memory.stat").read_text().splitlines())
+        rooms[scope_id(level)] = max(0, int(limit) - used + int(stats.get("inactive_file", 0)))
+    return rooms
+
+
+def cgroup_headroom(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    return min(cgroup_rooms(root, membership, mounts).values(), default=None)
+
+
+def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    found = cgroup_levels(root, membership, mounts)
+    if not found:
+        return {"cpu": ("unavailable", None), "memory": ("unavailable", None)}
+    levels, visible_root = found
     limits = {}
     for resource_name, filename in (("cpu", "cpu.max"), ("memory", "memory.max")):
         values, seen = [], False
@@ -493,6 +586,648 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts=
         else:
             limits[resource_name] = ("unlimited" if seen and visible_root == "/" else "unavailable", None)
     return limits
+
+
+def scope_id(path):
+    info = os.stat(path)
+    return hashlib.sha256(f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()[:16]
+
+
+def cgroup_scopes(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts="/proc/self/mountinfo"):
+    found = cgroup_levels(root, membership, mounts, strict=True)
+    if not found:
+        return None
+    scopes = []
+    for level in found[0]:
+        limited = {}
+        for name, filename in (("cpu", "cpu.max"), ("memory", "memory.max")):
+            try:
+                fields = (level / filename).read_text().split()
+                if fields[0] != "max":
+                    limited[name] = int(fields[0]) / int(fields[1]) if name == "cpu" else int(fields[0])
+            except FileNotFoundError:
+                continue
+            except (OSError, IndexError, ValueError, ZeroDivisionError):
+                raise Refused(SCHEDULER_EXIT, "cannot read the cgroup limits") from None
+        if limited:
+            scopes.append({"id": scope_id(level), "cpu": limited.get("cpu"), "memory": limited.get("memory")})
+    return scopes
+
+
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Cancelled(Exception):
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def queue_dir(environ):
+    explicit = environ.get("AI_SETUP_CI_QUEUE_DIR")
+    if explicit:
+        return pathlib.Path(explicit)
+    cache = environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return pathlib.Path(cache) / "ai-setup-ci" / "queue"
+
+
+def size_bytes(text):
+    match = SIZE.fullmatch(text)
+    if not match:
+        raise Refused(2, "memory sizes are whole numbers of bytes, or end in K, M or G")
+    return int(match[1]) * 1024 ** ("KMG".index(match[2]) + 1 if match[2] else 0)
+
+
+def meminfo(field):
+    for line in (SENSOR_ROOT / "meminfo").read_text().splitlines():
+        name, _, rest = line.partition(":")
+        if name == field:
+            return int(rest.split()[0]) * 1024
+    raise Refused(SCHEDULER_EXIT, f"cannot read {field} from meminfo")
+
+
+def pressure(resource_name, kind):
+    try:
+        lines = (SENSOR_ROOT / "pressure" / resource_name).read_text().splitlines()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.EOPNOTSUPP):
+            raise
+        return None
+    for line in lines:
+        if line.startswith(f"{kind} "):
+            return float(dict(part.split("=") for part in line.split()[1:])["avg10"])
+    return None
+
+
+def budgets(cores, total):
+    floor = min(max(MEMORY_FLOOR_BYTES, total // 20), total // 4)
+    return max(1, cores - max(2, cores // 8)), min(total * 3 // 4, total - floor), floor
+
+
+def capacity(environ):
+    host_cores = len(os.sched_getaffinity(0))
+    host_total = meminfo("MemTotal")
+    cores, total = host_cores, host_total
+    limits = cgroup_limits()
+    if limits["cpu"][0] == "limited":
+        cores = min(cores, max(1, int(limits["cpu"][1])))
+    if limits["memory"][0] == "limited":
+        total = min(total, limits["memory"][1])
+    cpus, memory, floor = budgets(cores, total)
+    host_cpus, host_memory, host_floor = budgets(host_cores, host_total)
+    wanted = environ.get("AI_SETUP_CI_CPU_BUDGET")
+    if wanted:
+        if not wanted.isdigit() or not 1 <= int(wanted) <= cores:
+            raise Refused(2, f"AI_SETUP_CI_CPU_BUDGET must be 1 to {cores}")
+        cpus = host_cpus = int(wanted)
+    wanted = environ.get("AI_SETUP_CI_MEMORY_BUDGET")
+    if wanted:
+        memory = host_memory = size_bytes(wanted)
+        if not 0 < memory <= total - floor:
+            raise Refused(2, f"AI_SETUP_CI_MEMORY_BUDGET must leave {floor} of {total} bytes free")
+    overrides = {"cpus": cpus if environ.get("AI_SETUP_CI_CPU_BUDGET") else None, "memory": memory if environ.get("AI_SETUP_CI_MEMORY_BUDGET") else None}
+    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores, "overrides": overrides, "host": {"cpus": host_cpus, "memory": host_memory, "floor": host_floor}}
+
+
+def reservation(options, limits):
+    cpus = limits["cpus"] if options.exclusive else 1 if options.cpus is None else options.cpus
+    memory = size_bytes(options.memory) if options.memory else 0
+    if options.exclusive and options.cpus is not None:
+        raise Refused(2, "--exclusive already takes every CPU, drop --cpus")
+    if not 1 <= cpus <= limits["cpus"]:
+        raise Refused(2, f"--cpus must be 1 to {limits['cpus']}, the CPU budget here")
+    if memory > limits["memory"]:
+        raise Refused(2, f"--memory asks for {memory} bytes, the memory budget here is {limits['memory']}")
+    return {"cpus": cpus, "memory": memory, "exclusive": options.exclusive}
+
+
+def host_state(cores):
+    stall = pressure("memory", "full")
+    cpu = pressure("cpu", "some")
+    load = None if cpu is not None else float((SENSOR_ROOT / "loadavg").read_text().split()[0]) / cores
+    return {"available": meminfo("MemAvailable"), "headroom": cgroup_headroom(), "rooms": cgroup_rooms(), "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
+
+
+def scope_ids(ticket):
+    scopes = ticket.get("scopes")
+    return None if scopes is None else {scope["id"] for scope in scopes}
+
+
+def shares(ticket, other):
+    mine, theirs = scope_ids(ticket), scope_ids(other)
+    return mine is None or theirs is None or bool(mine & theirs)
+
+
+def scope_blocks(ticket, running, limits):
+    scopes = ticket.get("scopes")
+    if scopes is None:
+        return {"*": (limits["cpus"], limits["memory"])}
+    found = {}
+    wanted = limits.get("overrides") or {}
+    for scope in scopes:
+        cpu = budgets(max(1, int(scope["cpu"])), 1 << 62)[0] if scope["cpu"] is not None else None
+        memory = min(scope["memory"] * 3 // 4, scope["memory"] - budgets(1, scope["memory"])[2]) if scope["memory"] is not None else None
+        if cpu is not None and wanted.get("cpus"):
+            cpu = min(max(1, int(scope["cpu"])), wanted["cpus"])
+        if memory is not None and wanted.get("memory"):
+            memory = min(wanted["memory"], scope["memory"] - budgets(1, scope["memory"])[2])
+        found[scope["id"]] = (cpu, memory)
+    return found
+
+
+def local_block(ticket, running, limits):
+    reason, full = None, set()
+    for scope, (cpu, memory) in scope_blocks(ticket, running, limits).items():
+        peers = [other for other in running if scope == "*" or scope_ids(other) is None or scope in scope_ids(other)]
+        if cpu is not None and sum(other["cpus"] for other in peers) + ticket["cpus"] > cpu:
+            reason = reason or "cpus"
+            full.add(scope)
+        if memory is not None and sum(other["memory"] for other in peers) + ticket["memory"] > memory:
+            reason = reason or "reserved memory"
+            full.add(scope)
+    return reason, full
+
+
+def block(ticket, running, limits, host):
+    reach = limits.get("host", limits)
+    if running and (ticket["exclusive"] or any(other["exclusive"] for other in running)):
+        return "an exclusive job", None
+    if sum(other["cpus"] for other in running) + ticket["cpus"] > reach["cpus"]:
+        return "cpus", None
+    reserved = sum(other["memory"] for other in running) + ticket["memory"]
+    if reserved > reach["memory"]:
+        return "reserved memory", None
+    reason, full = local_block(ticket, running, limits)
+    if reason:
+        return reason, full
+    if host["available"] < reserved + reach["floor"]:
+        return "available memory", None
+    if host["memory_stall"] >= MEMORY_STALL:
+        return "memory pressure", None
+    if host["cpu_pressure"] is not None:
+        busy = host["cpu_pressure"] >= (CPU_PRESSURE_SHARED if running else CPU_PRESSURE_ALONE)
+    else:
+        busy = host["load"] >= (LOAD_PER_CORE_SHARED if running else LOAD_PER_CORE_ALONE)
+    return ("cpu pressure", None) if busy else (None, None)
+
+
+def blocker(ticket, running, limits, host):
+    return block(ticket, running, limits, host)[0]
+
+
+def waiting_line(tickets, running, now):
+    used = {}
+    for ticket in running:
+        used[ticket["project"]] = used.get(ticket["project"], 0) + ticket["cpus"]
+
+    def rank(item):
+        name, ticket = item
+        aged = now - ticket["since"] >= AGED_SECONDS
+        return (not aged, 0 if aged else used.get(ticket["project"], 0), name)
+
+    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and now - ticket["seen"] < STALE_WAITER_SECONDS]
+    return sorted(fresh, key=rank)
+
+
+def held_back(holders, ticket):
+    mine = scope_ids(ticket)
+    return any(blocking is None or mine is None or "*" in blocking or bool(mine & blocking) for blocking in holders)
+
+
+def chosen(tickets, limits, host, now):
+    running = [ticket for ticket in tickets.values() if ticket["state"] != "waiting"]
+    holders = []
+    for name, ticket in waiting_line(tickets, running, now):
+        reason, full = block(ticket, running, limits, host)
+        confined = ticket["confined"]
+        if reason is None and confined is None and (not running or not held_back(holders, ticket)):
+            return name
+        if reason is None and confined is None:
+            continue
+        if confined == "cgroup":
+            continue
+        if full or confined == "reservations":
+            if now - ticket["since"] >= AGED_SECONDS:
+                holders.append(set(full or ()) | set(ticket.get("binding") or ()) or {scope["id"] for scope in ticket["scopes"] or [] if scope["memory"] is not None} or {"*"})
+        else:
+            holders.append(None)
+    return None
+
+
+def private(descriptor):
+    moved = fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 3)
+    os.close(descriptor)
+    return moved
+
+
+def write_ticket(descriptor, ticket):
+    payload = json.dumps(ticket).encode()
+    os.pwrite(descriptor, payload, 0)
+    os.ftruncate(descriptor, len(payload))
+
+
+TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined", "scopes", "binding"}
+
+
+def readable_scopes(scopes):
+    if scopes is None:
+        return True
+    return isinstance(scopes, list) and all(
+        isinstance(scope, dict) and set(scope) == {"id", "cpu", "memory"} and isinstance(scope["id"], str)
+        and (scope["cpu"] is None or (isinstance(scope["cpu"], (int, float)) and not isinstance(scope["cpu"], bool) and 0 < scope["cpu"] < 1e9))
+        and (scope["memory"] is None or (isinstance(scope["memory"], int) and not isinstance(scope["memory"], bool) and scope["memory"] > 0))
+        for scope in scopes
+    )
+
+
+def integer_from(value, least):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def stamp(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e18
+
+
+def readable_ticket(ticket):
+    return (
+        ticket["state"] in ("waiting", "running", "orphaned")
+        and all(ticket[label] is None or isinstance(ticket[label], str) for label in ("project", "job", "step", "waiting_for"))
+        and integer_from(ticket["cpus"], 1) and integer_from(ticket["memory"], 0) and isinstance(ticket["exclusive"], bool)
+        and stamp(ticket["since"]) and stamp(ticket["seen"]) and ticket["confined"] in (None, "cgroup", "reservations")
+    )
+
+
+def readable_binding(binding):
+    return binding is None or (isinstance(binding, list) and all(isinstance(scope, str) for scope in binding))
+
+
+MAX_TICKET_BYTES = 65536
+
+
+def plain_file(descriptor, path):
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_TICKET_BYTES:
+        os.close(descriptor)
+        raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file")
+    return descriptor
+
+
+class Queue:
+    def __init__(self, directory):
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.directory = directory
+        self.mutex = private(plain_file(os.open(directory / "lock", os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600), directory / "lock"))
+
+    @contextlib.contextmanager
+    def locked(self, check=lambda: None):
+        while True:
+            try:
+                fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                check()
+                time.sleep(0.01)
+        try:
+            yield
+        finally:
+            fcntl.flock(self.mutex, fcntl.LOCK_UN)
+
+    def path(self, name):
+        return self.directory / f"{name}.ticket"
+
+    def tickets(self):
+        found, stale = {}, []
+        for path in sorted(self.directory.glob("*.ticket")):
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise Refused(SCHEDULER_EXIT, f"the queue holds an entry this version cannot read: {path}; once no ai-setup-ci job is running, delete that file") from None
+            plain_file(descriptor, path)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                info = os.fstat(descriptor)
+                stale.append((path, info.st_dev, info.st_ino, info.st_ctime_ns))
+                os.close(descriptor)
+            except BlockingIOError:
+                try:
+                    content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
+                    ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
+                    keys = set(ticket) if isinstance(ticket, dict) else set()
+                    if not TICKET_FIELDS - {"scopes", "binding"} <= keys <= TICKET_FIELDS or not readable_ticket(ticket) or not readable_scopes(ticket.get("scopes")) or not readable_binding(ticket.get("binding")):
+                        raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
+                finally:
+                    os.close(descriptor)
+                ticket.setdefault("scopes", None)
+                ticket.setdefault("binding", None)
+                found[path.stem] = ticket
+        for path, device, inode, changed in stale:
+            self.discard(path, device, inode, changed)
+        return found
+
+    def discard(self, path, device, inode, changed):
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError:
+            return
+        try:
+            info = os.fstat(descriptor)
+            if (info.st_dev, info.st_ino) == (device, inode):
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return
+                if os.fstat(descriptor).st_ctime_ns == changed:
+                    path.unlink(missing_ok=True)
+        finally:
+            os.close(descriptor)
+
+    def add(self, ticket):
+        last = max((int(path.name.split("-")[0]) for path in self.directory.glob("*.ticket")), default=0)
+        name = f"{last + 1:012d}-{os.urandom(16).hex()}"
+        descriptor = private(os.open(self.path(name), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        write_ticket(descriptor, ticket)
+        return name, descriptor
+
+    def remove(self, name):
+        self.path(name).unlink(missing_ok=True)
+
+    def withdraw(self, name):
+        with contextlib.suppress(OSError):
+            fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.remove(name)
+            fcntl.flock(self.mutex, fcntl.LOCK_UN)
+
+
+def keep(slot, wrapper, command, ready):
+    prctl(PR_SET_NAME, KEEPER_NAME)
+    os.setpgid(0, 0)
+    signal.set_wakeup_fd(-1)
+    for signum in (*CANCEL_SIGNALS, signal.SIGPIPE):
+        signal.signal(signum, signal.SIG_IGN)
+    wake = {signal.SIGCHLD, signal.SIGUSR1}
+    for signum in wake:
+        signal.signal(signum, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_BLOCK, wake)
+    prctl(PR_SET_PDEATHSIG, signal.SIGUSR1)
+    low, high = sorted((slot.descriptor, ready))
+    os.closerange(3, low)
+    os.closerange(low + 1, high)
+    os.closerange(high + 1, os.sysconf("SC_OPEN_MAX"))
+    null = os.open(os.devnull, os.O_RDWR)
+    for stream in (0, 1, 2):
+        os.dup2(null, stream)
+    os.write(ready, b"1")
+    os.close(ready)
+    queue = None
+    exited = False
+    while True:
+        if queue is None and os.getppid() != wrapper:
+            if not exited:
+                send_signal([command], signal.SIGTERM)
+            queue = slot.queue.directory
+            with contextlib.suppress(Exception):
+                marked = dict(slot.ticket, state="orphaned", since=time.monotonic())
+                with Queue(queue).locked():
+                    write_ticket(slot.descriptor, marked)
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid == command:
+            exited = True
+            if os.getppid() == wrapper:
+                try:
+                    exit_like(os.waitstatus_to_exitcode(status))
+                except SystemExit as leaving:
+                    os._exit(leaving.code)
+        elif not pid:
+            signal.sigwait(wake)
+    if queue:
+        with contextlib.suppress(Exception):
+            held = Queue(queue)
+            with held.locked():
+                held.remove(slot.token)
+    os._exit(0)
+
+
+class Slot:
+    def __init__(self, queue, name, descriptor, ticket, waited):
+        self.queue = queue
+        self.token = name
+        self.descriptor = descriptor
+        self.ticket = ticket
+        self.waited = waited
+
+    def keeper(self):
+        wrapper = os.getpid()
+
+        def prepare():
+            prctl(PR_SET_CHILD_SUBREAPER, 1)
+            ready, confirm = (private(end) for end in os.pipe())
+            command = os.fork()
+            if command == 0:
+                os.close(confirm)
+                if os.read(ready, 1) != b"1":
+                    os.write(2, b"ai-setup-ci: not started, the scheduler failed: cannot hold the reservation\n")
+                    os._exit(SCHEDULER_EXIT)
+                os.close(ready)
+                prepare_child()
+                return
+            try:
+                os.close(ready)
+                keep(self, wrapper, command, confirm)
+            finally:
+                os._exit(SCHEDULER_EXIT)
+
+        return prepare
+
+    def release(self):
+        try:
+            with self.queue.locked():
+                self.queue.remove(self.token)
+            os.close(self.descriptor)
+        except OSError as error:
+            warn(f"reservation not released cleanly: {error.strerror}")
+
+
+class Deadline:
+    def __init__(self, max_wait):
+        self.max_wait = max_wait
+        self.began = time.monotonic()
+        self.waited = False
+
+    def check(self, waiting_for="turn"):
+        if self.max_wait is not None and self.waited and time.monotonic() - self.began >= self.max_wait:
+            raise Refused(MAX_WAIT_EXIT, f"not started: still waiting for {waiting_for} after {self.max_wait:g} s")
+
+    def busy(self):
+        self.check()
+        self.waited = True
+
+
+def inside(queue, parent, wanted, deadline):
+    with queue.locked(deadline.busy):
+        holder = queue.tickets().get(parent)
+        deadline.check()
+    if holder is None or holder["state"] == "waiting":
+        return False
+    if wanted["cpus"] > holder["cpus"] or wanted["memory"] > holder["memory"] or wanted["exclusive"] > holder["exclusive"]:
+        raise Refused(2, "this nested reservation is larger than the enclosing one, raise the outer --cpus or --memory")
+    return True
+
+
+def confinement(ticket, running, rooms, floor):
+    need = ticket["memory"] + floor
+    if any(room < need for room in rooms.values()):
+        return "cgroup", None
+    binding = sorted(
+        scope for scope, room in rooms.items()
+        if room < need + sum(other["memory"] for other in running if scope_ids(other) is None or scope in scope_ids(other))
+    )
+    return ("reservations", binding) if binding else (None, None)
+
+
+def wait_for_slot(queue, wanted, limits, labels, deadline, received):
+    max_wait, began = deadline.max_wait, deadline.began
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None, binding=None, scopes=cgroup_scopes())
+
+    def cancelled():
+        if received:
+            raise Cancelled(received[0])
+
+    def busy():
+        cancelled()
+        deadline.check(ticket["waiting_for"])
+        deadline.waited = True
+
+    with queue.locked(busy):
+        name, descriptor = queue.add(ticket)
+    noticed = False
+    try:
+        while True:
+            cancelled()
+            with queue.locked(busy):
+                tickets = queue.tickets()
+                now = time.monotonic()
+                host = host_state(limits["cores"])
+                running = [other for other in tickets.values() if other["state"] != "waiting"]
+                confined, binding = confinement(ticket, running, host["rooms"], limits["floor"])
+                tickets[name].update(seen=now, confined=confined, binding=binding)
+                ticket.update(seen=now, confined=confined, binding=binding)
+                admitted = chosen(tickets, limits, host, now) == name
+                if not admitted:
+                    ticket["waiting_for"] = blocker(ticket, running, limits, host) or ("available memory" if confined else "turn")
+                deadline.check(ticket["waiting_for"])
+                if admitted:
+                    ticket.update(state="running", since=now, waiting_for=None)
+                write_ticket(descriptor, ticket)
+            if admitted:
+                return Slot(queue, name, descriptor, ticket, now - began)
+            waited = time.monotonic() - began
+            if max_wait is not None and waited >= max_wait:
+                raise Refused(MAX_WAIT_EXIT, f"not started: still waiting for {ticket['waiting_for']} after {max_wait:g} s")
+            if not noticed and waited >= NOTICE_SECONDS:
+                noticed = True
+                warn(f"waiting for {ticket['waiting_for']}, see ai-setup-ci status")
+            time.sleep(POLL_SECONDS if max_wait is None else min(POLL_SECONDS, max(0.0, max_wait - waited)))
+            deadline.waited = True
+    except BaseException:
+        queue.withdraw(name)
+        os.close(descriptor)
+        raise
+
+
+def admit(options, environ):
+    if options.cpus is None and options.memory is None and not options.exclusive:
+        if options.max_wait is not None:
+            raise Refused(2, "--max-wait needs --cpus, --memory or --exclusive")
+        return None
+    if options.max_wait is not None and not 0 <= options.max_wait < math.inf:
+        raise Refused(2, "--max-wait must be zero or more seconds")
+    deadline = Deadline(options.max_wait)
+    limits = capacity(environ)
+    wanted = reservation(options, limits)
+    queue = Queue(queue_dir(environ))
+    parent = environ.get(SLOT_VARIABLE, "")
+    if SLOT.fullmatch(parent) and inside(queue, parent, wanted, deadline):
+        return None
+    labels = {}
+    for kind in ("project", "job", "step"):
+        value = getattr(options, kind) or environ.get(f"AI_SETUP_CI_{kind.upper()}")
+        labels[kind] = value if value and safe(value) else None
+    received = []
+    previous = {
+        signum: signal.signal(signum, lambda number, _: received.append(number))
+        for signum in CANCEL_SIGNALS
+        if signal.getsignal(signum) != signal.SIG_IGN
+    }
+    try:
+        slot = wait_for_slot(queue, wanted, limits, labels, deadline, received)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if received:
+        slot.release()
+        raise Cancelled(received[0])
+    return slot
+
+
+def admit_or_exit(options, environ):
+    try:
+        return admit(options, environ)
+    except Cancelled as cancelled:
+        exit_like(-cancelled.signum)
+    except Refused as refused:
+        print(f"ai-setup-ci: {refused}", file=sys.stderr)
+        sys.exit(refused.status)
+    except Exception as error:
+        print(f"ai-setup-ci: not started, the scheduler failed: {type(error).__name__}", file=sys.stderr)
+        sys.exit(SCHEDULER_EXIT)
+
+
+def cmd_status(options):
+    try:
+        limits = capacity(os.environ)
+        directory = queue_dir(os.environ)
+        tickets = {}
+        if directory.exists():
+            queue = Queue(directory)
+            with queue.locked():
+                tickets = queue.tickets()
+    except (Refused, OSError, ValueError) as error:
+        sys.exit(f"ai-setup-ci: cannot read the queue: {error if isinstance(error, Refused) else type(error).__name__}")
+    now = time.monotonic()
+    jobs = [
+        {
+            "state": ticket["state"],
+            "project": label("project", ticket["project"]),
+            "job": label("job", ticket["job"]),
+            "step": label("step", ticket["step"]),
+            "cpus": ticket["cpus"],
+            "memory_bytes": ticket["memory"],
+            "exclusive": ticket["exclusive"],
+            "seconds": round(max(0.0, now - ticket["since"]), 1),
+            "waiting_for": ticket["waiting_for"],
+        }
+        for _, ticket in sorted(tickets.items())
+    ]
+    if options.json:
+        print(json.dumps({"schema": SCHEMA, "cpu_budget": limits["cpus"], "memory_budget_bytes": limits["memory"], "jobs": jobs}, indent=2))
+        return
+    print(f"budget: {limits['cpus']} cpus, {limits['memory']} bytes of memory")
+    if not jobs:
+        print("no scheduled jobs")
+        return
+    columns = list(jobs[0])
+    print("\t".join(columns))
+    for job in jobs:
+        print("\t".join("-" if job[column] is None else str(job[column]) for column in columns))
 
 
 def job_run_id(environ, run_id):
@@ -619,17 +1354,23 @@ def cmd_run(options):
     raw_environ = original_environment()
     child_environ = dict(raw_environ)
     supervisor = None
+    environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
+    slot = admit_or_exit(options, environ)
+    if slot:
+        child_environ[SLOT_VARIABLE.encode()] = slot.token.encode()
     try:
-        environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
         record = identity(options, environ, os.urandom(16).hex())
         unavailable = {}
         started = time.time()
         record["started_at"] = round(started, 3)
         record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
+        if slot and unavailable.get("queue_seconds") in ("not_supplied", "nested_run"):
+            record["queue_seconds"] = round(slot.waited, 3)
+            del unavailable["queue_seconds"]
         child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
         child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
         child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
-        supervisor = Supervisor(command, child_environ, grace_seconds(environ.get("AI_SETUP_CI_GRACE_SECONDS")))
+        supervisor = Supervisor(command, child_environ, grace_seconds(environ.get("AI_SETUP_CI_GRACE_SECONDS")), slot)
         wrapper_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         supervisor.prepare()
         io_before = read_io()
@@ -638,7 +1379,7 @@ def cmd_run(options):
         warn(f"running without metrics: {type(error).__name__}")
         if supervisor and supervisor.sentinel:
             supervisor.release()
-        run_unsupervised(command, child_environ, supervisor.received if supervisor else ())
+        run_unsupervised(command, child_environ, supervisor.received if supervisor else (), slot)
     spawn_error = None
     try:
         supervisor.run()
@@ -655,8 +1396,10 @@ def cmd_run(options):
         else:
             warn(f"running without metrics: {type(error).__name__}")
             supervisor.release()
-            run_unsupervised(command, child_environ, supervisor.received)
+            run_unsupervised(command, child_environ, supervisor.received, slot)
     status = supervisor.status
+    if slot:
+        slot.release()
     if supervisor.degraded:
         warn("metrics not recorded")
         exit_like(status)
@@ -911,8 +1654,15 @@ def parse(argv):
     run = commands.add_parser("run", help="run a command and record its metrics")
     for name in ("job", "step", "phase", "project", "queued-at"):
         run.add_argument(f"--{name}")
+    run.add_argument("--cpus", type=int, help="wait until this many CPUs of the host budget are free")
+    run.add_argument("--memory", help="wait until this much memory is free, such as 4G")
+    run.add_argument("--exclusive", action="store_true", help="wait until no other scheduled job runs")
+    run.add_argument("--max-wait", type=float, help=f"give up after this many seconds, exit {MAX_WAIT_EXIT}")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(handler=cmd_run)
+    status = commands.add_parser("status", help="show scheduled jobs that are running or waiting")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(handler=cmd_status)
     report = commands.add_parser("report", help="summarise locally recorded runs")
     report.add_argument("--days", type=int, default=7)
     report.add_argument("--json", action="store_true")
