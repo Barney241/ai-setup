@@ -6,6 +6,7 @@ import datetime
 import errno
 import fcntl
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -49,6 +50,15 @@ EXPORT_LOCK = "export.lock"
 EXPORT_STATE = "export.state"
 EXPORT_SCHEMA = 1
 MANUAL_LOCK_WAIT_SECONDS = 150
+MANUAL_REQUEST_SECONDS = 120
+MIN_REQUEST_SECONDS = 0.5
+MAX_RESPONSE_BYTES = 1 << 20
+FIRST_ATTEMPT_LOOKBACK_SECONDS = 86400
+ENDPOINT = re.compile(r"[A-Za-z0-9._~:/\[\]%-]+")
+BOOT_ID = re.compile(r"[0-9a-f-]{36}")
+RUN_KEYS = {"sent", "rejected", "unreadable", "waiting"}
+STATE_KEYS = {"schema", "cutoff", "failures", "next_attempt", "last_attempt", "last_success", "last_error_class", "last_run", "boot_id", "retry_at_boot"}
+ERROR_CLASSES = {"timeout", "connection", "tls", "http_1xx", "http_2xx", "http_3xx", "http_4xx", "http_5xx", "redirect", "bad_response", "protocol", "rejected", "storage"}
 BACKOFF_FIRST_SECONDS = 60
 BACKOFF_CAP_SECONDS = 3600
 AUTO_REQUEST_SECONDS = 10
@@ -1511,9 +1521,11 @@ def readable_record_file(path):
     return stat.S_ISREG(info.st_mode) and info.st_size <= MAX_RECORD_BYTES
 
 
-def load_records(directory, since):
+def load_records(directory, since, stop_at=None):
     records, skipped = [], 0
     for path in sorted(directory.glob("*.json")):
+        if stop_at is not None and time.monotonic() > stop_at:
+            break
         try:
             if not readable_record_file(path):
                 raise ValueError("not a plain record file")
@@ -1627,6 +1639,23 @@ class ExportFailure(Exception):
         self.kind = kind
 
 
+NETWORK_ERRORS = (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException, ExportFailure)
+
+
+@contextlib.contextmanager
+def time_limit(seconds):
+    def expire(number, frame):
+        raise ExportFailure("timeout")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def collector_opener():
     import urllib.request
 
@@ -1640,30 +1669,54 @@ def collector_opener():
 def configured_endpoint(text):
     import urllib.parse
 
+    if not ENDPOINT.fullmatch(text):
+        return None
     try:
         parts = urllib.parse.urlsplit(text)
-        usable = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None and parts.password is None
         parts.port
     except ValueError:
-        usable = False
+        return None
+    usable = parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.query and not parts.fragment
     return text if usable else None
+
+
+def rejected_count(body, batch_size):
+    if not body.strip():
+        return 0
+    parsed = json.loads(body)
+    if not isinstance(parsed, dict):
+        raise ExportFailure("bad_response")
+    partial = parsed.get("partialSuccess")
+    if partial is None:
+        return 0
+    if not isinstance(partial, dict):
+        raise ExportFailure("bad_response")
+    value = partial.get("rejectedLogRecords", 0)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= batch_size:
+        raise ExportFailure("bad_response")
+    return value
 
 
 def send(endpoint, payload, timeout=30):
     import gzip
     import urllib.request
 
+    batch_size = len(payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"])
     request = urllib.request.Request(
         f"{endpoint.rstrip('/')}/v1/logs",
         data=gzip.compress(json.dumps(payload).encode()),
         headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
     )
     with collector_opener().open(request, timeout=timeout) as response:
-        body = response.read()
-    if not body.strip():
-        return 0
-    partial = json.loads(body).get("partialSuccess") or {}
-    return int(partial.get("rejectedLogRecords") or 0)
+        declared = response.getheader("Content-Length")
+        if declared is not None and (not declared.isdigit() or int(declared) > MAX_RESPONSE_BYTES):
+            raise ExportFailure("bad_response")
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES or (declared is not None and int(declared) != len(body)):
+            raise ExportFailure("bad_response")
+    return rejected_count(body, batch_size)
 
 
 def error_class(error):
@@ -1674,20 +1727,27 @@ def error_class(error):
         return error.kind
     if isinstance(error, urllib.error.HTTPError):
         return "redirect" if 300 <= error.code < 400 else f"http_{error.code // 100}xx"
+    if isinstance(error, http.client.IncompleteRead):
+        return "bad_response"
+    if isinstance(error, http.client.HTTPException):
+        return "protocol"
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return "timeout"
     if isinstance(reason, ssl.SSLError):
         return "tls"
-    if isinstance(error, (ValueError, TypeError, AttributeError)):
+    if isinstance(error, (ValueError, TypeError, AttributeError, RecursionError)):
         return "bad_response"
     return "connection"
 
 
 @contextlib.contextmanager
 def export_lock(directory, wait_seconds):
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    descriptor = os.open(directory / EXPORT_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(directory / EXPORT_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        raise ExportFailure("storage") from None
     held = False
     give_up = time.monotonic() + wait_seconds
     try:
@@ -1727,60 +1787,117 @@ def sync_directory(directory):
 
 
 def mark_sent(directory, records, marker):
-    for record in records:
-        (directory / f"{record['run_id']}.{marker}").touch(mode=0o600)
-    sync_directory(directory)
-
-
-def fresh_state(now, backfill_days):
-    return {"schema": EXPORT_SCHEMA, "cutoff": now - backfill_days * 86400, "failures": 0, "next_attempt": 0.0,
-            "last_attempt": None, "last_success": None, "last_error_class": None, "last_run": None}
-
-
-def read_state(directory, now, backfill_days):
     try:
-        state = json.loads((directory / EXPORT_STATE).read_text())
-        if state["schema"] == EXPORT_SCHEMA and all(isinstance(state[key], (int, float)) for key in ("cutoff", "failures", "next_attempt")):
-            return state
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return fresh_state(now, backfill_days if not (directory / EXPORT_STATE).exists() else 0)
+        for record in records:
+            (directory / f"{record['run_id']}.{marker}").touch(mode=0o600)
+        sync_directory(directory)
+    except OSError:
+        raise ExportFailure("storage") from None
+
+
+def finite_between(value, least, most):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and least <= value < most
+
+
+def counted(value, most):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= most
+
+
+def valid_run(run):
+    return isinstance(run, dict) and set(run) == RUN_KEYS and all(counted(run[key], 10**9) for key in RUN_KEYS)
+
+
+def valid_state(state):
+    return (
+        isinstance(state, dict) and set(state) == STATE_KEYS and state["schema"] == EXPORT_SCHEMA and type(state["schema"]) is int
+        and finite_between(state["cutoff"], 0, 1e11) and counted(state["failures"], 10**6) and finite_between(state["next_attempt"], 0, 1e11)
+        and all(state[key] is None or finite_between(state[key], 0, 1e11) for key in ("last_attempt", "last_success", "retry_at_boot"))
+        and (state["last_error_class"] is None or state["last_error_class"] in ERROR_CLASSES)
+        and (state["last_run"] is None or valid_run(state["last_run"]))
+        and (state["boot_id"] is None or (isinstance(state["boot_id"], str) and BOOT_ID.fullmatch(state["boot_id"]) is not None))
+    )
+
+
+def fresh_state(cutoff):
+    return {"schema": EXPORT_SCHEMA, "cutoff": cutoff, "failures": 0, "next_attempt": 0.0, "last_attempt": None, "last_success": None,
+            "last_error_class": None, "last_run": None, "boot_id": None, "retry_at_boot": None}
+
+
+def read_state(directory):
+    try:
+        text = (directory / EXPORT_STATE).read_text()
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        raise ExportFailure("storage") from None
+    try:
+        state = json.loads(text)
+    except (ValueError, RecursionError):
+        return None, True
+    return (state if valid_state(state) else None), True
 
 
 def write_state(directory, state):
     partial = directory / f".{EXPORT_STATE}.tmp"
-    with open(partial, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
-        json.dump(state, handle, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(partial, directory / EXPORT_STATE)
-    sync_directory(directory)
+    try:
+        with open(partial, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
+            json.dump(state, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(partial, directory / EXPORT_STATE)
+        sync_directory(directory)
+    except OSError:
+        raise ExportFailure("storage") from None
 
 
 def backoff_seconds(failures):
     return min(BACKOFF_CAP_SECONDS, BACKOFF_FIRST_SECONDS * 2 ** min(max(failures - 1, 0), 20))
 
 
+def current_boot():
+    try:
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return None
+
+
+def boot_seconds():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def waiting_out_backoff(state, now):
+    same_boot = state["boot_id"] is not None and state["boot_id"] == current_boot() and state["retry_at_boot"] is not None
+    if same_boot:
+        return boot_seconds() < state["retry_at_boot"]
+    return 0 < state["next_attempt"] - now <= BACKOFF_CAP_SECONDS
+
+
+def first_cutoff(directory, now, backfill_days):
+    try:
+        created = (directory / EXPORT_LOCK).stat().st_mtime
+    except OSError:
+        created = now
+    return min(now, max(created, now - FIRST_ATTEMPT_LOOKBACK_SECONDS)) - backfill_days * 86400
+
+
 def deliver(directory, endpoint, host, batch, deadline, tally):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+    allowed = min(AUTO_REQUEST_SECONDS, deadline - time.monotonic())
+    if allowed < MIN_REQUEST_SECONDS:
         raise ExportFailure("deadline")
-    refused = send(endpoint, otlp_payload(batch, host), min(AUTO_REQUEST_SECONDS, remaining))
-    if not refused:
-        mark_sent(directory, batch, "exported")
-        tally["sent"] += len(batch)
-    elif len(batch) == 1:
-        mark_sent(directory, batch, "partial")
-        tally["rejected"] += 1
-    else:
-        middle = len(batch) // 2
-        deliver(directory, endpoint, host, batch[:middle], deadline, tally)
-        deliver(directory, endpoint, host, batch[middle:], deadline, tally)
+    with time_limit(allowed):
+        refused = send(endpoint, otlp_payload(batch, host), allowed)
+    if refused >= len(batch):
+        raise ExportFailure("rejected")
+    mark_sent(directory, batch, "partial" if refused else "exported")
+    tally["rejected" if refused else "sent"] += len(batch)
 
 
-def unsent_records(directory, since, now):
-    records, malformed = load_records(directory, since)
-    marked = marked_ids(directory)
+def unsent_records(directory, since, now, stop_at=None):
+    try:
+        records, malformed = load_records(directory, since, stop_at)
+        marked = marked_ids(directory)
+    except OSError:
+        raise ExportFailure("storage") from None
     waiting = [r for r in records if r["run_id"] not in marked and r["started_at"] <= now + FUTURE_SLACK_SECONDS]
     return sorted(waiting, key=lambda r: (-r["started_at"], r["run_id"])), malformed
 
@@ -1789,57 +1906,88 @@ def export_window(state, now, max_age_days):
     return max(state["cutoff"], now - max_age_days * 86400)
 
 
-def resolve_endpoint(options):
-    endpoint = options.endpoint or os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT")
-    if not endpoint:
+def resolve_endpoint(text):
+    if not text:
         sys.exit("ai-setup-ci: export needs AI_SETUP_TELEMETRY_ENDPOINT or --endpoint")
-    if configured_endpoint(endpoint) is None:
-        sys.exit("ai-setup-ci: the collector endpoint must be an http(s) URL without credentials")
-    return endpoint
+    if configured_endpoint(text) is None:
+        sys.exit("ai-setup-ci: the collector endpoint must be a plain http(s) URL without credentials, query or fragment")
+    return text
 
 
-def export_auto(options, directory):
-    endpoint = resolve_endpoint(options)
-    now = time.time()
+def record_attempt(state, tally, malformed, waiting, failure):
+    finished = time.time()
+    state.update(last_attempt=finished, last_run={"sent": tally["sent"], "rejected": tally["rejected"], "unreadable": malformed, "waiting": waiting})
+    if failure is None:
+        state.update(failures=0, next_attempt=0.0, retry_at_boot=None, boot_id=None, last_error_class=None)
+        if tally["sent"] or not waiting:
+            state["last_success"] = finished
+        return
+    failures = min(int(state["failures"]) + 1, 10**6)
+    delay = backoff_seconds(failures)
+    state.update(failures=failures, next_attempt=finished + delay, retry_at_boot=boot_seconds() + delay, boot_id=current_boot(), last_error_class=failure)
+
+
+def run_auto(options, directory, endpoint):
     began = time.monotonic()
+    deadline = began + options.max_seconds
+    now = time.time()
     with export_lock(directory, 0) as held:
         if not held:
             print("another export is running")
-            return
-        state = read_state(directory, now, options.backfill_days)
-        if now < state["next_attempt"]:
+            return None
+        state, existed = read_state(directory)
+        if state is None:
+            first = not existed
+            state = fresh_state(first_cutoff(directory, now, options.backfill_days) if first else now)
+            write_state(directory, state)
+        elif state["cutoff"] > now + FUTURE_SLACK_SECONDS:
+            state["cutoff"] = now
+            write_state(directory, state)
+        if waiting_out_backoff(state, now):
             print(f"backing off until {int(state['next_attempt'])}")
-            return
-        waiting, malformed = unsent_records(directory, export_window(state, now, options.max_age_days), now)
-        batch_of = waiting[: options.max_records]
-        tally = {"sent": 0, "rejected": 0}
-        failure = None
+            return None
+        tally, failure, malformed, waiting = {"sent": 0, "rejected": 0}, None, 0, 0
         try:
-            for start in range(0, len(batch_of), EXPORT_BATCH):
-                deliver(directory, endpoint, options.host, batch_of[start : start + EXPORT_BATCH], began + options.max_seconds, tally)
-        except ExportFailure as stop:
-            failure = None if stop.kind == "deadline" else stop.kind
-        except (OSError, ValueError, TypeError, AttributeError) as error:
-            failure = error_class(error)
-        state.update(last_attempt=now, last_run={"sent": tally["sent"], "rejected": tally["rejected"], "unreadable": malformed,
-                                                  "waiting": len(waiting) - tally["sent"] - tally["rejected"]})
-        if failure is None:
-            state.update(failures=0, next_attempt=0.0, last_error_class=None, last_success=now if tally["sent"] or not waiting else state["last_success"])
-        else:
-            failures = int(state["failures"]) + 1
-            state.update(failures=failures, next_attempt=now + backoff_seconds(failures), last_error_class=failure)
+            queue, malformed = unsent_records(directory, export_window(state, now, options.max_age_days), now, began + options.max_seconds / 2)
+            waiting = len(queue)
+            chosen = queue[: options.max_records]
+            for start in range(0, len(chosen), EXPORT_BATCH):
+                deliver(directory, endpoint, options.host, chosen[start : start + EXPORT_BATCH], deadline, tally)
+            waiting -= tally["sent"] + tally["rejected"]
+        except NETWORK_ERRORS as error:
+            waiting -= tally["sent"] + tally["rejected"]
+            failure = None if getattr(error, "kind", None) == "deadline" else error_class(error)
+        record_attempt(state, tally, malformed, max(waiting, 0), failure)
         write_state(directory, state)
-    print(f"exported {tally['sent']} runs, {tally['rejected']} rejected, {malformed} unreadable, {state['last_run']['waiting']} waiting" + (f", failed: {failure}" if failure else ""))
+    return tally, malformed, waiting, failure
+
+
+def export_auto(options, directory):
+    endpoint = resolve_endpoint(os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT"))
+    try:
+        outcome = run_auto(options, directory, endpoint)
+    except ExportFailure as failure:
+        sys.exit(f"ai-setup-ci: export failed: {failure.kind}")
+    if outcome is None:
+        return
+    tally, malformed, waiting, failure = outcome
+    print(f"exported {tally['sent']} runs, {tally['rejected']} set aside as partial, {malformed} unreadable, {waiting} waiting" + (f", failed: {failure}" if failure else ""))
+    if failure == "storage":
+        sys.exit(1)
 
 
 def cmd_export_status(options):
     directory = store_dir(os.environ)
     now = time.time()
-    state = read_state(directory, now, 0)
-    waiting, malformed = unsent_records(directory, export_window(state, now, options.max_age_days), now)
-    report = {"cutoff": state["cutoff"], "failures": state["failures"], "next_attempt": state["next_attempt"], "last_attempt": state["last_attempt"],
-              "last_success": state["last_success"], "last_error_class": state["last_error_class"], "last_run": state["last_run"],
-              "waiting": len(waiting), "unreadable": malformed, "initialised": (directory / EXPORT_STATE).exists()}
+    try:
+        state, existed = read_state(directory)
+        usable = state if state is not None else fresh_state(now)
+        waiting, malformed = unsent_records(directory, export_window(usable, now, options.max_age_days), now)
+    except ExportFailure as failure:
+        sys.exit(f"ai-setup-ci: export status unavailable: {failure.kind}")
+    report = {"cutoff": usable["cutoff"], "failures": usable["failures"], "next_attempt": usable["next_attempt"], "last_attempt": usable["last_attempt"],
+              "last_success": usable["last_success"], "last_error_class": usable["last_error_class"], "last_run": usable["last_run"],
+              "waiting": len(waiting), "unreadable": malformed, "initialised": state is not None}
     if options.json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return
@@ -1850,8 +1998,8 @@ def cmd_export_status(options):
 def cmd_export(options):
     if not HOST.fullmatch(options.host) or credential_like(options.host):
         sys.exit("ai-setup-ci: --host must be a host name")
-    if options.auto and (options.all or options.dry_run):
-        sys.exit("ai-setup-ci: --auto cannot be combined with --all or --dry-run")
+    if options.auto and (options.all or options.dry_run or options.endpoint):
+        sys.exit("ai-setup-ci: --auto takes the collector from AI_SETUP_TELEMETRY_ENDPOINT only and cannot be combined with --endpoint, --all or --dry-run")
     directory = store_dir(os.environ)
     if options.auto:
         return export_auto(options, directory)
@@ -1862,24 +2010,28 @@ def cmd_export(options):
             warn(f"skipped {skipped} unreadable or unknown-version records")
         print(json.dumps(otlp_payload(pending, options.host)))
         return
-    endpoint = resolve_endpoint(options)
-    with export_lock(directory, MANUAL_LOCK_WAIT_SECONDS) as held:
-        if not held:
-            sys.exit("ai-setup-ci: another export is running")
-        records, skipped = load_records(directory, 0)
-        marked = marked_ids(directory)
-        pending = [r for r in records if options.all or r["run_id"] not in marked]
-        if skipped:
-            warn(f"skipped {skipped} unreadable or unknown-version records")
-        rejected = 0
-        for start in range(0, len(pending), EXPORT_BATCH):
-            batch = pending[start : start + EXPORT_BATCH]
-            try:
-                refused = send(endpoint, otlp_payload(batch, options.host))
-            except (OSError, ValueError, TypeError, AttributeError) as error:
-                sys.exit(f"ai-setup-ci: export failed after {start} runs: {error_class(error)}")
-            rejected += refused
-            mark_sent(directory, batch, "partial" if refused else "exported")
+    endpoint = resolve_endpoint(options.endpoint or os.environ.get("AI_SETUP_TELEMETRY_ENDPOINT"))
+    try:
+        with export_lock(directory, MANUAL_LOCK_WAIT_SECONDS) as held:
+            if not held:
+                sys.exit("ai-setup-ci: another export is running")
+            records, skipped = load_records(directory, 0)
+            marked = marked_ids(directory)
+            pending = [r for r in records if options.all or r["run_id"] not in marked]
+            if skipped:
+                warn(f"skipped {skipped} unreadable or unknown-version records")
+            rejected = 0
+            for start in range(0, len(pending), EXPORT_BATCH):
+                batch = pending[start : start + EXPORT_BATCH]
+                try:
+                    with time_limit(MANUAL_REQUEST_SECONDS):
+                        refused = send(endpoint, otlp_payload(batch, options.host))
+                except NETWORK_ERRORS as error:
+                    sys.exit(f"ai-setup-ci: export failed after {start} runs: {error_class(error)}")
+                rejected += refused
+                mark_sent(directory, batch, "partial" if refused else "exported")
+    except ExportFailure as failure:
+        sys.exit(f"ai-setup-ci: export failed: {failure.kind}")
     if rejected:
         sys.exit(f"ai-setup-ci: the collector rejected {rejected} of {len(pending)} runs; they are not retried, --all resends")
     print(f"exported {len(pending)} runs")
