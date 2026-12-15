@@ -25,6 +25,8 @@ let
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = "${playwrightChromium}";
   };
 
+  aiSetupCi = pkgs.callPackage ./ci.nix { };
+
   aiSetup = pkgs.symlinkJoin {
     name = "ai-setup";
     paths = [ aiSetupScript ];
@@ -146,7 +148,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ aiSetup ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
+    home.packages = [ aiSetup aiSetupCi ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
 
     home.sessionVariables = aiSetupEnv // playwrightEnv;
 

@@ -17,10 +17,12 @@
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { };
         shots = (shotsFor pkgs).shots;
+        ai-setup-ci = pkgs.callPackage ./nix/ci.nix { };
       });
 
       checks = forAllSystems (pkgs: {
         ai-setup = pkgs.callPackage ./nix/package.nix { };
+        ai-setup-ci = pkgs.callPackage ./nix/ci-tests.nix { };
         shots = (shotsFor pkgs).tests;
       });
     };

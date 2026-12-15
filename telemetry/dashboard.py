@@ -1,8 +1,10 @@
 import gzip
+import http.client
 import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,7 +12,16 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 SCOPE = (HERE / "scope.sql").read_text()
-PANELS = {path.stem: SCOPE + path.read_text() for path in (HERE / "panels").glob("*.sql")}
+CI_SCOPE = (HERE / "panels" / "ci_scope.sql").read_text()
+PANELS = {
+    path.stem: (CI_SCOPE if path.stem.startswith("ci_") else SCOPE) + path.read_text()
+    for path in (HERE / "panels").glob("*.sql")
+    if path.stem != "ci_scope"
+}
+RETENTION_DAYS = int(os.environ.get("DASHBOARD_RETENTION_DAYS", "90"))
+MISSING_SCHEMA_CODES = {"60", "81"}
+UPSTREAM_ERRORS = (OSError, ValueError, KeyError, http.client.HTTPException)
+CI_VIEW_MISSING = b"ci_view_missing"
 PAGE = (HERE / "dashboard.html").read_bytes()
 PAGE_GZIPPED = gzip.compress(PAGE)
 ASSET_TYPES = {
@@ -23,7 +34,7 @@ ASSETS = {
     for name, content_type in ASSET_TYPES.items()
 }
 ALLOWED_DAYS = {"7", "14", "30", "90", "365", "3650"}
-TEXT_FILTERS = ("project", "host", "agent", "session", "kind", "name")
+TEXT_FILTERS = ("project", "host", "agent", "session", "kind", "name", "job", "step")
 MAX_FILTER_LENGTH = 300
 MAX_CACHE_ENTRIES = 1000
 FRESH_SECONDS = 60
@@ -54,11 +65,15 @@ def query_panel(name, filters):
             "output_format_json_quote_64bit_integers": 0,
             "max_threads": MAX_QUERY_THREADS,
             **{f"param_{field}": value for field, value in filters.items()},
+            "param_retention": RETENTION_DAYS,
         }
     )
     request = urllib.request.Request(f"{clickhouse_url}/?{params}", data=PANELS[name].encode())
     with query_slots, urllib.request.urlopen(request, timeout=QUERY_TIMEOUT_SECONDS) as response:
-        rows = json.load(response)["data"]
+        answer = json.load(response)
+    rows = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("ClickHouse answered without rows")
     body = json.dumps(rows).encode()
     if len(cache) >= MAX_CACHE_ENTRIES:
         cache.clear()
@@ -76,7 +91,7 @@ def refresh_in_background(name, filters):
     def refresh():
         try:
             query_panel(name, filters)
-        except (OSError, ValueError):
+        except UPSTREAM_ERRORS:
             pass
         finally:
             with refresh_lock:
@@ -108,6 +123,14 @@ def filters_are_valid(filters):
     return filters["days"] in ALLOWED_DAYS and within_length
 
 
+def ci_view_is_missing(name, error):
+    return (
+        name.startswith("ci_")
+        and isinstance(error, urllib.error.HTTPError)
+        and error.headers.get("X-ClickHouse-Exception-Code") in MISSING_SCHEMA_CODES
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
@@ -126,8 +149,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body, age = run_panel(name, filters, fresh)
             self.respond(200, "application/json", body, [("X-Data-Age", str(age))])
-        except OSError as error:
-            self.respond(502, "text/plain", str(error).encode())
+        except UPSTREAM_ERRORS as error:
+            if ci_view_is_missing(name, error):
+                self.respond(503, "text/plain", CI_VIEW_MISSING)
+            else:
+                self.respond(502, "text/plain", str(error).encode())
 
     def accepts_gzip(self):
         return "gzip" in self.headers.get("Accept-Encoding", "")

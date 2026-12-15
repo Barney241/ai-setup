@@ -216,6 +216,7 @@ in
         DASHBOARD_ADDRESSES = "0.0.0.0";
         DASHBOARD_PORT = toString cfg.dashboardPort;
         DASHBOARD_CLICKHOUSE_URL = "http://127.0.0.1:${toString cfg.httpPort}";
+        DASHBOARD_RETENTION_DAYS = toString cfg.retentionDays;
       };
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 ${../telemetry}/dashboard.py";
