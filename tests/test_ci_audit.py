@@ -141,7 +141,7 @@ class DiffTests(unittest.TestCase):
         self.before["rows"][0]["p95_seconds"] = 90.0
         status, result = self.diff()
         self.assertEqual(status, 3)
-        self.assertEqual(result["jobs"][0]["reasons"], ["the change is within the run-to-run spread of 50.00 s"])
+        self.assertIn("the change is within the run-to-run spread of 50.00 s", result["jobs"][0]["reasons"])
         self.assertEqual(result["steps"][0]["verdict"], "uncertain")
 
     def test_each_repeat_and_the_control_must_cover_the_same_tests(self):
@@ -365,7 +365,7 @@ class DiffTests(unittest.TestCase):
         status, result = self.diff(after=after, control=control)
         self.assertEqual(status, 3)
         self.assertFalse(result["jobs"][0]["waiting_or_contention"])
-        self.assertIn("resources were measured in only some control runs", result["jobs"][0]["reasons"])
+        self.assertTrue(any(reason.startswith("resources were measured in only some control runs") for reason in result["jobs"][0]["reasons"]), result["jobs"][0]["reasons"])
 
     def test_invalid_numbers_and_labels_are_refused_without_echoing_them(self):
         for text in ("unit\ttest\tnan\t0\n", "unit\ttest\t-1\t0\n", "unit\ttest\tinf\t0\n", "/home/secret\ttest\t5\t0\n"):
@@ -415,6 +415,145 @@ class DiffTests(unittest.TestCase):
     def test_a_zero_minimum_of_repeats_is_refused(self):
         result = compare("diff", "--before", *self.files("before", self.before), "--after", *self.files("after", self.after), "--min-runs", "0")
         self.assertEqual(result.returncode, 2)
+
+    def row(self, seconds, **changes):
+        fields = dict(project="main", job="unit", step="test", phase="test", nested=0, runs=1, failed=0, cancelled=0, p50_seconds=seconds, p95_seconds=seconds, total_seconds=seconds,
+                      cpu_measured=1, cpu_seconds=1, io_measured=1, read_bytes=1, tree_rss_measured=1, sampled_tree_rss_bytes=1, queue_measured=1, p50_queue_seconds=1)
+        return fields | changes
+
+    def measured(self, before, after, control, tsv=False, coverage="unit/test\tx\n", skipped=0):
+        covered = self.tmp / "covered"
+        covered.write_text(coverage)
+        command = ["diff", "--json", "--cache-before", "warm", "--cache-after", "warm"]
+        for side, repeats in (("before", before), ("after", after), ("control", control)):
+            if len(repeats) == 1:
+                repeats = repeats * 3
+            command.append("--" + side)
+            for index, repeat in enumerate(repeats):
+                path = self.tmp / f"{side}-run-{index}"
+                path.write_text("".join(f"unit\ttest\t{seconds}\t0\n" for seconds in repeat) if tsv else json.dumps(dict(schema=1, skipped_records=skipped if side == "after" and index == 0 else 0, rows=repeat)))
+                command.append(path)
+            command.extend(["--covered-" + side, *[covered] * len(repeats)])
+        result = compare(*command)
+        return result.returncode, json.loads(result.stdout) if result.stdout else None, result
+
+    def test_a_median_of_repeat_medians_that_the_mean_contradicts_claims_nothing(self):
+        old = [[10, 10, 19], [10, 10, 19], [19, 19, 19]]
+        new = [[11, 11, 11], [11, 20, 20], [11, 20, 20]]
+        status, result, _ = self.measured(old, new, old, tsv=True)
+        self.assertEqual(result["steps"][0]["verdict"], "uncertain")
+        self.assertIn("the median and the mean time per run do not agree on the change", result["steps"][0]["reasons"])
+        old = [[100, 100, 130], [100, 100, 130], [130, 130, 130]]
+        new = [[110, 110, 110], [110, 140, 140], [110, 140, 140]]
+        status, result, _ = self.measured(old, new, old, tsv=True)
+        self.assertEqual(result["steps"][0]["verdict"], "uncertain")
+
+    def test_offsetting_step_times_do_not_hide_a_repeatable_job_speedup(self):
+        old = [[self.row(a), self.row(b, step="setup")] for a, b in [(10, 30), (30, 10), (10, 30)]]
+        new = [[self.row(a), self.row(b, step="setup")] for a, b in [(5, 25), (25, 5), (5, 25)]]
+        status, result, _ = self.measured(old, new, old, coverage="unit/test\tx\nunit/setup\ty\n")
+        self.assertEqual((status, result["jobs"][0]["verdict"], result["jobs"][0]["reasons"]), (0, "faster", []))
+
+    def test_a_change_within_the_controls_own_spread_claims_nothing(self):
+        status, result, _ = self.measured([[10]], [[11.9]], [[10], [10.7], [11.5]], tsv=True)
+        self.assertEqual((status, result["steps"][0]["verdict"], result["jobs"][0]["verdict"]), (3, "uncertain", "uncertain"))
+        self.assertTrue(any(reason.endswith("against the control") for reason in result["steps"][0]["reasons"]), result["steps"][0]["reasons"])
+        self.assertTrue(any(reason.endswith("against the control") for reason in result["jobs"][0]["reasons"]), result["jobs"][0]["reasons"])
+
+    def test_a_name_shared_by_projects_or_phases_in_any_side_cannot_borrow_coverage(self):
+        before, after = [[self.row(10)]], [[self.row(20)]]
+        status, result, _ = self.measured(before, after, [[self.row(10), self.row(10, project="other")]])
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"))
+        status, result, _ = self.measured([[self.row(10), self.row(20, phase="setup")]], [[self.row(20), self.row(10, phase="setup")]], [[self.row(10), self.row(20, phase="setup")]], coverage="unit/test\tx\nunit/test\ty\n")
+        self.assertEqual({step["verdict"] for step in result["steps"]}, {"uncertain"})
+
+    def test_a_control_with_different_resource_coverage_cannot_support_a_resource_claim(self):
+        before, after = [[self.row(10)]], [[self.row(20)]]
+        lost = [[self.row(10)], [self.row(10)], [self.row(10, queue_measured=0, p50_queue_seconds=None)]]
+        status, result, _ = self.measured(before, after, lost)
+        self.assertEqual((status, result["jobs"][0]["verdict"], result["steps"][0]["verdict"]), (3, "uncertain", "uncertain"))
+        bare = [[self.row(10, cpu_measured=0, cpu_seconds=None, io_measured=0, read_bytes=None, tree_rss_measured=0, sampled_tree_rss_bytes=None, queue_measured=0, p50_queue_seconds=None)]]
+        status, result, _ = self.measured(before, after, bare)
+        self.assertEqual((status, result["jobs"][0]["verdict"], result["jobs"][0]["waiting_or_contention"], result["steps"][0]["waiting_or_contention"]), (3, "uncertain", False, False))
+
+    def test_a_cancelled_record_whose_child_exits_cleanly_is_still_recorded_as_cancelled(self):
+        timings = self.tmp / "timings"
+        code = 'import signal; signal.signal(signal.SIGTERM, lambda *_: exit(0)); print("ready", flush=True); signal.pause()'
+        with subprocess.Popen([sys.executable, str(SCRIPT), "record", "--file", str(timings), "--job", "unit", "--step", "test", "--", sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as process:
+            self.assertEqual(process.stdout.readline(), "ready\n")
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=30), 143)
+        self.assertEqual([line.split("\t")[::3] for line in timings.read_text().splitlines()], [["unit", "143"]])
+
+    def test_invalid_or_overflowing_measurements_are_refused_without_a_traceback(self):
+        for before, after, tsv in (([[self.row(10, runs=0)]], [[self.row(20, runs=0)]], False), ([[1]], [[1e308]], True), ([[self.row(10, cpu_seconds=10**400)]], [[self.row(20)]], False)):
+            status, _, result = self.measured(before, after, before, tsv=tsv)
+            self.assertEqual(status, 1, (before, after))
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertNotIn(str(self.tmp), result.stderr)
+
+    def test_an_unwritable_timings_file_reports_without_the_path_and_keeps_the_childs_status(self):
+        missing = self.tmp / "private-output" / "timings"
+        result = compare("record", "--file", missing, "--job", "unit", "--step", "test", "--", sys.executable, "-c", "pass")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("private-output", result.stderr)
+        result = compare("record", "--file", missing, "--job", "unit", "--step", "test", "--", sys.executable, "-c", "raise SystemExit(7)")
+        self.assertEqual(result.returncode, 7)
+
+    def test_an_unknown_schema_and_unsafe_record_labels_never_echo_their_value(self):
+        sentinel = self.tmp / "sentinel-path-9f3"
+        sentinel.write_text('{"schema": "sentinel-value-7c1", "rows": []}')
+        result = compare("diff", "--before", sentinel, "--after", FIXTURES / "after.json", *MATCHED)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("sentinel", result.stderr)
+        marker = self.tmp / "started"
+        result = compare("record", "--file", self.tmp / "t", "--job", "/sentinel", "--step", "test", "--", sys.executable, "-c", f"open({str(marker)!r}, 'w')")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(marker.exists())
+        self.assertNotIn("sentinel", result.stderr)
+
+    def test_links_to_baseline_files_are_refused_even_when_the_rest_of_the_control_is_independent(self):
+        before = self.files("before", self.before)
+        control = self.files("control", self.before)
+        for index, kind in ((0, "hard"), (1, "soft")):
+            control[index].unlink()
+            (control[index].hardlink_to if kind == "hard" else control[index].symlink_to)(before[index])
+            result = compare("diff", "--before", *before, "--after", *self.files("after", self.after), "--control", *control, "--json", *MATCHED)
+            self.assertEqual(result.returncode, 1, kind)
+            self.assertIn("give separate measurements", result.stderr)
+            control[index].unlink()
+            control[index].write_text(before[index].read_text())
+
+    def test_resource_completeness_and_agreement_failures_each_block_a_verdict(self):
+        before = [[self.row(100)]] * 3
+        status, result, _ = self.measured(before, [[self.row(111)]], [[self.row(106)]])
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (3, "uncertain"), "control moved against the change")
+        status, result, _ = self.measured(before, [[self.row(111, cancelled=1)]], before)
+        self.assertIn("3 cancelled runs after", result["jobs"][0]["reasons"])
+        status, result, _ = self.measured(before, [[self.row(111)]], before, skipped=1)
+        self.assertIn("1 unreadable records after", result["jobs"][0]["reasons"])
+        slower_without_cpu = [[self.row(111, cpu_seconds=0.0)]]
+        status, result, _ = self.measured([[self.row(100, cpu_seconds=0.0)]], slower_without_cpu, [[self.row(100, cpu_seconds=0.0)]])
+        self.assertEqual((result["jobs"][0]["verdict"], result["jobs"][0]["waiting_or_contention"]), ("slower", True))
+        queued = [[self.row(100, p50_queue_seconds=2)]]
+        status, result, _ = self.measured(queued, [[self.row(100, p50_queue_seconds=2, queue_measured=0)]], queued)
+        self.assertEqual(result["steps"][0]["p50_queue_seconds"], [2, None])
+
+    def test_ids_swapped_between_untimed_steps_are_seen_while_the_timed_step_is_unchanged(self):
+        names = COVERED.read_text().split()
+        first, second, third = names[:3], names[3:6], names[6:]
+        steady = {"unit/setup": first, "unit/lint": second, "unit/other": third}
+        swapped = {**steady, "unit/lint": third, "unit/other": second}
+        whole, moved = self.keyed(steady, "steady.ids"), self.keyed(swapped, "swapped2.ids")
+        for report in (self.before, self.after):
+            report["rows"] = [report["rows"][0]]
+        for position in range(3):
+            lists = [moved if index == position else whole for index in range(3)]
+            status, result = self.diff(*WARM, "--covered-before", whole, whole, whole, "--covered-after", *lists, "--covered-control", whole, whole, whole)
+            self.assertEqual((status, result["jobs"][0]["verdict"], result["steps"][0]["verdict"]), (3, "uncertain", "uncertain"), position)
+        status, result = self.diff(*WARM, "--covered-before", whole, whole, whole, "--covered-after", whole, whole, whole, "--covered-control", whole, whole, whole)
+        self.assertEqual(status, 0)
 
     def test_unreadable_input_is_refused(self):
         for content in ("", "not a timing line", '{"schema": 2, "rows": []}', '{"schema": 1, "skipped_records": 0, "rows": [{}]}'):

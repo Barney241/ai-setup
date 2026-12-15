@@ -35,7 +35,13 @@ def record(options):
         print(f"ci-compare: cannot start: {error.strerror}", file=sys.stderr)
         status = 127
     else:
-        signal.signal(signal.SIGTERM, lambda number, _: process.send_signal(number))
+        cancelled = []
+
+        def forward(number, _):
+            cancelled.append(number)
+            process.send_signal(number)
+
+        signal.signal(signal.SIGTERM, forward)
         while True:
             try:
                 status = process.wait()
@@ -43,13 +49,22 @@ def record(options):
             except KeyboardInterrupt:
                 continue
         status = 128 - status if status < 0 else status
-    with open(options.file, "a") as timings:
-        timings.write(f"{options.job}\t{options.step}\t{time.monotonic() - started:.3f}\t{status}\n")
+        if cancelled and status == 0:
+            status = 128 + cancelled[0]
+    try:
+        with open(options.file, "a") as timings:
+            timings.write(f"{options.job}\t{options.step}\t{time.monotonic() - started:.3f}\t{status}\n")
+    except OSError as error:
+        print(f"ci-compare: cannot record the timing: {error.strerror}", file=sys.stderr)
+        return status or 1
     return status
 
 
 def finite(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def count(value):
@@ -67,6 +82,8 @@ def timing_rows(text):
     rows = []
     for (job, step), runs in groups.items():
         seconds = sorted(elapsed for elapsed, _ in runs)
+        if not finite(sum(seconds)):
+            raise ValueError
         interrupted = sum(status in (128 + signal.SIGINT, 128 + signal.SIGTERM) for _, status in runs)
         rows.append({
             "project": "",
@@ -93,6 +110,8 @@ def checked(row):
     for field in ("runs", "failed", "cancelled"):
         if not count(row[field]):
             raise ValueError
+    if row["runs"] < 1:
+        raise ValueError
     for field in ("p50_seconds", "p95_seconds", "total_seconds"):
         if not finite(row[field]):
             raise ValueError
@@ -117,7 +136,7 @@ def load(side, index, path):
         if not count(report["skipped_records"]):
             raise ValueError
         return {"source": "ai-setup-ci", "skipped": report["skipped_records"], "rows": rows}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         raise BadInput(f"{side} repeat {index + 1}: not a report or timings file with valid labels and finite, non-negative numbers") from None
 
 
@@ -128,6 +147,8 @@ def merged(rows):
     row["p50_seconds"] = statistics.median(one["p50_seconds"] for one in rows)
     row["p95_seconds"] = max(one["p95_seconds"] for one in rows)
     row["p50_range"] = max(one["p50_seconds"] for one in rows) - min(one["p50_seconds"] for one in rows)
+    row["within"] = max(one["p95_seconds"] - one["p50_seconds"] for one in rows)
+    row["mean_seconds"] = row["total_seconds"] / row["runs"]
     for field in ("cpu_measured", "tree_rss_measured", "io_measured", "queue_measured"):
         row[field] = sum(one.get(field) or 0 for one in rows)
     for field, combine in (
@@ -138,6 +159,8 @@ def merged(rows):
     ):
         values = [one.get(field) for one in rows]
         row[field] = None if None in values else combine(values)
+    if not all(finite(row[field]) for field in ("total_seconds", "mean_seconds", "p95_seconds")):
+        raise BadInput("measurements are too large to compare")
     return row
 
 
@@ -158,6 +181,7 @@ def load_side(side, paths):
         "rows": {key: merged([row for rows in each.values() for row in rows]) for key, each in found.items()},
         "totals": {key: [sum(row["total_seconds"] for row in each.get(index, [])) for index in range(len(reports))] for key, each in found.items()},
         "counts": {key: [sum(row["runs"] for row in each.get(index, [])) for index in range(len(reports))] for key, each in found.items()},
+        "within": {key: [sum((row["p95_seconds"] - row["p50_seconds"]) * row["runs"] for row in each.get(index, [])) for index in range(len(reports))] for key, each in found.items()},
     }
 
 
@@ -268,9 +292,17 @@ def spread(rows, weight):
     return sum((row["p95_seconds"] - row["p50_seconds"]) * weight(row) for row in rows)
 
 
-def noise_reasons(before, after, noise):
+def noise_reasons(before, after, noise, where=""):
     if moved(before, after) in ("faster", "slower") and noise >= abs(after - before):
-        return [f"the change is within the run-to-run spread of {noise:.2f} s"]
+        return [f"the change is within the run-to-run spread of {noise:.2f} s{' ' + where if where else ''}"]
+    return []
+
+
+def estimator_reasons(old, new):
+    if old.get("p50_seconds") is None or new.get("p50_seconds") is None:
+        return []
+    if moved(old["p50_seconds"], new["p50_seconds"]) != moved(old["mean_seconds"], new["mean_seconds"]):
+        return ["the median and the mean time per run do not agree on the change"]
     return []
 
 
@@ -315,9 +347,15 @@ def reliability_reasons(side, rows):
     return reasons
 
 
-def partial_reasons(rows):
-    partial = any(0 < row.get(field, 0) < row["runs"] for row in rows for field in ("cpu_measured", "tree_rss_measured", "io_measured"))
-    return ["resources were measured in only some control runs"] if partial else []
+def whole(row, field):
+    return row.get(field, 0) == row["runs"]
+
+
+def partial_reasons(rows, reference):
+    fields = ("cpu_measured", "tree_rss_measured", "io_measured", "queue_measured")
+    some = any(0 < row.get(field, 0) < row["runs"] for row in rows for field in fields)
+    unlike = any(whole(row, field) != all(whole(other, field) for other in reference) for row in rows for field in fields)
+    return ["resources were measured in only some control runs, or not as in the baseline"] if some or unlike else []
 
 
 def clash_reasons(clash, label):
@@ -332,7 +370,7 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
     again = control["rows"].get(key) if control else None
     if control:
         reasons += reliability_reasons("in the control", [again]) if again else []
-        reasons += partial_reasons([again]) if again else []
+        reasons += partial_reasons([again], [old] if old else [again]) if again else []
         reasons += uneven_reasons("in the control", control, [key])
         row = again
         reasons += drift_reasons((old or {}).get("p50_seconds"), (row or {}).get("p50_seconds"), (new or {}).get("p50_seconds"))
@@ -343,7 +381,11 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
         reasons += reliability_reasons(side, [run]) + uneven_reasons(side, report, [key])
     measured = [run for run in (old, new, again) if run]
     old, new = old or {}, new or {}
-    reasons += noise_reasons(old.get("p50_seconds"), new.get("p50_seconds"), max(max(spread([row], lambda row: 1), row["p50_range"]) for row in measured))
+    noise = max(max(row["within"], row["p50_range"]) for row in measured)
+    reasons += noise_reasons(old.get("p50_seconds"), new.get("p50_seconds"), noise)
+    reasons += estimator_reasons(old, new)
+    if again:
+        reasons += noise_reasons(again.get("p50_seconds"), new.get("p50_seconds"), noise, "against the control")
     cpu = [per_run(row, "cpu_seconds", "cpu_measured") for row in (old, new)]
     time_verdict = moved(old.get("p50_seconds"), new.get("p50_seconds"))
     return {
@@ -359,6 +401,10 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
         "tree_rss_bytes": [highest([row], "sampled_tree_rss_bytes", "tree_rss_measured") if row else None for row in (old, new)],
         "read_bytes_per_run": [per_run(row, "read_bytes", "io_measured") for row in (old, new)],
     }
+
+
+def within_repeat(report, keys):
+    return max(sum(report["within"][key][index] for key in keys) for index in range(report["repeats"]))
 
 
 def repeat_range(report, keys):
@@ -385,15 +431,17 @@ def compare_job(job, before, after, control, lists, listed_needed, shared_reason
     seconds = [per_repeat(rows, "total_seconds", None, repeats) for rows, repeats in sides]
     cpu = [per_repeat(rows, "cpu_seconds", "cpu_measured", repeats) for rows, repeats in sides]
     if control:
-        reasons += reliability_reasons("in the control", every[2]) + uneven_reasons("in the control", control, keys[2]) + partial_reasons(every[2])
+        reasons += reliability_reasons("in the control", every[2]) + uneven_reasons("in the control", control, keys[2]) + partial_reasons(every[2], every[0])
         different = sorted({key[2] or "(unnamed)" for key in {*keys[0], *keys[2]} if (key in keys[0]) != (key in keys[2])})
         if different:
             reasons.append(f"steps differ in the control: {', '.join(different)}")
         reasons += drift_reasons(seconds[0], per_repeat(tops[2], "total_seconds", None, control["repeats"]), seconds[1])
-    spreads = [spread(top, lambda row: row["runs"] / report["repeats"]) for report, top in zip(reports, tops) if top]
+    spreads = [within_repeat(report, [key for key in own if not report["rows"][key]["nested"]]) for report, own, top in zip(reports, keys, tops) if top]
     spreads += [repeat_range(report, [key for key in own if not report["rows"][key]["nested"]]) for report, own, top in zip(reports, keys, tops) if top]
     if spreads:
         reasons += noise_reasons(*seconds, max(spreads))
+        if control and tops[2]:
+            reasons += noise_reasons(per_repeat(tops[2], "total_seconds", None, control["repeats"]), seconds[1], max(spreads), "against the control")
     time_verdict = moved(*seconds)
     return {
         "project": job[0],
@@ -426,11 +474,11 @@ def distinct_inputs(options):
 def scope_clashes(keys, lists):
     if not any(key for found in lists.values() for entries in found or [] for key, _ in entries):
         return frozenset()
-    projects = {}
+    owners = {}
     for key in keys:
-        for label in (f"{key[1]}/{key[2]}", key[1]):
-            projects.setdefault(label, set()).add(key[0])
-    return frozenset(label for label, found in projects.items() if len(found) > 1)
+        owners.setdefault(f"{key[1]}/{key[2]}", set()).add((key[0], key[3]))
+        owners.setdefault(key[1], set()).add((key[0], None))
+    return frozenset(label for label, found in owners.items() if len(found) > 1)
 
 
 def compare(options):
@@ -441,8 +489,8 @@ def compare(options):
         lists["in the control"] = None
     shared = workload_reasons(options, before, after, control, lists)
     keys = sorted({*before["rows"], *after["rows"]}, key=repr)
+    clash = scope_clashes(sorted({*keys, *(control["rows"] if control else ())}, key=repr), lists)
     several_steps = {job for job in {key[:2] for key in keys} if len({key[2] for key in keys if key[:2] == job}) > 1}
-    clash = scope_clashes(keys, lists)
     steps = [compare_step(key, before, after, control, lists, key[:2] in several_steps, shared, clash) for key in keys]
     jobs = []
     names = sorted({key[:2] for key in keys}, key=repr)

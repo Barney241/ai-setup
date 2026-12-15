@@ -23,19 +23,19 @@ A time change is clear at 10% and 0.5 s or more.
 It counts only when the control stays clear of the baseline and agrees with the change, and the change is larger than the run-to-run spread (p95 minus p50).
 Three repeats cannot rule out chance, so use more on a busy machine.
 
-A job or step is `uncertain` when a covered list is missing, is not one per repeat, or differs between repeats, sides or the control (a job is uncertain when any one of its steps differs, even if another step covers the same tests), when the cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only. It is also uncertain when covered tests moved between steps with the same pooled list, the control has different steps, resources were measured in only some control runs, one name is used by several projects, the change is within the spread of repeat medians or of whole-job totals per repeat, or one file is given as more than one measurement (including copies by link). Labels may only use letters, digits, dots, dashes and underscores, timings must be finite and not negative, and an input that breaks this is refused (exit 1) with its side and repeat number but never its path or value.
+A job or step is `uncertain` when a covered list is missing, is not one per repeat, or differs between repeats, sides or the control (a job is uncertain when any one of its steps differs, even if another step covers the same tests), when the cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only. It is also uncertain when covered tests moved between steps with the same pooled list, the control has different steps, resources were measured in only some control runs, one name is used by several projects, the change is within the spread of repeat medians, of whole-job totals per repeat or of the control, the median and the mean time per run of a step disagree on the change, a job or step name is shared by several projects or phases in any side, or one file is given as more than one measurement (including copies by link). Labels may only use letters, digits, dots, dashes and underscores, timings must be finite and not negative, and an input that breaks this is refused (exit 1) with its side and repeat number but never its path or value.
 The numbers are still printed.
 A reused record directory makes each report include the earlier repeats, which the tool cannot see.
 The lists are what you collected: the tool cannot check that they are what ran, so say how you made them.
 
-CPU, memory, I/O and queue time show only when every attempt of a step, in every repeat of every side, reported them; a measured zero is a value.
+Each CPU, memory, I/O or queue value shows only when every attempt behind it, in every repeat of that side, reported it; a value that is missing on one side shows as unknown there and the other side still prints. A control whose resources were measured differently from the baseline blocks the verdict. A measured zero is a value.
 Peak RSS is sampled, and is the highest single step, not a sum.
 Bytes written are left out: the report does not say how many runs measured them.
 
 | Exit | Meaning |
 |---|---|
 | 0 | every job has a verdict |
-| 1 | unreadable input |
+| 1 | unreadable input, a file given as more than one measurement, an unreadable covered list, or numbers that are not finite or are too large to compare |
 | 2 | wrong usage |
 | 3 | at least one job is uncertain |
 
