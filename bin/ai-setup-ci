@@ -14,6 +14,7 @@ import resource
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -670,7 +671,12 @@ def waiting_line(tickets, running, now):
         aged = now - ticket["since"] >= AGED_SECONDS
         return (not aged, 0 if aged else used.get(ticket["project"], 0), name)
 
-    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and not ticket["confined"] and now - ticket["seen"] < STALE_WAITER_SECONDS]
+
+    def leads(ticket):
+        aged = now - ticket["since"] >= AGED_SECONDS
+        return ticket["confined"] is None or (ticket["confined"] == "reservations" and aged)
+
+    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and leads(ticket) and now - ticket["seen"] < STALE_WAITER_SECONDS]
     return sorted(fresh, key=rank)
 
 
@@ -694,13 +700,21 @@ def write_ticket(descriptor, ticket):
 
 
 TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for", "confined"}
+MAX_TICKET_BYTES = 65536
+
+
+def plain_file(descriptor):
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise Refused(SCHEDULER_EXIT, "the queue holds an entry this version cannot read")
+    return descriptor
 
 
 class Queue:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory = directory
-        self.mutex = private(os.open(directory / "lock", os.O_RDWR | os.O_CREAT, 0o600))
+        self.mutex = private(plain_file(os.open(directory / "lock", os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)))
 
     @contextlib.contextmanager
     def locked(self, check=lambda: None):
@@ -723,19 +737,24 @@ class Queue:
         found = {}
         for path in sorted(self.directory.glob("*.ticket")):
             try:
-                descriptor = os.open(path, os.O_RDONLY)
+                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             except FileNotFoundError:
                 continue
+            except OSError:
+                raise Refused(SCHEDULER_EXIT, "the queue holds an entry this version cannot read") from None
             try:
+                plain_file(descriptor)
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 path.unlink(missing_ok=True)
             except BlockingIOError:
-                ticket = json.loads(path.read_bytes())
+                content = os.pread(descriptor, MAX_TICKET_BYTES + 1, 0)
+                ticket = json.loads(content) if len(content) <= MAX_TICKET_BYTES else None
                 if not isinstance(ticket, dict) or set(ticket) != TICKET_FIELDS:
                     raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
                 found[path.stem] = ticket
             finally:
-                os.close(descriptor)
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
         return found
 
     def add(self, ticket):
@@ -876,7 +895,7 @@ def inside(queue, parent, wanted, deadline):
 
 def wait_for_slot(queue, wanted, limits, labels, deadline, received):
     max_wait, began = deadline.max_wait, deadline.began
-    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=False)
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn", confined=None)
 
     def cancelled():
         if received:
@@ -897,12 +916,17 @@ def wait_for_slot(queue, wanted, limits, labels, deadline, received):
                 tickets = queue.tickets()
                 now = time.monotonic()
                 host = host_state(limits["cores"])
-                confined = host["headroom"] is not None and host["headroom"] < ticket["memory"] + limits["floor"]
+                running = [other for other in tickets.values() if other["state"] != "waiting"]
+                confined = None
+                if host["headroom"] is not None:
+                    if host["headroom"] < ticket["memory"] + limits["floor"]:
+                        confined = "cgroup"
+                    elif host["headroom"] < sum(other["memory"] for other in running) + ticket["memory"] + limits["floor"]:
+                        confined = "reservations"
                 tickets[name].update(seen=now, confined=confined)
                 ticket.update(seen=now, confined=confined)
                 admitted = chosen(tickets, limits, host, now) == name
                 if not admitted:
-                    running = [other for other in tickets.values() if other["state"] != "waiting"]
                     ticket["waiting_for"] = blocker(ticket, running, limits, host) or "turn"
                 deadline.check(ticket["waiting_for"])
                 if admitted:

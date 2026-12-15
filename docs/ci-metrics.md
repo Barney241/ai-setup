@@ -85,7 +85,8 @@ If the queue cannot be read or written, or the command cannot be supervised, for
 The next job is the one whose `--project` holds the fewest reserved CPUs, then the oldest.
 Only that job may start, so a large one is not overtaken by later small ones; after 2 minutes of waiting a job goes before all newer ones.
 When nothing is admitted, a job that does not fit the machine right now does not hold back one that does.
-A job that its own cgroup memory limit cannot fit is passed over until it can.
+A job that its own cgroup memory limit cannot fit is passed over until it can. So is one held back only by other reservations counted against its cgroup, until it has waited 2 minutes; then it goes first like any old waiter.
+An entry in the queue directory that is not a small regular file is never read past: the run exits 70 without starting.
 A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 
 ### Lifetime

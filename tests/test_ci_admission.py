@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -279,6 +280,53 @@ class AdmissionTests(Case):
             capped.kill()
             capped.wait(timeout=30)
 
+    def test_a_waiter_blocked_only_by_other_reservations_in_its_cgroup_does_not_hold_back_others(self):
+        self.hold("one", "--memory", "2G")
+        wait_for(lambda: self.started() == ["one"])
+        capped = subprocess.Popen(self.argv("run", "--project", "boxed", "--memory", "2G", "--", "true"), env=dict(self.env, TEST_HEADROOM=str(6 * GB)), stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: "boxed" in [job["project"] for job in self.jobs()])
+            time.sleep(0.6)
+            self.assertEqual(self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker()).returncode, 0)
+            self.assertEqual([job["project"] for job in self.jobs() if job["state"] == "waiting"], ["boxed"])
+        finally:
+            capped.kill()
+            capped.wait(timeout=30)
+
+    def test_an_aged_waiter_blocked_by_reservations_leads_but_one_that_cannot_fit_alone_never_does(self):
+        limits = {"cpus": 4, "memory": 32 * GB, "floor": 2 * GB, "cores": 8}
+        host = {"available": 32 * GB, "headroom": None, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+
+        def ticket(state="waiting", confined=None, since=1000.0):
+            return {"state": state, "project": None, "cpus": 1, "memory": 0, "exclusive": False, "since": since, "seen": 1000.0, "confined": confined}
+
+        running = ticket("running")
+        young = {"0": running, "1": ticket(confined="reservations"), "2": ticket()}
+        self.assertEqual(ci.chosen(young, limits, host, 1000.0), "2")
+        aged = {"0": running, "1": ticket(confined="reservations", since=800.0), "2": ticket()}
+        self.assertEqual(ci.chosen(aged, limits, host, 1000.0), "1")
+        stuck = {"0": running, "1": ticket(confined="cgroup", since=800.0), "2": ticket()}
+        self.assertEqual(ci.chosen(stuck, limits, host, 1000.0), "2")
+
+    def test_an_entry_that_is_not_a_ticket_file_cannot_hold_the_queue(self):
+        self.queue.mkdir()
+        os.mkfifo(self.queue / f"{1:012d}-{'0' * 32}.ticket", 0o600)
+        began = time.monotonic()
+        refusal = self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("cannot read", refusal)
+        os.mkfifo(self.tmp / "other-lock")
+        shutil.rmtree(self.queue)
+        self.queue.mkdir()
+        os.mkfifo(self.queue / "lock")
+        self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+        (self.queue / "lock").unlink()
+        with open(self.queue / f"{2:012d}-{'0' * 32}.ticket", "wb") as oversized:
+            fcntl.flock(oversized, fcntl.LOCK_EX)
+            oversized.write(b"x" * 100000)
+            oversized.flush()
+            self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+
     def test_headroom_is_the_tightest_level_without_reclaimable_cache(self):
         root = self.tmp / "cgroup"
         (root / "outer" / "inner").mkdir(parents=True)
@@ -299,7 +347,7 @@ class AdmissionTests(Case):
         host = {"available": 8 * GB, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
 
         def ticket(state="waiting", project=None, cpus=1, memory=0, since=1000.0):
-            return {"state": state, "project": project, "cpus": cpus, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": False}
+            return {"state": state, "project": project, "cpus": cpus, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0, "confined": None}
 
         queue = {"1": ticket(memory=16 * GB), "2": ticket()}
         self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2")
