@@ -25,6 +25,19 @@
 
 A value that is not usable, or a configured request larger than the machine's budget, is never reduced silently: the gate prints the name of the variable (never the value) and runs without a reservation.
 
+## Native gates
+
+A repo whose entrypoint already times and schedules itself says so in `.agents/ai-setup.md`:
+
+```
+## Native gates
+
+- `./verify fast`, `./verify full`
+- `dev_scripts/heavy-gate.sh`
+```
+
+Agents run those unchanged: no `local-gate` prefix, no flags, no second slot. Any gate not listed uses the helper above.
+
 ## When nothing is reserved
 
 The gate runs as before, with metrics, in these cases:
