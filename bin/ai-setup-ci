@@ -491,26 +491,30 @@ def mounted_root(mount_point, mounts):
     return found
 
 
+def cgroup2_listed(root, mounts):
+    with open(mounts) as handle:
+        for line in handle:
+            left, _, right = line.partition(" - ")
+            fields = left.split()
+            if len(fields) > 4 and unescaped(fields[4]) == root and right.split()[:1] == ["cgroup2"]:
+                return True
+    return False
+
+
 def cgroup2_mounted(root, mounts):
     try:
-        with open(mounts) as handle:
-            for line in handle:
-                left, _, right = line.partition(" - ")
-                fields = left.split()
-                if len(fields) > 4 and unescaped(fields[4]) == root and right.split()[:1] == ["cgroup2"]:
-                    return True
+        return cgroup2_listed(root, mounts)
     except OSError:
         return os.path.exists(os.path.join(root, "cgroup.controllers"))
-    return False
 
 
 def unified_path(membership):
     try:
-        with open(membership) as handle:
+        with open(membership, newline="\n") as handle:
             paths = [line.rstrip("\n").split("::", 1)[1] for line in handle if line.startswith("0::")]
     except OSError:
         return None
-    return paths[0] if len(paths) == 1 and paths[0].startswith("/") else None
+    return paths[0] if len(paths) == 1 and paths[0].startswith("/") and ".." not in paths[0].split("/") else None
 
 
 def cgroup_levels(root, membership, mounts, strict=False):
@@ -520,6 +524,13 @@ def cgroup_levels(root, membership, mounts, strict=False):
         if mounted:
             raise Refused(SCHEDULER_EXIT, "cannot tell which cgroup this job is in, so its limits are unknown")
         return None
+    if mounted:
+        try:
+            listed = cgroup2_listed(root, mounts)
+        except OSError:
+            listed = False
+        if not listed:
+            raise Refused(SCHEDULER_EXIT, "cannot tell where the cgroup tree is mounted, so this job's limits are unknown")
     base = pathlib.Path(root)
     visible_root = mounted_root(root, mounts)
     relative = os.path.relpath(path, visible_root)
@@ -826,7 +837,8 @@ def readable_scopes(scopes):
         return True
     return isinstance(scopes, list) and all(
         isinstance(scope, dict) and set(scope) == {"id", "cpu", "memory"} and isinstance(scope["id"], str)
-        and all(scope[field] is None or (isinstance(scope[field], (int, float)) and not isinstance(scope[field], bool) and scope[field] > 0) for field in ("cpu", "memory"))
+        and (scope["cpu"] is None or (isinstance(scope["cpu"], (int, float)) and not isinstance(scope["cpu"], bool) and 0 < scope["cpu"] < 1e9))
+        and (scope["memory"] is None or (isinstance(scope["memory"], int) and not isinstance(scope["memory"], bool) and scope["memory"] > 0))
         for scope in scopes
     )
 
@@ -836,15 +848,15 @@ def integer_from(value, least):
 
 
 def stamp(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e18
 
 
 def readable_ticket(ticket):
     return (
-        ticket["state"] in {"waiting", "running", "orphaned"}
+        ticket["state"] in ("waiting", "running", "orphaned")
         and all(ticket[label] is None or isinstance(ticket[label], str) for label in ("project", "job", "step", "waiting_for"))
         and integer_from(ticket["cpus"], 1) and integer_from(ticket["memory"], 0) and isinstance(ticket["exclusive"], bool)
-        and stamp(ticket["since"]) and stamp(ticket["seen"]) and ticket["confined"] in {None, "cgroup", "reservations"}
+        and stamp(ticket["since"]) and stamp(ticket["seen"]) and ticket["confined"] in (None, "cgroup", "reservations")
     )
 
 
@@ -899,7 +911,7 @@ class Queue:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 info = os.fstat(descriptor)
-                stale.append((path, info.st_dev, info.st_ino))
+                stale.append((path, info.st_dev, info.st_ino, info.st_ctime_ns))
                 os.close(descriptor)
             except BlockingIOError:
                 try:
@@ -913,11 +925,11 @@ class Queue:
                 ticket.setdefault("scopes", None)
                 ticket.setdefault("binding", None)
                 found[path.stem] = ticket
-        for path, device, inode in stale:
-            self.discard(path, device, inode)
+        for path, device, inode, changed in stale:
+            self.discard(path, device, inode, changed)
         return found
 
-    def discard(self, path, device, inode):
+    def discard(self, path, device, inode, changed):
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         except OSError:
@@ -929,7 +941,8 @@ class Queue:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     return
-                path.unlink(missing_ok=True)
+                if os.fstat(descriptor).st_ctime_ns == changed:
+                    path.unlink(missing_ok=True)
         finally:
             os.close(descriptor)
 

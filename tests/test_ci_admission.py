@@ -571,7 +571,7 @@ class AdmissionTests(Case):
         mounts = self.tmp / "m"
         mounts.write_text(f"1 1 0:1 / {root} rw - cgroup2 cgroup2 rw\n")
         membership = self.tmp / "ms"
-        for text in ("0::relative\n", "0::\n", "0::/nothere\n", "0::/real\n0::/real\n", "0::/real\n0::/\n"):
+        for text in ("0::relative\n", "0::\n", "0::/nothere\n", "0::/real\n0::/real\n", "0::/real\n0::/\n", "0::/../..\n", "0::/../real\n", "0::/real/../real\n", "0::/real\r\n"):
             membership.write_text(text)
             with self.assertRaises(ci.Refused, msg=text) as refused:
                 ci.cgroup_scopes(str(root), str(membership), str(mounts))
@@ -586,15 +586,16 @@ class AdmissionTests(Case):
         self.assertIsNone(ci.cgroup_scopes(str(root), str(membership), str(mounts)))
         mounts.unlink()
         (root / "cgroup.controllers").write_text("memory cpu\n")
-        membership.write_text("0::relative\n")
-        with self.assertRaises(ci.Refused):
-            ci.cgroup_scopes(str(root), str(membership), str(mounts))
+        for text in ("0::relative\n", "0::/real\n"):
+            membership.write_text(text)
+            with self.assertRaises(ci.Refused, msg=text):
+                ci.cgroup_scopes(str(root), str(membership), str(mounts))
 
     def test_a_live_ticket_with_values_that_cannot_be_used_leaves_stale_tickets_in_place(self):
         directory = self.queue
         directory.mkdir(parents=True, exist_ok=True)
         good = {"state": "running", "project": None, "job": None, "step": None, "cpus": 1, "memory": 0, "exclusive": False, "since": 1.0, "seen": 1.0, "waiting_for": None, "confined": None}
-        for field, value in (("memory", "invalid"), ("cpus", -10), ("cpus", True), ("cpus", 0), ("memory", -1), ("state", "other"), ("exclusive", "yes"), ("since", "now"), ("seen", float("inf")), ("project", 3), ("confined", "maybe")):
+        for field, value in (("memory", "invalid"), ("cpus", -10), ("cpus", True), ("cpus", 0), ("memory", -1), ("state", "other"), ("exclusive", "yes"), ("since", "now"), ("seen", float("inf")), ("project", 3), ("confined", "maybe"), ("state", []), ("confined", {}), ("seen", 10**400), ("since", 10**400), ("job", 3), ("step", []), ("waiting_for", 3), ("scopes", [{"id": "a", "cpu": float("inf"), "memory": None}]), ("scopes", [{"id": "a", "cpu": None, "memory": 1.5}]), ("scopes", [{"id": "a", "cpu": float("nan"), "memory": None}])):
             stale = directory / f"{1:012d}-{'0' * 32}.ticket"
             stale.write_text("not a live ticket")
             with open(directory / f"{2:012d}-{'1' * 32}.ticket", "w") as handle:
@@ -631,7 +632,44 @@ class AdmissionTests(Case):
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "0"), result.stderr)
         self.assertEqual(list(directory.glob("*.ticket")), [])
 
+    def test_a_stale_ticket_replaced_or_revived_between_the_scan_and_the_cleanup_is_kept(self):
+        directory = self.queue
+        directory.mkdir(parents=True, exist_ok=True)
+        queue = ci.Queue(directory)
+        for outcome in ("replaced", "revived", "untouched"):
+            path = directory / f"{1:012d}-{'0' * 32}.ticket"
+            path.write_text("stale")
+            info = path.stat()
+            identity = (path, info.st_dev, info.st_ino, info.st_ctime_ns)
+            time.sleep(0.05)
+            holder = None
+            if outcome == "replaced":
+                path.unlink()
+                path.write_text("replacement")
+            elif outcome == "revived":
+                holder = open(path)
+                fcntl.flock(holder, fcntl.LOCK_EX)
+            queue.discard(*identity)
+            self.assertEqual(path.exists(), outcome != "untouched", outcome)
+            if holder:
+                holder.close()
+            path.unlink(missing_ok=True)
+        path.write_text("stale")
+        info = path.stat()
+        os.utime(path, (info.st_atime, info.st_mtime + 5))
+        queue.discard(path, info.st_dev, info.st_ino, info.st_ctime_ns)
+        self.assertTrue(path.exists(), "a ticket changed after the scan is kept")
+
     def test_an_explicit_budget_is_the_budget_inside_a_limited_cgroup_too(self):
+        with mock.patch.object(ci, "cgroup_limits", return_value={"cpu": ("limited", 2.0), "memory": ("limited", 16 * GB)}), mock.patch.object(ci, "meminfo", return_value=64 * GB):
+            limits = ci.capacity({"AI_SETUP_CI_CPU_BUDGET": "2", "AI_SETUP_CI_MEMORY_BUDGET": "14G"})
+        self.assertEqual(ci.scope_blocks({"scopes": [scope("box", cpu=2.0, memory=16 * GB)]}, [], limits), {"box": (2, 14 * GB)})
+        self.assertEqual(ci.scope_blocks({"scopes": [scope("box", cpu=1.0, memory=16 * GB)]}, [], limits)["box"][0], 1)
+        with mock.patch.object(ci, "cgroup_limits", return_value={"cpu": ("limited", 2.0), "memory": ("limited", 16 * GB)}), mock.patch.object(ci, "meminfo", return_value=64 * GB):
+            limits = ci.capacity({})
+        self.assertLess(ci.scope_blocks({"scopes": [scope("box", cpu=2.0, memory=16 * GB)]}, [], limits)["box"][1], 14 * GB)
+
+    def test_capacity_records_which_budgets_were_chosen_explicitly(self):
         limits = ci.capacity({"AI_SETUP_CI_CPU_BUDGET": "1"})
         self.assertEqual(limits["overrides"], {"cpus": 1, "memory": None})
         limits = {"cpus": 4, "memory": 14 * GB, "floor": 2 * GB, "cores": 4, "overrides": {"cpus": 4, "memory": 14 * GB}}
