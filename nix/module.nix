@@ -40,8 +40,34 @@ let
 
   playwrightTools = with pkgs; [ playwright-test playwright-mcp ];
 
+  endpointPort = "(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?";
+
+  hextet = "[0-9A-Fa-f]{1,4}";
+
+  ipv6Literal = lib.concatStringsSep "|" [
+    "(${hextet}:){7}${hextet}"
+    "(${hextet}:){1,7}:"
+    "(${hextet}:){1,6}:${hextet}"
+    "(${hextet}:){1,5}(:${hextet}){1,2}"
+    "(${hextet}:){1,4}(:${hextet}){1,3}"
+    "(${hextet}:){1,3}(:${hextet}){1,4}"
+    "(${hextet}:){1,2}(:${hextet}){1,5}"
+    "${hextet}:(:${hextet}){1,6}"
+    ":((:${hextet}){1,7}|:)"
+  ];
+
+  dnsLabel = "[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?";
+
+  endpointHost = "(${dnsLabel}([.]${dnsLabel})*|[[](${ipv6Literal})[]])";
+
+  exportEndpointPattern = endpoint: builtins.match "https?://${endpointHost}${endpointPort}(/[A-Za-z0-9._~:/-]*)?" endpoint != null;
+
+  exportEndpointUsable = cfg.telemetry.endpoint != null && exportEndpointPattern cfg.telemetry.endpoint;
+
+  exportEnabled = if cfg.ci.export.enable == null then exportEndpointUsable else cfg.ci.export.enable;
+
   servicePath = lib.concatStringsSep ":" [
-    (lib.makeBinPath ([ aiSetup ] ++ toolchain ++ playwrightTools))
+    (lib.makeBinPath ([ aiSetup aiSetupCi ] ++ toolchain ++ playwrightTools))
     "/etc/profiles/per-user/${config.home.username}/bin"
     "/run/current-system/sw/bin"
   ];
@@ -109,6 +135,39 @@ in
       };
     };
 
+    ci.export = {
+      enable = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        defaultText = lib.literalMD "on when `telemetry.endpoint` is a usable http(s) URL, otherwise off";
+        description = "Every 15 minutes send new local CI run records (`ai-setup-ci run`) to `telemetry.endpoint`, the one private collector, and nothing else. Null (default) follows the fleet telemetry: on when `telemetry.endpoint` is a usable URL, off when it is null or unusable. false turns it off. true forces it on and then needs a usable `telemetry.endpoint`. Only runs recorded after the first run are sent. See docs/ci-export.md.";
+      };
+
+      onCalendar = lib.mkOption {
+        type = lib.types.str;
+        default = "*:0/15";
+        description = "When to export, as a systemd calendar expression.";
+      };
+
+      backfillDays = lib.mkOption {
+        type = lib.types.ints.between 0 14;
+        default = 0;
+        description = "Applied once, on the first run. 0 sends only runs recorded after the first run. A number up to 14 also sends the runs of that many days back. Ignored after the first run.";
+      };
+
+      maxAgeDays = lib.mkOption {
+        type = lib.types.ints.between 1 14;
+        default = 14;
+        description = "Runs older than this are never sent automatically.";
+      };
+
+      maxRecords = lib.mkOption {
+        type = lib.types.ints.between 1 2000;
+        default = 2000;
+        description = "Most unsent runs sent per run of the unit, newest first. The rest wait for the next run.";
+      };
+    };
+
     reviewPoll = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -148,6 +207,20 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.ci.export.enable != true || cfg.telemetry.endpoint != null;
+        message = "programs.ai-setup.ci.export.enable needs programs.ai-setup.telemetry.endpoint.";
+      }
+      {
+        assertion = cfg.ci.export.enable != true || cfg.telemetry.endpoint == null || exportEndpointPattern cfg.telemetry.endpoint;
+        message = "programs.ai-setup.telemetry.endpoint must be a plain http(s) base URL with a host and an optional port from 1 to 65535 without leading zeros (letters, digits and . _ ~ : / - in the path; no query, fragment, credentials, spaces, quotes, % or $) to be used by programs.ai-setup.ci.export.";
+      }
+    ];
+
+    warnings = lib.optional (cfg.ci.export.enable == null && cfg.telemetry.endpoint != null && !exportEndpointUsable)
+      "programs.ai-setup.telemetry.endpoint is not a plain http(s) base URL, so local CI records are not exported; fix it or set programs.ai-setup.ci.export.enable explicitly.";
+
     home.packages = [ aiSetup aiSetupCi ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
 
     home.sessionVariables = aiSetupEnv // playwrightEnv;
@@ -205,6 +278,38 @@ in
       Timer = {
         OnBootSec = "2min";
         OnUnitActiveSec = "5min";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+
+    systemd.user.services.ai-setup-ci-export = lib.mkIf exportEnabled {
+      Unit.Description = "Send new local CI run records to the private telemetry collector";
+      Service = {
+        Type = "oneshot";
+        ExecStart = lib.concatStringsSep " " [
+          "${aiSetupCi}/bin/ai-setup-ci export --auto"
+          "--max-age-days ${toString cfg.ci.export.maxAgeDays}"
+          "--max-records ${toString cfg.ci.export.maxRecords}"
+          "--backfill-days ${toString cfg.ci.export.backfillDays}"
+        ];
+        Environment = [
+          "PATH=${servicePath}"
+          "\"AI_SETUP_TELEMETRY_ENDPOINT=${cfg.telemetry.endpoint}\""
+        ];
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        CPUWeight = 10;
+        TimeoutStartSec = 150;
+        NoNewPrivileges = true;
+      };
+    };
+
+    systemd.user.timers.ai-setup-ci-export = lib.mkIf exportEnabled {
+      Unit.Description = "Export local CI run records";
+      Timer = {
+        OnCalendar = cfg.ci.export.onCalendar;
+        RandomizedDelaySec = "1min";
+        Persistent = false;
       };
       Install.WantedBy = [ "timers.target" ];
     };
