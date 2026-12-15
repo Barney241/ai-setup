@@ -19,7 +19,8 @@ It reads and runs things on this machine only.
 | `--json` | the same result for scripts |
 
 A time change is clear at 10% and 0.5 s or more.
-It counts only when the control stays clear of the baseline and agrees with the change.
+It counts only when the control stays clear of the baseline and agrees with the change, and the change is larger than the run-to-run spread (p95 minus p50).
+Three repeats cannot rule out chance, so use more on a busy machine.
 
 A job or step is `uncertain` when the covered list or cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), runs are too few, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
 The numbers are still printed.

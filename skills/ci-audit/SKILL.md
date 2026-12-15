@@ -63,7 +63,8 @@ test moved between them is seen. Never count a nested step twice.
 
 Measure before, after, then before again as the control, and alternate the
 variants repeat by repeat when you can. A baseline that moves by itself means
-the machine drifted, not that the change worked.
+the machine drifted, not that the change worked. A change smaller than the
+run-to-run spread is noise too: add repeats or wait for a quieter machine.
 
 ```sh
 <skill>/scripts/ci-compare diff before.json after.json --control again.json --repeats 3 \

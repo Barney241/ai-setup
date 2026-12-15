@@ -78,7 +78,7 @@ def load(path):
             raise BadInput(f"{path}: unknown report schema {report['schema']}")
         rows = report["rows"]
         for row in rows:
-            for field in (*STEP_KEY, "runs", "failed", "cancelled", "p50_seconds", "total_seconds"):
+            for field in (*STEP_KEY, "runs", "failed", "cancelled", "p50_seconds", "p95_seconds", "total_seconds"):
                 row[field]
         return {"source": "ai-setup-ci", "skipped": report["skipped_records"], "rows": rows}
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -154,6 +154,16 @@ def scoped_coverage_reasons(lists, wanted, needed, scope):
     return []
 
 
+def spread(rows, weight):
+    return sum((row["p95_seconds"] - row["p50_seconds"]) * weight(row) for row in rows)
+
+
+def noise_reasons(before, after, noise):
+    if moved(before, after) in ("faster", "slower") and noise >= abs(after - before):
+        return [f"the change is within the run-to-run spread of {noise:.2f} s"]
+    return []
+
+
 def drift_reasons(before, control, after):
     if before is None or after is None:
         return []
@@ -206,7 +216,9 @@ def compare_step(key, old, new, control, options, lists, listed_needed, shared_r
         reasons += reliability_reasons(side, [row])
         if row["runs"] < options.min_runs:
             reasons.append(f"only {row['runs']} runs {side}")
+    measured = [row for row in (old, new, (control or {}).get(key)) if row]
     old, new = old or {}, new or {}
+    reasons += noise_reasons(old.get("p50_seconds"), new.get("p50_seconds"), max(spread([row], lambda row: 1) for row in measured))
     cpu = [per_run(row, "cpu_seconds", "cpu_measured") for row in (old, new)]
     time_verdict = moved(old.get("p50_seconds"), new.get("p50_seconds"))
     return {
@@ -239,6 +251,9 @@ def compare_job(job, every, control, options, lists, listed_needed, shared_reaso
         reasons += reliability_reasons("in the control", control)
         again = per_repeat([row for row in control if not row["nested"]], "total_seconds", None, options.repeats)
         reasons += drift_reasons(seconds[0], again, seconds[1])
+    sides = [rows for rows in (old, new, control and [row for row in control if not row["nested"]]) if rows]
+    if sides:
+        reasons += noise_reasons(*seconds, max(spread(rows, lambda row: row["runs"] / options.repeats) for rows in sides))
     time_verdict = moved(*seconds)
     return {
         "project": job[0],

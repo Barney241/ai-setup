@@ -92,6 +92,18 @@ class DiffTests(unittest.TestCase):
         drifted["rows"][1]["failed"] = 1
         self.assertIn("1 failed runs in the control", self.diff(control=drifted)[1]["jobs"][0]["reasons"])
 
+    def test_a_change_within_the_run_to_run_spread_claims_nothing(self):
+        for report in (self.before, self.after):
+            report["rows"] = [report["rows"][0]]
+        self.after["rows"][0].update(p50_seconds=34.0, p95_seconds=35.0, total_seconds=102.0)
+        status, result = self.diff()
+        self.assertEqual((status, result["jobs"][0]["verdict"]), (0, "faster"))
+        self.before["rows"][0]["p95_seconds"] = 90.0
+        status, result = self.diff()
+        self.assertEqual(status, 3)
+        self.assertEqual(result["jobs"][0]["reasons"], ["the change is within the run-to-run spread of 50.00 s"])
+        self.assertEqual(result["steps"][0]["verdict"], "uncertain")
+
     def test_tests_moved_between_steps_or_jobs_are_seen(self):
         everything = COVERED.read_text().split()
         first, second = everything[:4], everything[4:]
