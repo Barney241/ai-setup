@@ -29,6 +29,10 @@ STUB = textwrap.dedent(
             print("usage: run [--cpus N] [--memory SIZE] [--exclusive] [--max-wait SECONDS]")
         elif mode == "2":
             print("usage: run [--exclusive] [--max-wait SECONDS]")
+        elif mode == "prefix":
+            print("usage: run [--exclusive_x] [--max-wait SECONDS]")
+        elif mode == "badflags":
+            sys.stdout.buffer.write(b"\\xff --exclusive --max-wait")
         elif mode == "bad":
             sys.stdout.buffer.write(b"\\xff\\xfe")
         else:
@@ -332,6 +336,9 @@ class UsageTests(Case):
         self.assert_refused("demo", "unit", "--", "touch", str(self.marker()))
         self.assert_refused("demo", "unit", "test", "extra", "--", "touch", str(self.marker()))
 
+    def test_max_wait_alone_is_refused(self):
+        self.assert_refused("--max-wait", "5", "demo", "unit", "test", "--", "touch", str(self.marker()))
+
     def test_unknown_options_are_refused(self):
         self.assert_refused("--bogus", "demo", "unit", "test", "--", "touch", str(self.marker()))
         self.assert_refused("--cpus", "demo", "unit", "test", "--")
@@ -443,6 +450,16 @@ class SchedulingTests(Case):
         self.assertEqual(done.returncode, 70)
         self.assertFalse(self.marker().exists())
         self.assertEqual(self.stub_calls(), [])
+
+    def test_option_names_must_match_in_full_and_help_must_decode(self):
+        tree = self.stub_tree()
+        for mode in ("prefix", "badflags"):
+            done = self.gate(
+                "--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()),
+                tree=tree, env={"STUB_SCHEDULES": mode},
+            )
+            self.assertEqual(done.returncode, 70, mode)
+        self.assertFalse(self.marker().exists())
 
     def test_help_that_cannot_be_decoded_fails_closed_without_a_traceback(self):
         tree = self.stub_tree()
