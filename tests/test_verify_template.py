@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import shutil
 import signal
@@ -427,11 +428,10 @@ class SchedulingEdgeTests(SchedulingHome):
     def test_labels_the_helper_would_reject_run_plainly(self):
         for name in (".demo", "-demo", "_demo"):
             with self.subTest(name=name):
-                self.label(name)
+                self.script.write_text(re.sub(r'GATE_PROJECT = ".*"', f'GATE_PROJECT = "{name}"', self.script.read_text(), count=1))
                 done = self.run_verify("fast", "--json")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(self.calls(), [])
-                self.label(name)
 
     def test_a_lone_or_malformed_parent_marker_does_not_suppress_scheduling(self):
         self.label()
@@ -454,6 +454,21 @@ class SchedulingEdgeTests(SchedulingHome):
         self.helper.parent.parent.chmod(0o775)
         done = self.run_verify("fast")
         self.helper.parent.parent.chmod(0o755)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls(), [])
+
+
+    def test_a_symlink_hop_through_a_group_writable_directory_is_not_run(self):
+        self.label()
+        shared = self.project / "shared"
+        shared.mkdir()
+        real = self.project / "real-scripts"
+        self.helper.parent.rename(real)
+        (shared / "hop").symlink_to(real)
+        self.helper.parent.symlink_to(shared / "hop")
+        shared.chmod(0o775)
+        done = self.run_verify("fast")
+        shared.chmod(0o755)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.calls(), [])
 
@@ -550,6 +565,38 @@ class MakeGateTests(SchedulingHome):
         done = self.make("test")
         self.assertEqual((done.returncode, done.stdout), (0, "pre\nmain\n"), done.stderr)
         self.assertEqual([call["argv"][:3] for call in self.calls()], [["demo", "test", "test"]])
+
+    def test_a_symlink_hop_through_a_group_writable_directory_and_a_missing_env_program_leave_make_plain(self):
+        self.helper.write_text("#!/usr/bin/env -S nonexistent-program-xyz -I\n")
+        done = self.make("test", TEST_EXIT="0")
+        self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
+        self.helper.write_text(HELPER_STUB)
+        self.helper.chmod(0o755)
+        shared = self.project / "shared"
+        shared.mkdir()
+        real = self.project / "real-scripts"
+        self.helper.parent.rename(real)
+        (shared / "hop").symlink_to(real)
+        self.helper.parent.symlink_to(shared / "hop")
+        shared.chmod(0o775)
+        done = self.make("test", TEST_EXIT="0")
+        shared.chmod(0o755)
+        self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_helper_started_through_env_with_split_flags_is_still_used(self):
+        self.helper.write_text(HELPER_STUB.replace("#!/usr/bin/env python3", "#!/usr/bin/env -S python3 -I", 1))
+        done = self.make("test", TEST_EXIT="0")
+        self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
+        self.assertTrue(self.calls())
+
+    def test_a_prerequisite_keeps_the_callers_own_gate_variables(self):
+        (self.project / "Makefile").write_text(
+            "GATE_PROJECT := demo\ninclude gate.mk\n.PHONY: test prereq\n$(eval $(call gate_target,test,test))\n"
+            "test: prereq\n\t@true\nprereq:\n\t@echo $$GATE_JOB\n"
+        )
+        done = self.make("test", GATE_JOB="mine")
+        self.assertEqual((done.returncode, done.stdout), (0, "mine\n"), done.stderr)
 
     def test_a_group_writable_original_ancestor_or_a_missing_interpreter_leaves_make_plain(self):
         self.helper.write_text("#!/nonexistent/interpreter\n")

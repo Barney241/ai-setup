@@ -75,14 +75,21 @@ def writable_by_others(info):
     return bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)) and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0)
 
 
-def chain_is_safe(path):
+def chain_is_safe(path, depth=0):
+    if depth > 20 or any(part in (".", "..") for part in path.parts):
+        return False
     current = Path(path.anchor)
     for part in path.parts[1:]:
         current = current / part
         info = current.lstat()
         if not owner_ok(info):
             return False
-        if not stat.S_ISLNK(info.st_mode) and writable_by_others(info):
+        if stat.S_ISLNK(info.st_mode):
+            target = Path(os.readlink(current))
+            followed = target if target.is_absolute() else current.parent / target
+            if not chain_is_safe(followed, depth + 1):
+                return False
+        elif writable_by_others(info):
             return False
     return True
 
@@ -90,13 +97,13 @@ def chain_is_safe(path):
 def trusted_helper():
     try:
         original = Path.home().joinpath(*HELPER_PARTS)
-        if not original.is_absolute() or not chain_is_safe(original.parent):
+        if not original.is_absolute() or not chain_is_safe(original):
             return None
         path = Path(os.path.realpath(original))
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or not owner_ok(info) or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             return None
-        if not os.access(path, os.X_OK) or not chain_is_safe(path.parent):
+        if not os.access(path, os.X_OK) or not chain_is_safe(path):
             return None
     except (OSError, RuntimeError):
         return None
