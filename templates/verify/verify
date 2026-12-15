@@ -20,10 +20,11 @@ GRACE_SECONDS = 2
 POLL_SECONDS = 0.05
 SCHEDULER_REFUSED = (70, 75)
 FORWARD_PATIENCE_SECONDS = 40
-LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RUN_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = "AI_SETUP_GATE_ACTIVE"
 HELPER_PARTS = (".agents", "skills", "prove", "scripts", "local-gate")
-PLAIN_ENVIRONMENT = ("CI", "GITHUB_ACTIONS", "AI_SETUP_CI_PARENT", "AI_SETUP_CI_JOB_RUN", ACTIVE)
+PLAIN_ENVIRONMENT = ("CI", "GITHUB_ACTIONS", ACTIVE)
 INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ROOT = Path(__file__).resolve().parent
 USAGE = "usage: ./verify fast|full|explain [--json] | -h"
@@ -74,25 +75,40 @@ def writable_by_others(info):
     return bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)) and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0)
 
 
+def chain_is_safe(path):
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current = current / part
+        info = current.lstat()
+        if not owner_ok(info):
+            return False
+        if not stat.S_ISLNK(info.st_mode) and writable_by_others(info):
+            return False
+    return True
+
+
 def trusted_helper():
     try:
-        path = Path(os.path.realpath(Path.home().joinpath(*HELPER_PARTS)))
+        original = Path.home().joinpath(*HELPER_PARTS)
+        if not original.is_absolute() or not chain_is_safe(original.parent):
+            return None
+        path = Path(os.path.realpath(original))
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or not owner_ok(info) or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             return None
-        if not os.access(path, os.X_OK):
+        if not os.access(path, os.X_OK) or not chain_is_safe(path.parent):
             return None
-        for parent in path.parents:
-            parent_info = parent.stat()
-            if not owner_ok(parent_info) or writable_by_others(parent_info):
-                return None
     except (OSError, RuntimeError):
         return None
     return str(path)
 
 
+def nested_in_scheduler():
+    return bool(RUN_ID.fullmatch(os.environ.get("AI_SETUP_CI_PARENT", "")) and RUN_ID.fullmatch(os.environ.get("AI_SETUP_CI_JOB_RUN", "")))
+
+
 def schedulable():
-    if any(name in os.environ for name in PLAIN_ENVIRONMENT) or os.environ.get("AI_SETUP_LOCAL_GATE") == "off":
+    if any(name in os.environ for name in PLAIN_ENVIRONMENT) or nested_in_scheduler() or os.environ.get("AI_SETUP_LOCAL_GATE") == "off":
         return False
     return isinstance(GATE_PROJECT, str) and LABEL.fullmatch(GATE_PROJECT) is not None
 
@@ -132,6 +148,8 @@ def run_scheduled(helper, mode, args, as_json):
     code, seen = forward_until_done(process)
     if code in SCHEDULER_REFUSED and seen is None:
         return refused_report(mode, as_json)
+    if seen is not None:
+        return 128 + seen
     if code < 0:
         return 128 - code
     return code

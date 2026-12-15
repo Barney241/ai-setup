@@ -296,7 +296,7 @@ class ScheduledVerifyTests(SchedulingHome):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["verdict"], "pass")
         (call,) = self.calls()
-        self.assertEqual(call["argv"][:5], ["demo", "verify-full", "test", "--", sys.executable])
+        self.assertEqual(call["argv"][:4], ["demo", "verify-full", "test", "--"])
         self.assertNotIn(self.project.name, json.dumps(call["argv"][:3]))
 
     def test_the_label_is_the_project_constant_never_the_directory_name(self):
@@ -326,7 +326,7 @@ class ScheduledVerifyTests(SchedulingHome):
 
     def test_ci_nesting_and_the_off_switch_run_plainly(self):
         self.label()
-        for extra in ({"CI": ""}, {"GITHUB_ACTIONS": "true"}, {"AI_SETUP_CI_PARENT": "x"}, {"AI_SETUP_CI_JOB_RUN": "x"}, {"AI_SETUP_LOCAL_GATE": "off"}):
+        for extra in ({"CI": ""}, {"GITHUB_ACTIONS": "true"}, {"AI_SETUP_CI_PARENT": "a" * 32, "AI_SETUP_CI_JOB_RUN": "b" * 32}, {"AI_SETUP_LOCAL_GATE": "off"}):
             with self.subTest(extra=extra):
                 self.assertEqual(self.run_verify("fast", **extra).returncode, 0)
                 self.assertEqual(self.calls(), [])
@@ -381,6 +381,20 @@ class ScheduledVerifyTests(SchedulingHome):
         self.label()
         self.assertEqual(self.run_verify("fast", "--json").returncode, 3)
 
+    def test_a_signal_gives_the_signal_status_even_when_the_helper_reports_a_kill(self):
+        self.label()
+        self.helper.write_text(
+            "#!/usr/bin/env python3\nimport os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: os._exit(137))\n"
+            "print('ready', file=sys.stderr, flush=True)\ntime.sleep(60)\n"
+        )
+        process = subprocess.Popen([str(self.script), "fast"], cwd=self.project, stderr=subprocess.PIPE, text=True, env=self.environment)
+        self.addCleanup(process.kill)
+        self.assertEqual(process.stderr.readline().strip(), "ready")
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+
     def test_a_signal_reaches_the_inner_run_and_gives_the_signal_status(self):
         self.script.write_text(TEMPLATE.read_text())
         self.label()
@@ -409,12 +423,47 @@ class ScheduledVerifyTests(SchedulingHome):
         self.assertEqual(self.calls(), [])
 
 
+class SchedulingEdgeTests(SchedulingHome):
+    def test_labels_the_helper_would_reject_run_plainly(self):
+        for name in (".demo", "-demo", "_demo"):
+            with self.subTest(name=name):
+                self.label(name)
+                done = self.run_verify("fast", "--json")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.calls(), [])
+                self.label(name)
+
+    def test_a_lone_or_malformed_parent_marker_does_not_suppress_scheduling(self):
+        self.label()
+        for extra in ({"AI_SETUP_CI_PARENT": ""}, {"AI_SETUP_CI_JOB_RUN": "nope"}, {"AI_SETUP_CI_PARENT": "a" * 32}):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.run_verify("fast", **extra).returncode, 0)
+                self.assertEqual(len(self.calls()), 1)
+                self.log.unlink()
+
+    def test_a_valid_parent_pair_keeps_it_plain(self):
+        self.label()
+        self.assertEqual(self.run_verify("fast", AI_SETUP_CI_PARENT="a" * 32, AI_SETUP_CI_JOB_RUN="b" * 32).returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_helper_reached_through_a_group_writable_original_ancestor_is_not_run(self):
+        self.label()
+        real = self.project / "real-scripts"
+        self.helper.parent.rename(real)
+        self.helper.parent.symlink_to(real)
+        self.helper.parent.parent.chmod(0o775)
+        done = self.run_verify("fast")
+        self.helper.parent.parent.chmod(0o755)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls(), [])
+
+
 class MakeGateTests(SchedulingHome):
     def setUp(self):
         super().setUp()
         scripts = self.project / "scripts"
-        scripts.mkdir()
-        shutil.copy(MAKE_DIR / "gate-shell", scripts / "gate-shell")
+        (scripts / "gate").mkdir(parents=True)
+        shutil.copy(MAKE_DIR / "gate" / "sh", scripts / "gate" / "sh")
         shutil.copy(MAKE_DIR / "gate.mk", self.project / "gate.mk")
         self.write_makefile('GATE_PROJECT := demo\n')
 
@@ -457,16 +506,16 @@ class MakeGateTests(SchedulingHome):
                 if breakage == "writable":
                     self.helper.chmod(0o777)
                 if breakage == "launcher":
-                    (self.project / "scripts" / "gate-shell").unlink()
+                    (self.project / "scripts" / "gate" / "sh").unlink()
                 done = self.make("test", TEST_EXIT="0")
                 self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), breakage)
                 self.assertEqual(self.calls(), [])
                 self.helper.write_text(HELPER_STUB)
                 self.helper.chmod(0o755)
-                shutil.copy(MAKE_DIR / "gate-shell", self.project / "scripts" / "gate-shell")
+                shutil.copy(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
 
     def test_ci_nesting_and_the_off_switch_keep_make_plain(self):
-        for extra in ({"CI": "1"}, {"AI_SETUP_CI_PARENT": "x"}, {"AI_SETUP_GATE_ACTIVE": "1"}, {"AI_SETUP_LOCAL_GATE": "off"}):
+        for extra in ({"CI": "1"}, {"AI_SETUP_CI_PARENT": "a" * 32, "AI_SETUP_CI_JOB_RUN": "b" * 32}, {"AI_SETUP_GATE_ACTIVE": "1"}, {"AI_SETUP_LOCAL_GATE": "off"}):
             with self.subTest(extra=extra):
                 self.assertEqual(self.make("test", TEST_EXIT="0", **extra).returncode, 0)
                 self.assertEqual(self.calls(), [])
@@ -474,6 +523,47 @@ class MakeGateTests(SchedulingHome):
     def test_a_label_that_is_not_plain_is_refused_by_the_launcher(self):
         self.write_makefile("GATE_PROJECT := bad name\n")
         self.assertEqual(self.make("test", TEST_EXIT="0").returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_recipe_that_needs_oneshell_or_another_shell_is_never_changed(self):
+        for extra in ({}, {"CI": "1"}):
+            with self.subTest(extra=extra):
+                (self.project / "Makefile").write_text(
+                    "GATE_PROJECT := demo\ninclude gate.mk\n.ONESHELL:\n.PHONY: test\n$(eval $(call gate_target,test,test))\n"
+                    "test:\n\t@echo one\n\t@echo two\n"
+                )
+                done = self.make("test", **extra)
+                self.assertEqual((done.returncode, done.stdout), (0, "one\ntwo\n"), done.stderr)
+        (self.project / "Makefile").write_text(
+            "SHELL := $(shell command -v bash)\nGATE_PROJECT := demo\ninclude gate.mk\n.PHONY: test\n$(eval $(call gate_target,test,test))\ntest:\n\t@[[ 1 == 1 ]] && echo bash\n"
+        )
+        self.log.unlink(missing_ok=True)
+        done = self.make("test")
+        self.assertEqual((done.returncode, done.stdout), (0, "bash\n"), done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_prerequisites_never_borrow_the_parent_targets_slot_or_labels(self):
+        (self.project / "Makefile").write_text(
+            "GATE_PROJECT := demo\ninclude gate.mk\n.PHONY: test prereq\n$(eval $(call gate_target,test,test))\n"
+            "test: prereq\n\t@echo main\nprereq:\n\t@echo pre\n"
+        )
+        done = self.make("test")
+        self.assertEqual((done.returncode, done.stdout), (0, "pre\nmain\n"), done.stderr)
+        self.assertEqual([call["argv"][:3] for call in self.calls()], [["demo", "test", "test"]])
+
+    def test_a_group_writable_original_ancestor_or_a_missing_interpreter_leaves_make_plain(self):
+        self.helper.write_text("#!/nonexistent/interpreter\n")
+        done = self.make("test", TEST_EXIT="0")
+        self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
+        self.helper.write_text(HELPER_STUB)
+        self.helper.chmod(0o755)
+        real = self.project / "real-scripts"
+        self.helper.parent.rename(real)
+        self.helper.parent.symlink_to(real)
+        self.helper.parent.parent.chmod(0o775)
+        done = self.make("test", TEST_EXIT="0")
+        self.helper.parent.parent.chmod(0o755)
+        self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_the_helper_refusal_ends_the_make_recipe_with_its_status(self):

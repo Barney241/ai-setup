@@ -1,0 +1,88 @@
+#!/bin/sh
+set -u
+shell_flags="${1-}"
+command_line="${2-}"
+if [ "$#" -ne 2 ]; then
+  exec /bin/sh "$@"
+fi
+helper_path="${HOME:-/nonexistent}/.agents/skills/prove/scripts/local-gate"
+me=$(id -u)
+
+owned_by_me_or_root() {
+  [ -n "$(find "$1" -prune \( -user root -o -user "$me" \) -print 2>/dev/null)" ]
+}
+
+others_can_write() {
+  [ -n "$(find "$1" -prune \( -perm -020 -o -perm -002 \) -print 2>/dev/null)" ]
+}
+
+sticky_root() {
+  [ -n "$(find "$1" -prune -perm -1000 -user root -print 2>/dev/null)" ]
+}
+
+chain_ok() {
+  walked=""
+  old_ifs=$IFS
+  IFS=/
+  set -f
+  verdict=0
+  for part in $1; do
+    [ -n "$part" ] || continue
+    walked="$walked/$part"
+    if ! owned_by_me_or_root "$walked"; then
+      verdict=1
+      break
+    fi
+    if [ ! -L "$walked" ] && others_can_write "$walked" && ! sticky_root "$walked"; then
+      verdict=1
+      break
+    fi
+  done
+  IFS=$old_ifs
+  set +f
+  return "$verdict"
+}
+
+resolved_helper() {
+  case "$helper_path" in /*) ;; *) return 1 ;; esac
+  chain_ok "$(dirname "$helper_path")" || return 1
+  resolved=$(readlink -f "$helper_path" 2>/dev/null) || return 1
+  [ -f "$resolved" ] && [ -x "$resolved" ] && [ ! -L "$resolved" ] || return 1
+  owned_by_me_or_root "$resolved" || return 1
+  ! others_can_write "$resolved" || return 1
+  chain_ok "$(dirname "$resolved")" || return 1
+  interpreter=$(sed -n '1s/^#![[:space:]]*//p' "$resolved" | awk '{print $1}')
+  [ -n "$interpreter" ] && [ -x "$interpreter" ] || return 1
+  helper_real="$resolved"
+}
+
+label_ok() {
+  case "$1" in
+    "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ]
+}
+
+run_id_ok() {
+  case "$1" in
+    "" | *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 32 ]
+}
+
+plain=0
+if [ -n "${CI+x}" ] || [ -n "${GITHUB_ACTIONS+x}" ] || [ -n "${AI_SETUP_GATE_ACTIVE+x}" ]; then
+  plain=1
+fi
+if run_id_ok "${AI_SETUP_CI_PARENT-}" && run_id_ok "${AI_SETUP_CI_JOB_RUN-}"; then
+  plain=1
+fi
+[ "${AI_SETUP_LOCAL_GATE-}" = "off" ] && plain=1
+[ -n "${GATE_MATCH-}" ] || plain=1
+
+if [ "$plain" -eq 0 ] && label_ok "${GATE_PROJECT_LABEL-}" && label_ok "${GATE_JOB-}" && label_ok "${GATE_PHASE-}" && resolved_helper; then
+  AI_SETUP_GATE_ACTIVE=1
+  export AI_SETUP_GATE_ACTIVE
+  exec "$helper_real" "$GATE_PROJECT_LABEL" "$GATE_JOB" "$GATE_PHASE" -- /bin/sh "$shell_flags" "$command_line"
+fi
+exec /bin/sh "$shell_flags" "$command_line"

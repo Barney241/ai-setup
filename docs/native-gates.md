@@ -28,7 +28,7 @@ GATE_PROJECT = "my-repo"
 
 ## make (templates/make/)
 
-Copy `gate-shell` to `scripts/gate-shell` and `gate.mk` next to the Makefile, then:
+Copy `gate/sh` to `scripts/gate/sh` and `gate.mk` next to the Makefile, then:
 
 ```
 GATE_PROJECT := my-repo
@@ -37,4 +37,4 @@ $(eval $(call gate_target,test,test))
 $(eval $(call gate_target,fmt-check,lint))
 ```
 
-The recipes stay exactly as they are, compound shell syntax included. Each recipe line runs through the helper as a separate slot, one after the other, with the target name as the job label; add `.ONESHELL:` to the Makefile if one slot per target is wanted. Make's status and semantics are unchanged. With no `GATE_PROJECT`, no `scripts/gate-shell`, no trusted helper, or under `CI`, nesting or the off switch, make runs `/bin/sh` as before. Only GNU make is supported for target-specific `SHELL`.
+The recipes stay exactly as they are, compound shell syntax included. Each recipe line runs through the helper as a separate slot, one after the other, with the target name as the job label; add `.ONESHELL:` to the Makefile if one slot per target is wanted. Make's status and semantics are unchanged. Only the named target is scheduled; its prerequisites run plainly. With no `GATE_PROJECT`, no `scripts/gate/sh`, no trusted helper (or one whose interpreter is missing), a Makefile that sets its own `SHELL`, or under `CI`, nesting or the off switch, the wrapper is not used and make behaves exactly as before. Only GNU make is supported. The helper path is checked along the original path and its symlinks as well as the resolved one, and the resolved path is what runs. Labels start with a letter or digit; an older helper that warns on unknown arguments may print that warning.
