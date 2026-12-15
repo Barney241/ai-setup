@@ -232,6 +232,24 @@ class DiffTests(unittest.TestCase):
         status, result = self.diff(*MATCHED)
         self.assertIn("covered tests not listed for this job", result["jobs"][0]["reasons"])
 
+    def test_tests_moved_between_steps_with_the_same_pooled_ids_block_the_job_verdict(self):
+        everything = COVERED.read_text().split()
+        first, second = everything[:4], everything[4:]
+        old = self.keyed({"unit/setup": first, "unit/test": second}, "old.ids")
+        moved = self.keyed({"unit/setup": [*first[:3], second[0]], "unit/test": [first[3], *second[1:]]}, "moved.ids")
+        for flag in ("before", "after", "control"):
+            for position in range(3):
+                options = {"before": [old] * 3, "after": [old] * 3, "control": [old] * 3}
+                options[flag] = [moved if index == position else old for index in range(3)]
+                status, result = self.diff(*WARM, "--covered-before", *options["before"], "--covered-after", *options["after"], "--covered-control", *options["control"])
+                self.assertEqual(status, 3, (flag, position))
+                self.assertEqual(result["jobs"][0]["verdict"], "uncertain", (flag, position))
+                self.assertTrue(result["jobs"][0]["reasons"], (flag, position))
+                self.assertEqual({self.steps(result)[step]["verdict"] for step in ("setup", "test")}, {"uncertain"}, (flag, position))
+        status, result = self.diff(*WARM, *listed(old, old, old))
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
+        self.assertNotEqual(result["jobs"][0]["verdict"], "uncertain")
+
     def test_failed_or_dropped_nested_runs_block_the_job_verdict(self):
         self.after["rows"][2]["failed"] = 3
         status, result = self.diff()
