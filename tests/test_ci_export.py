@@ -1238,6 +1238,76 @@ class RunBudgetTests(Base):
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
 
 
+class EmptyEndpointTests(Base):
+    def test_auto_refuses_any_endpoint_flag_even_an_empty_one(self):
+        self.seed()
+        configured, other = self.stub(), self.stub()
+        self.auto(configured)
+        self.add_record(FRESH)
+        for flag in (["--endpoint="], ["--endpoint", ""], ["--endpoint", other.url], [f"--endpoint={other.url}"]):
+            result = self.ci("export", "--auto", "--host", "h", *flag, env=self.endpoint_env(configured))
+            self.assertNotEqual(result.returncode, 0, flag)
+            self.assertIn("takes the collector from AI_SETUP_TELEMETRY_ENDPOINT only", result.stderr, flag)
+        self.assertEqual((configured.run_ids(), other.requests), ([], []))
+        self.assertEqual(self.auto(configured).returncode, 0)
+        self.assertEqual(configured.run_ids(), [FRESH])
+
+
+class StorageUnderTheDeadlineTests(Base):
+    def test_a_slow_state_read_cannot_outlast_the_run_budget(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+        real = ci.state_bytes
+
+        def slow(directory):
+            time.sleep(3)
+            return real(directory)
+
+        began = time.monotonic()
+        with mock.patch.object(ci, "state_bytes", slow):
+            outcome = self.run_in_process(server, 1)
+        self.assertLess(time.monotonic() - began, 2.2)
+        self.assertIsNone(outcome)
+        self.assertEqual(server.requests, [])
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+
+    def test_a_slow_first_state_write_cannot_outlast_the_run_budget(self):
+        server = self.stub()
+        self.add_record(FRESH, time.time() + 1)
+        real = ci.write_state
+
+        def slow(directory, state):
+            time.sleep(3)
+            return real(directory, state)
+
+        began = time.monotonic()
+        with mock.patch.object(ci, "write_state", slow):
+            outcome = self.run_in_process(server, 1)
+        self.assertLess(time.monotonic() - began, 2.2)
+        self.assertIsNone(outcome)
+        self.assertEqual(server.requests, [])
+
+    def test_a_slow_final_state_write_is_cut_off_shortly_after_the_budget(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+        real = ci.write_state
+        calls = []
+
+        def slow(directory, state):
+            calls.append(1)
+            time.sleep(3)
+            return real(directory, state)
+
+        began = time.monotonic()
+        with mock.patch.object(ci, "write_state", slow):
+            tally = self.run_in_process(server, 1)[0]
+        self.assertLess(time.monotonic() - began, 2.4)
+        self.assertEqual((tally, calls), ({"sent": 1, "rejected": 0}, [1]))
+        self.assertTrue((self.store / f"{FRESH}.exported").exists())
+
+
 class ScanProgressTests(Base):
     def slow_reads(self):
         real = ci.readable_record_file
@@ -1378,7 +1448,7 @@ class RecordSizeBoundaryTests(Base):
 
 
 class ModuleMatrixTests(unittest.TestCase):
-    STRICTER_IN_MODULE = {"http://h/a%20b"}
+    STRICTER_IN_MODULE = {"http://h/a%20b", "http://[::ffff:1.2.3.4]"}
 
     def matrix(self):
         path = os.environ.get("AI_SETUP_TEST_MODULE_MATRIX")

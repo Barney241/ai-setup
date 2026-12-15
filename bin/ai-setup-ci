@@ -56,6 +56,7 @@ EXPORT_SCHEMA = 1
 MANUAL_LOCK_WAIT_SECONDS = 150
 MANUAL_REQUEST_SECONDS = 120
 MIN_REQUEST_SECONDS = 0.5
+FINAL_WRITE_SECONDS = 0.5
 MAX_RESPONSE_BYTES = 1 << 20
 FIRST_ATTEMPT_LOOKBACK_SECONDS = 86400
 ENDPOINT = re.compile(r"[A-Za-z0-9._~:/\[\]%-]+")
@@ -2040,7 +2041,14 @@ def run_auto(options, directory, endpoint):
         if not held:
             print("another export is running")
             return None
-        state = prepared_state(directory, now, options)
+        try:
+            with time_limit(max(deadline - time.monotonic(), 0.001), "deadline"):
+                state = prepared_state(directory, now, options)
+        except ExportFailure as failure:
+            if failure.kind != "deadline":
+                raise
+            print("run budget used up before the export could start")
+            return None
         if waiting_out_backoff(state, now):
             print(f"backing off until {int(state['next_attempt'])}")
             return None
@@ -2059,7 +2067,12 @@ def run_auto(options, directory, endpoint):
         if scanned:
             state["scan_after"] = resume if resume is not None and SCAN_NAME.fullmatch(resume) else None
         record_attempt(state, tally, malformed, max(waiting, 0), failure, resume is not None or not scanned)
-        write_state(directory, state)
+        try:
+            with time_limit(max(deadline - time.monotonic(), FINAL_WRITE_SECONDS), "deadline"):
+                write_state(directory, state)
+        except ExportFailure as late:
+            if late.kind != "deadline":
+                raise
     return tally, malformed, waiting, failure
 
 
@@ -2100,7 +2113,7 @@ def cmd_export_status(options):
 def cmd_export(options):
     if not HOST.fullmatch(options.host) or credential_like(options.host):
         sys.exit("ai-setup-ci: --host must be a host name")
-    if options.auto and (options.all or options.dry_run or options.endpoint):
+    if options.auto and (options.all or options.dry_run or options.endpoint is not None):
         sys.exit("ai-setup-ci: --auto takes the collector from AI_SETUP_TELEMETRY_ENDPOINT only and cannot be combined with --endpoint, --all or --dry-run")
     directory = store_dir(os.environ)
     if options.auto:

@@ -42,7 +42,21 @@ let
 
   endpointPort = "(:([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?";
 
-  endpointHost = "([A-Za-z0-9][A-Za-z0-9._~-]*|[[][0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*[]])";
+  hextet = "[0-9A-Fa-f]{1,4}";
+
+  ipv6Literal = lib.concatStringsSep "|" [
+    "(${hextet}:){7}${hextet}"
+    "(${hextet}:){1,7}:"
+    "(${hextet}:){1,6}:${hextet}"
+    "(${hextet}:){1,5}(:${hextet}){1,2}"
+    "(${hextet}:){1,4}(:${hextet}){1,3}"
+    "(${hextet}:){1,3}(:${hextet}){1,4}"
+    "(${hextet}:){1,2}(:${hextet}){1,5}"
+    "${hextet}:(:${hextet}){1,6}"
+    ":((:${hextet}){1,7}|:)"
+  ];
+
+  endpointHost = "([A-Za-z0-9][A-Za-z0-9._~-]*|[[](${ipv6Literal})[]])";
 
   exportEndpointPattern = endpoint: builtins.match "https?://${endpointHost}${endpointPort}(/[A-Za-z0-9._~:/-]*)?" endpoint != null;
 
