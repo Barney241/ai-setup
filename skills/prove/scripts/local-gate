@@ -1,0 +1,238 @@
+#!/usr/bin/env -S python3 -IS
+import errno
+import os
+import pwd
+import re
+import signal
+import stat
+import subprocess
+import sys
+
+PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RUN_ID = re.compile(r"[0-9a-f]{32}")
+USAGE = (
+    "usage: local-gate [--cpus N] [--memory SIZE] [--exclusive] [--max-wait SECONDS] "
+    "PROJECT JOB PHASE -- COMMAND [ARGS...]"
+)
+USAGE_EXIT = 2
+SCHEDULER_EXIT = 70
+DEFAULT_GRACE_SECONDS = "25"
+GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
+OFF_VALUES = ("0", "off", "false", "no", "disabled")
+SCHEDULING_FLAGS = ("--cpus", "--memory", "--max-wait")
+
+
+def say(message):
+    try:
+        print(f"local-gate: {message}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def usage_error(message):
+    say(message)
+    say(USAGE)
+    sys.exit(USAGE_EXIT)
+
+
+def parse(arguments):
+    if "--" not in arguments:
+        usage_error("the command must follow a literal --")
+    split = arguments.index("--")
+    head, command = arguments[:split], arguments[split + 1:]
+    if not command:
+        usage_error("no command after --")
+    scheduling = []
+    positional = []
+    index = 0
+    while index < len(head):
+        token = head[index]
+        if token == "--exclusive":
+            scheduling.append(token)
+        elif token in SCHEDULING_FLAGS:
+            if index + 1 >= len(head):
+                usage_error(f"{token} needs a value")
+            scheduling += [token, head[index + 1]]
+            index += 1
+        elif token.startswith("-"):
+            usage_error(f"unknown option {token}")
+        else:
+            positional.append(token)
+        index += 1
+    if "--max-wait" in scheduling and not {"--cpus", "--memory", "--exclusive"} & set(scheduling):
+        usage_error("--max-wait needs --cpus, --memory or --exclusive")
+    if len(positional) != 3:
+        usage_error("expected PROJECT JOB PHASE before --")
+    project, job, phase = positional
+    for name, value in (("project", project), ("job", job)):
+        if not LABEL.fullmatch(value):
+            usage_error(f"{name} must be 1-64 letters, digits, dot, dash or underscore")
+    if phase not in PHASES:
+        usage_error(f"phase must be one of {', '.join(PHASES)}")
+    return project, job, phase, scheduling, command
+
+
+def restore_defaults():
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(number, signal.SIG_DFL)
+
+
+def run_plainly(command):
+    restore_defaults()
+    try:
+        os.execvp(command[0], command)
+    except OSError as error:
+        say(f"cannot start {command[0]}: {error.strerror}")
+        sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+
+
+def switched_off(environ):
+    if environ.get("AI_SETUP_LOCAL_GATE", "").lower() in OFF_VALUES:
+        return "disabled by AI_SETUP_LOCAL_GATE"
+    if "CI" in environ or "GITHUB_ACTIONS" in environ:
+        return "running in CI"
+    return None
+
+
+def inside_parent(environ):
+    return bool(
+        RUN_ID.fullmatch(environ.get("AI_SETUP_CI_PARENT", ""))
+        and RUN_ID.fullmatch(environ.get("AI_SETUP_CI_JOB_RUN", ""))
+    )
+
+
+def directory_is_safe(path, owners):
+    info = os.stat(path)
+    if info.st_uid not in owners:
+        return False
+    return not info.st_mode & 0o022 or bool(info.st_mode & stat.S_ISVTX)
+
+
+def links_are_safe(path, owners):
+    current = os.sep
+    for part in os.path.abspath(path).split(os.sep)[1:]:
+        current = os.path.join(current, part)
+        if os.path.islink(current) and os.lstat(current).st_uid not in owners:
+            return False
+    return True
+
+
+def identity(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
+def trusted(path):
+    owners = {0, os.geteuid(), os.stat(os.sep).st_uid}
+    try:
+        if not links_are_safe(path, owners):
+            return None
+        real = os.path.realpath(path)
+        info = os.stat(real)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+            return None
+        parent = os.path.dirname(real)
+        while True:
+            if not directory_is_safe(parent, owners):
+                return None
+            if parent == os.path.dirname(parent):
+                return real
+            parent = os.path.dirname(parent)
+    except OSError:
+        return None
+
+
+def checkout_candidate(own_path):
+    root = os.path.realpath(own_path)
+    for _ in range(4):
+        root = os.path.dirname(root)
+    return os.path.join(root, "bin", "ai-setup-ci")
+
+
+def packaged_candidates():
+    try:
+        account = pwd.getpwuid(os.geteuid())
+    except KeyError:
+        return []
+    return [
+        os.path.join(account.pw_dir, ".nix-profile/bin/ai-setup-ci"),
+        os.path.join(account.pw_dir, ".local/state/nix/profiles/home-manager/home-path/bin/ai-setup-ci"),
+        f"/etc/profiles/per-user/{account.pw_name}/bin/ai-setup-ci",
+        "/run/current-system/sw/bin/ai-setup-ci",
+    ]
+
+
+def find_tool(own_path):
+    for candidate in [checkout_candidate(own_path), *packaged_candidates()]:
+        found = trusted(candidate)
+        if found:
+            return found
+    return None
+
+
+def interpreter():
+    return [sys.executable, "-IS"]
+
+
+def option_tokens(text):
+    return set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*(?![\w-])", text))
+
+
+def schedules(tool, scheduling):
+    try:
+        done = subprocess.run([*interpreter(), tool, "run", "--help"], capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    try:
+        advertised = option_tokens(done.stdout.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False
+    wanted = {token for token in scheduling if token.startswith("--")}
+    return done.returncode == 0 and wanted <= advertised and "--max-wait" in advertised
+
+
+def refuse_unscheduled(reason):
+    say(f"scheduling was requested but {reason}; the command was not started")
+    sys.exit(SCHEDULER_EXIT)
+
+
+def main(arguments, own_path):
+    project, job, phase, scheduling, command = parse(arguments)
+    environ = os.environ
+    if switched_off(environ) or inside_parent(environ):
+        run_plainly(command)
+    tool = find_tool(own_path)
+    if tool is None:
+        if scheduling:
+            refuse_unscheduled("no trusted ai-setup-ci was found")
+        say("no trusted ai-setup-ci found, running the command without metrics")
+        run_plainly(command)
+    try:
+        probed = identity(tool)
+    except OSError:
+        probed = None
+    if scheduling and not schedules(tool, scheduling):
+        refuse_unscheduled("this ai-setup-ci cannot schedule")
+    launch_environ = dict(environ)
+    if GRACE_VARIABLE not in launch_environ:
+        launch_environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
+    argv = [
+        *interpreter(), tool, "run",
+        "--project", project, "--job", job, "--step", job, "--phase", phase,
+        *scheduling, "--", *command,
+    ]
+    restore_defaults()
+    try:
+        if identity(tool) != probed or trusted(tool) != tool:
+            raise OSError(errno.EACCES, "the tool changed while it was being checked")
+        os.execve(argv[0], argv, launch_environ)
+    except OSError as error:
+        if scheduling:
+            refuse_unscheduled(f"ai-setup-ci could not start ({error.strerror})")
+        say(f"ai-setup-ci could not start ({error.strerror}), running the command without metrics")
+        run_plainly(command)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:], os.path.abspath(__file__))

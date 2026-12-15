@@ -23,6 +23,18 @@ the repo's `AGENTS.md` / `CLAUDE.md`, then whatever CI runs
 every row whose path matches. Run the narrowest check while iterating and the
 full row before calling the work done.
 
+### Timing a gate
+
+Run a gate through `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` to record what it cost, for example
+`~/.agents/skills/prove/scripts/local-gate agent-vault fmt-check lint -- make fmt-check`.
+
+- `project` is the repo name and `job` the gate name. Both are 1-64 letters, digits, `.`, `_` or `-`, never a path, branch or secret. `phase` is `setup`, `build`, `test`, `lint`, `package`, `deploy` or `other`. A bad label exits 2 without running the command.
+- The command is a native argv: nothing is evaluated by a shell. Its streams, working directory, `AI_SETUP_CI_JOB_RUN` and exit status are untouched, and `AI_SETUP_CI_GRACE_SECONDS` defaults to 25 unless set.
+- The command runs plainly, with no record, when `AI_SETUP_LOCAL_GATE=off`, `CI` or `GITHUB_ACTIONS` is set (even empty), or a valid parent run exists. With no trusted `ai-setup-ci` (the checkout's `bin/ai-setup-ci` under `python3 -IS`, else the Home Manager package; every path hop must be free of group/other write) it runs plainly with a warning, except for a scheduling request, which exits 70. `SIGPIPE` and `SIGXFSZ` start at their default in the command either way, as under `ai-setup-ci`.
+- It never schedules unless asked. `--cpus N`, `--memory SIZE` and `--exclusive` before the labels ask for a slot, and `--max-wait S` needs one of them. A tool that does not advertise the requested options exits 70 without starting the command, and 2, 70 and 75 pass through with no retry.
+- A repo's own heavy gate stays outermost: `HEAVY_GATE_KILL_GRACE_SECONDS=35 dev_scripts/heavy-gate.sh ~/.agents/skills/prove/scripts/local-gate print-api-v2 test test -- go test ...`. Never ask for a slot inside one. The heavy gate kills its group after 10 s by default, before the 25 s inner grace ends, which leaves detached children running and no record; its grace must exceed the inner one.
+- Read the records with `ai-setup-ci report`; nothing is exported until `ai-setup-ci export` is run on purpose.
+
 ## 3. Proof rules
 
 - **Reproduce first.** Reproduce the original failure, apply the fix, then

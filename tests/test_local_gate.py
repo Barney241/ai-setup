@@ -1,0 +1,595 @@
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GATE = ROOT / "skills" / "prove" / "scripts" / "local-gate"
+TOOL = ROOT / "bin" / "ai-setup-ci"
+RUN_A = "a" * 32
+RUN_B = "b" * 32
+
+STUB = textwrap.dedent(
+    """
+    import json, os, sys
+    out = os.environ["STUB_OUT"]
+    if "--help" in sys.argv:
+        mode = os.environ.get("STUB_SCHEDULES")
+        if mode == "1":
+            print("usage: run [--cpus N] [--memory SIZE] [--exclusive] [--max-wait SECONDS]")
+        elif mode == "2":
+            print("usage: run [--exclusive] [--max-wait SECONDS]")
+        elif mode == "prefix":
+            print("usage: run [--exclusive_x] [--max-wait SECONDS]")
+        elif mode == "badflags":
+            sys.stdout.buffer.write(b"\\xff --exclusive --max-wait")
+        elif mode == "bad":
+            sys.stdout.buffer.write(b"\\xff\\xfe")
+        else:
+            print("usage: run [--job J] [--step S]")
+        sys.exit(0)
+    with open(out, "a") as handle:
+        handle.write(json.dumps({
+            "argv": sys.argv[1:],
+            "isolated": bool(sys.flags.isolated),
+            "no_site": bool(sys.flags.no_site),
+            "grace": os.environ.get("AI_SETUP_CI_GRACE_SECONDS"),
+        }) + "\\n")
+    sys.exit(int(os.environ.get("STUB_EXIT", "0")))
+    """
+)
+
+SPAWNER = textwrap.dedent(
+    """
+    import os, signal, subprocess, sys, time
+    out = sys.argv[1]
+    if sys.argv[2] == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    child = subprocess.Popen(["sleep", "300"])
+    detached = subprocess.Popen(["sleep", "301"], start_new_session=True)
+    for name, pid in (("cmd", os.getpid()), ("child", child.pid), ("detached", detached.pid)):
+        with open(os.path.join(out, name), "w") as handle:
+            handle.write(str(pid))
+    while True:
+        time.sleep(0.05)
+    """
+)
+
+
+def alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def wait_for(predicate, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not reached")
+
+
+def load_gate(path):
+    loader = importlib.machinery.SourceFileLoader("local_gate", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = pathlib.Path(temporary.name)
+        self.store = self.tmp / "store"
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.stub_log = self.tmp / "stub.log"
+        clean = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("AI_SETUP_", "GITHUB_", "RUNNER_", "STUB_")) and k != "CI"
+        }
+        self.env = dict(clean, AI_SETUP_CI_DIR=str(self.store), STUB_OUT=str(self.stub_log))
+        self.tree = self.make_tree(self.tmp / "tree", TOOL)
+
+    def make_tree(self, root, tool_source=None, tool_text=None):
+        scripts = root / "skills" / "prove" / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(GATE, scripts / "local-gate")
+        (scripts / "local-gate").chmod(0o755)
+        if tool_source or tool_text:
+            (root / "bin").mkdir()
+            target = root / "bin" / "ai-setup-ci"
+            if tool_text is not None:
+                target.write_text(tool_text)
+            else:
+                shutil.copy(tool_source, target)
+            target.chmod(0o755)
+        return root
+
+    def stub_tree(self, name="stubbed"):
+        return self.make_tree(self.tmp / name, tool_text=STUB)
+
+    def gate_path(self, tree=None):
+        return (tree or self.tree) / "skills" / "prove" / "scripts" / "local-gate"
+
+    def gate_argv(self, tree, *args):
+        return [sys.executable, "-IS", str(self.gate_path(tree)), *args]
+
+    def gate(self, *args, tree=None, env=None, **kwargs):
+        merged = dict(self.env, **(env or {}))
+        return subprocess.run(
+            self.gate_argv(tree or self.tree, *args), env=merged, capture_output=True, text=True, timeout=60, **kwargs
+        )
+
+    def spawn(self, *args, tree=None, env=None, **kwargs):
+        merged = dict(self.env, **(env or {}))
+        return subprocess.Popen(self.gate_argv(tree or self.tree, *args), env=merged, **kwargs)
+
+    def records(self):
+        return [json.loads(path.read_text()) for path in sorted(self.store.glob("*.json"))]
+
+    def stub_calls(self):
+        if not self.stub_log.exists():
+            return []
+        return [json.loads(line) for line in self.stub_log.read_text().splitlines()]
+
+    def marker(self, name="ran"):
+        return self.out / name
+
+    def gate_without_tools(self, tree, *args):
+        launcher = self.tmp / "launcher.py"
+        launcher.write_text(
+            textwrap.dedent(
+                f"""
+                import importlib.machinery, importlib.util, sys
+                path = {str(self.gate_path(tree))!r}
+                loader = importlib.machinery.SourceFileLoader("gate", path)
+                module = importlib.util.module_from_spec(importlib.util.spec_from_loader("gate", loader))
+                loader.exec_module(module)
+                module.packaged_candidates = lambda: []
+                module.main(sys.argv[1:], path)
+                """
+            )
+        )
+        return subprocess.run(
+            [sys.executable, "-IS", str(launcher), *args], env=self.env, capture_output=True, text=True, timeout=60
+        )
+
+
+class RecordingTests(Case):
+    def test_one_safe_record_per_gate_with_the_approved_labels(self):
+        done = self.gate("demo", "unit", "test", "--", "sh", "-c", "exit 0")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (record,) = self.records()
+        self.assertEqual(
+            (record["project"], record["job"], record["step"], record["phase"], record["exit_code"]),
+            ("demo", "unit", "unit", "test", 0),
+        )
+        self.assertNotIn("argv", record)
+
+    def test_exit_status_streams_and_cwd_are_the_commands(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        script = "import os,sys; sys.stdout.write(sys.stdin.read().upper()); sys.stderr.write(os.getcwd()); sys.exit(7)"
+        done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script, cwd=work, input="abc")
+        self.assertEqual(done.returncode, 7)
+        self.assertEqual(done.stdout, "ABC")
+        self.assertEqual(done.stderr, str(work.resolve()))
+        self.assertEqual(self.records()[0]["exit_code"], 7)
+
+    def test_arguments_are_native_and_never_evaluated(self):
+        hostile = f"$(touch {self.marker()}) ; touch {self.marker()} `touch {self.marker()}` 'q\"uote"
+        script = "import sys; print(sys.argv[1], end='')"
+        done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script, hostile)
+        self.assertEqual(done.stdout, hostile)
+        self.assertFalse(self.marker().exists())
+
+    def test_added_environment_is_only_the_ci_linkage_and_a_default_grace(self):
+        script = "import os,json; print(json.dumps(sorted(k for k in os.environ if k.startswith('AI_SETUP_'))))"
+        done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script)
+        added = set(json.loads(done.stdout)) - {"AI_SETUP_CI_DIR"}
+        self.assertEqual(
+            added, {"AI_SETUP_CI_JOB_RUN", "AI_SETUP_CI_PARENT", "AI_SETUP_CI_DEPTH", "AI_SETUP_CI_GRACE_SECONDS"}
+        )
+
+    def test_default_grace_is_25_seconds_and_a_configured_one_wins(self):
+        script = "import os; print(os.environ['AI_SETUP_CI_GRACE_SECONDS'], end='')"
+        default = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script)
+        configured = self.gate(
+            "demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_CI_GRACE_SECONDS": "3"}
+        )
+        self.assertEqual((default.stdout, configured.stdout), ("25", "3"))
+
+    def test_an_inherited_job_run_survives(self):
+        script = "import os; print(os.environ['AI_SETUP_CI_JOB_RUN'], end='')"
+        done = self.gate(
+            "demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_CI_JOB_RUN": RUN_A}
+        )
+        self.assertEqual(done.stdout, RUN_A)
+        self.assertEqual(self.records()[0]["job_run_id"], RUN_A)
+
+    def test_sentinels_stay_out_of_the_private_spool(self):
+        sentinel = "SENTINEL-" + "7f3a9c1e5b2d4086"
+        script = "import sys; print(sys.argv[1]); sys.stderr.write(sys.argv[1])"
+        done = self.gate(
+            "demo", "unit", "test", "--", sys.executable, "-c", script, sentinel, env={"SENTINEL_ENV": sentinel}
+        )
+        self.assertIn(sentinel, done.stdout)
+        spool = b"".join(path.read_bytes() for path in self.store.iterdir())
+        self.assertNotIn(sentinel.encode(), spool)
+        self.assertEqual(stat.S_IMODE(self.store.stat().st_mode), 0o700)
+        for path in self.store.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+
+class PlainRunTests(Case):
+    def assert_plain(self, env=None, labels=("demo", "unit", "test")):
+        script = f"import os,sys; open({str(self.marker())!r}, 'a').write('x'); print(os.environ.get('AI_SETUP_CI_JOB_RUN', '-'), end=''); sys.exit(5)"
+        done = self.gate(*labels, "--", sys.executable, "-c", script, env=env)
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertEqual(self.marker().read_text(), "x")
+        self.assertFalse(self.store.exists() and list(self.store.iterdir()))
+        return done
+
+    def test_disabled(self):
+        self.assert_plain({"AI_SETUP_LOCAL_GATE": "off"})
+
+    def test_ci(self):
+        self.assert_plain({"CI": "true"})
+
+    def test_github_actions(self):
+        self.assert_plain({"GITHUB_ACTIONS": "true"})
+
+    def test_a_valid_nested_parent_adds_no_second_run(self):
+        done = self.assert_plain({"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B})
+        self.assertEqual(done.stdout, RUN_B)
+
+    def test_an_empty_ci_value_still_counts_as_ci(self):
+        self.assert_plain({"CI": ""})
+
+    def test_an_explicitly_empty_grace_is_left_to_the_tool(self):
+        script = "import os; print(repr(os.environ['AI_SETUP_CI_GRACE_SECONDS']), end='')"
+        done = self.gate(
+            "demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_CI_GRACE_SECONDS": ""}
+        )
+        self.assertEqual(done.stdout, "''")
+
+    def test_sigpipe_starts_at_its_default_in_the_command_with_or_without_metrics(self):
+        script = "grep SigIgn /proc/self/status"
+        for env in ({}, {"AI_SETUP_LOCAL_GATE": "off"}):
+            done = self.gate(
+                "demo", "unit", "test", "--", "sh", "-c", script, env=env,
+                preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN),
+            )
+            ignored = int(done.stdout.split()[1], 16)
+            self.assertFalse(ignored & (1 << (signal.SIGPIPE - 1)), (env, done.stdout))
+
+    def test_a_malformed_parent_is_not_nested(self):
+        done = self.gate(
+            "demo", "unit", "test", "--", "true", env={"AI_SETUP_CI_PARENT": "nope", "AI_SETUP_CI_JOB_RUN": RUN_B}
+        )
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_missing_tool_runs_the_command_with_a_warning(self):
+        bare = self.make_tree(self.tmp / "bare")
+        done = self.gate_without_tools(bare, "demo", "unit", "test", "--", "sh", "-c", "echo ran; exit 4")
+        self.assertEqual((done.returncode, done.stdout), (4, "ran\n"))
+        self.assertIn("without metrics", done.stderr)
+
+    def test_the_plain_command_is_the_process_itself(self):
+        process = self.spawn(
+            "demo", "unit", "test", "--", sys.executable, "-c", f"import os,time; open({str(self.marker())!r},'w').write(str(os.getpid())); time.sleep(60)",
+            env={"AI_SETUP_LOCAL_GATE": "off"},
+        )
+        self.addCleanup(process.kill)
+        wait_for(self.marker().exists)
+        wait_for(lambda: self.marker().read_text() != "")
+        self.assertEqual(int(self.marker().read_text()), process.pid)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=10), -signal.SIGTERM)
+
+    def test_a_command_that_cannot_start_exits_127(self):
+        done = self.gate("demo", "unit", "test", "--", "no-such-binary-for-local-gate", env={"CI": "1"})
+        self.assertEqual(done.returncode, 127)
+
+
+class UsageTests(Case):
+    def assert_refused(self, *args):
+        done = self.gate(*args)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("usage:", done.stderr)
+        self.assertFalse(self.marker().exists())
+
+    def test_the_double_dash_is_required(self):
+        self.assert_refused("demo", "unit", "test", "touch", str(self.marker()))
+
+    def test_a_command_is_required(self):
+        self.assert_refused("demo", "unit", "test", "--")
+
+    def test_labels_must_be_stable_and_safe(self):
+        self.assert_refused("de mo", "unit", "test", "--", "touch", str(self.marker()))
+        self.assert_refused("demo", "../x", "test", "--", "touch", str(self.marker()))
+        self.assert_refused("demo", "x" * 65, "test", "--", "touch", str(self.marker()))
+
+    def test_the_phase_must_be_known(self):
+        self.assert_refused("demo", "unit", "everything", "--", "touch", str(self.marker()))
+
+    def test_three_labels_exactly(self):
+        self.assert_refused("demo", "unit", "--", "touch", str(self.marker()))
+        self.assert_refused("demo", "unit", "test", "extra", "--", "touch", str(self.marker()))
+
+    def test_max_wait_alone_is_refused(self):
+        self.assert_refused("--max-wait", "5", "demo", "unit", "test", "--", "touch", str(self.marker()))
+
+    def test_unknown_options_are_refused(self):
+        self.assert_refused("--bogus", "demo", "unit", "test", "--", "touch", str(self.marker()))
+        self.assert_refused("--cpus", "demo", "unit", "test", "--")
+
+
+class ResolutionTests(Case):
+    def test_the_tool_is_resolved_relative_to_the_script_and_run_isolated(self):
+        tree = self.stub_tree()
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (call,) = self.stub_calls()
+        self.assertTrue(call["isolated"] and call["no_site"])
+        self.assertEqual(
+            call["argv"],
+            ["run", "--project", "demo", "--job", "unit", "--step", "unit", "--phase", "test", "--", "true"],
+        )
+
+    def test_a_symlinked_skill_directory_resolves_to_the_checkout(self):
+        tree = self.stub_tree()
+        link = self.tmp / "home" / ".agents" / "skills"
+        link.mkdir(parents=True)
+        (link / "prove").symlink_to(tree / "skills" / "prove")
+        done = subprocess.run(
+            [sys.executable, "-IS", str(link / "prove" / "scripts" / "local-gate"), "demo", "unit", "test", "--", "true"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.stub_calls()), 1)
+
+    def test_a_tool_other_users_can_write_is_not_trusted(self):
+        tree = self.stub_tree()
+        (tree / "bin" / "ai-setup-ci").chmod(0o775)
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_a_tool_below_a_world_writable_ancestor_is_not_trusted(self):
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        tree = self.make_tree(shared / "tree", tool_text=STUB)
+        shared.chmod(0o777)
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_a_tool_reached_through_a_symlink_into_a_writable_directory_is_not_trusted(self):
+        shared = self.tmp / "shared"
+        (shared / "bin").mkdir(parents=True)
+        (shared / "bin" / "ai-setup-ci").write_text(STUB)
+        (shared / "bin" / "ai-setup-ci").chmod(0o755)
+        shared.chmod(0o777)
+        tree = self.make_tree(self.tmp / "linked")
+        (tree / "bin").symlink_to(shared / "bin")
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_a_tool_in_a_world_writable_directory_is_not_trusted(self):
+        tree = self.stub_tree()
+        (tree / "bin").chmod(0o777)
+        done = self.gate("demo", "unit", "test", "--", "true", tree=tree)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_the_packaged_fallback_is_used_when_the_checkout_has_no_tool_and_loses_to_it_otherwise(self):
+        packaged = self.tmp / "packaged"
+        packaged.mkdir()
+        (packaged / "ai-setup-ci").write_text(STUB.replace('"argv": sys.argv[1:]', '"argv": ["packaged"]'))
+        (packaged / "ai-setup-ci").chmod(0o755)
+        module = load_gate(GATE)
+        module.packaged_candidates = lambda: [str(packaged / "ai-setup-ci")]
+        bare = self.make_tree(self.tmp / "bare")
+        full = self.stub_tree("full")
+        self.assertEqual(module.find_tool(str(self.gate_path(bare))), str(packaged / "ai-setup-ci"))
+        self.assertEqual(module.find_tool(str(self.gate_path(full))), str(full / "bin" / "ai-setup-ci"))
+
+    def test_a_missing_file_or_a_directory_is_not_a_tool(self):
+        module = load_gate(GATE)
+        self.assertIsNone(module.trusted(str(self.tmp / "missing")))
+        self.assertIsNone(module.trusted(str(self.tmp)))
+
+
+class SchedulingTests(Case):
+    def test_nothing_is_scheduled_unless_asked(self):
+        tree = self.stub_tree()
+        self.gate("demo", "unit", "test", "--", "true", tree=tree, env={"STUB_SCHEDULES": "1"})
+        (call,) = self.stub_calls()
+        for flag in ("--cpus", "--memory", "--exclusive", "--max-wait"):
+            self.assertNotIn(flag, call["argv"])
+
+    def test_an_explicit_request_is_passed_to_a_tool_that_can_schedule(self):
+        tree = self.stub_tree()
+        for flags in (["--exclusive", "--max-wait", "30"], ["--cpus", "2", "--memory", "4G", "--max-wait", "5"]):
+            self.stub_log.unlink(missing_ok=True)
+            done = self.gate(*flags, "demo", "bench", "test", "--", "true", tree=tree, env={"STUB_SCHEDULES": "1"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            (call,) = self.stub_calls()
+            self.assertEqual(call["argv"][call["argv"].index("--phase") + 2 : call["argv"].index("--")], flags)
+
+    def test_a_tool_that_lacks_the_requested_option_fails_closed(self):
+        tree = self.stub_tree()
+        done = self.gate(
+            "--cpus", "2", "demo", "bench", "test", "--", "touch", str(self.marker()),
+            tree=tree, env={"STUB_SCHEDULES": "2"},
+        )
+        self.assertEqual(done.returncode, 70)
+        self.assertFalse(self.marker().exists())
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_option_names_must_match_in_full_and_help_must_decode(self):
+        tree = self.stub_tree()
+        for mode in ("prefix", "badflags"):
+            done = self.gate(
+                "--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()),
+                tree=tree, env={"STUB_SCHEDULES": mode},
+            )
+            self.assertEqual(done.returncode, 70, mode)
+        self.assertFalse(self.marker().exists())
+
+    def test_help_that_cannot_be_decoded_fails_closed_without_a_traceback(self):
+        tree = self.stub_tree()
+        done = self.gate(
+            "--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()),
+            tree=tree, env={"STUB_SCHEDULES": "bad"},
+        )
+        self.assertEqual(done.returncode, 70)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse(self.marker().exists())
+
+    def test_a_request_the_tool_cannot_honour_fails_closed(self):
+        tree = self.stub_tree()
+        done = self.gate("--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()), tree=tree)
+        self.assertEqual(done.returncode, 70)
+        self.assertFalse(self.marker().exists())
+        self.assertEqual(self.stub_calls(), [])
+
+    def test_a_request_with_no_tool_fails_closed(self):
+        bare = self.make_tree(self.tmp / "bare")
+        done = self.gate_without_tools(
+            bare, "--cpus", "1", "demo", "bench", "test", "--", "touch", str(self.marker())
+        )
+        self.assertEqual(done.returncode, 70, done.stderr)
+        self.assertFalse(self.marker().exists())
+
+    def test_the_checkout_tool_either_schedules_or_refuses(self):
+        help_text = subprocess.run(
+            [sys.executable, "-IS", str(TOOL), "run", "--help"], capture_output=True, text=True, timeout=60
+        ).stdout
+        done = self.gate("--exclusive", "demo", "bench", "test", "--", "touch", str(self.marker()))
+        if "--max-wait" in help_text and "--exclusive" in help_text:
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.marker().exists())
+        else:
+            self.assertEqual(done.returncode, 70, done.stderr)
+            self.assertFalse(self.marker().exists())
+
+    def test_scheduler_exit_codes_pass_through_and_nothing_retries(self):
+        tree = self.stub_tree()
+        for code in (2, 70, 75):
+            self.stub_log.unlink(missing_ok=True)
+            done = self.gate(
+                "--exclusive", "demo", "bench", "test", "--", "true",
+                tree=tree, env={"STUB_SCHEDULES": "1", "STUB_EXIT": str(code)},
+            )
+            self.assertEqual(done.returncode, code)
+            self.assertEqual(len(self.stub_calls()), 1)
+
+    def test_ci_and_a_nested_parent_run_plainly_even_when_scheduling_was_asked(self):
+        tree = self.stub_tree()
+        for env in ({"CI": "1"}, {"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B}):
+            done = self.gate("--exclusive", "demo", "bench", "test", "--", "sh", "-c", "exit 6", tree=tree, env=env)
+            self.assertEqual(done.returncode, 6)
+        self.assertEqual(self.stub_calls(), [])
+
+
+class CancellationTests(Case):
+    def start(self, mode, extra_env=None):
+        env = dict(extra_env or {})
+        process = self.spawn(
+            "demo", "unit", "test", "--", sys.executable, "-c", SPAWNER, str(self.out), mode,
+            env=env, start_new_session=True, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self.reap, process)
+        wait_for(lambda: all((self.out / name).exists() and (self.out / name).read_text() for name in ("cmd", "child", "detached")))
+        pids = {name: int((self.out / name).read_text()) for name in ("cmd", "child", "detached")}
+        return process, pids
+
+    def reap(self, process):
+        for name in ("cmd", "child", "detached"):
+            path = self.out / name
+            if path.exists() and path.read_text():
+                try:
+                    os.kill(int(path.read_text()), signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            process.kill()
+        except OSError:
+            pass
+        process.wait()
+
+    def test_sigterm_ends_the_whole_tree_and_the_status_is_the_signal(self):
+        process, pids = self.start("plain")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=30), -signal.SIGTERM)
+        wait_for(lambda: not any(alive(pid) for pid in pids.values()))
+        (record,) = self.records()
+        self.assertEqual(record["outcome"], "cancelled")
+
+    def test_a_group_interrupt_ends_the_whole_tree(self):
+        process, pids = self.start("plain")
+        os.killpg(process.pid, signal.SIGINT)
+        process.wait(timeout=30)
+        wait_for(lambda: not any(alive(pid) for pid in pids.values()))
+
+    def test_a_command_that_ignores_sigterm_lives_through_the_grace_then_nothing_survives(self):
+        process, pids = self.start("stubborn", {"AI_SETUP_CI_GRACE_SECONDS": "3"})
+        process.send_signal(signal.SIGTERM)
+        time.sleep(1.0)
+        self.assertTrue(alive(pids["cmd"]))
+        self.assertIsNone(process.poll())
+        started = time.monotonic()
+        process.wait(timeout=30)
+        self.assertLess(time.monotonic() - started, 15)
+        wait_for(lambda: not any(alive(pid) for pid in pids.values()))
+        (record,) = self.records()
+        self.assertEqual(record["outcome"], "cancelled")
+
+
+class DocumentationTests(unittest.TestCase):
+    def test_the_heavy_gate_composition_names_an_outer_grace_above_the_inner_one(self):
+        for path in ("global/AGENTS.md", "skills/prove/SKILL.md"):
+            self.assertIn("HEAVY_GATE_KILL_GRACE_SECONDS=35", (ROOT / path).read_text(), path)
+
+    def test_the_gate_is_executable_in_git(self):
+        self.assertTrue(os.access(GATE, os.X_OK))
+        mode = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-s", "skills/prove/scripts/local-gate"],
+            capture_output=True, text=True,
+        ).stdout.split()
+        if mode:
+            self.assertEqual(mode[0], "100755")
+
+    def test_agents_are_told_the_explicit_prefix(self):
+        prefix = "~/.agents/skills/prove/scripts/local-gate"
+        for path in ("global/AGENTS.md", "skills/prove/SKILL.md"):
+            self.assertIn(prefix, (ROOT / path).read_text(), path)
+
+
+if __name__ == "__main__":
+    unittest.main()
