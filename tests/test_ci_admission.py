@@ -327,6 +327,35 @@ class AdmissionTests(Case):
             oversized.flush()
             self.refused(70, "--cpus", "1", "--max-wait", "0.3")
 
+    def test_an_oversized_queue_file_is_refused_before_any_decision_and_never_deleted(self):
+        limit = ci.MAX_TICKET_BYTES
+        name = f"{1:012d}-{'0' * 32}.ticket"
+        self.queue.mkdir()
+        (self.queue / "lock").write_bytes(b"x" * 100000)
+        began = time.monotonic()
+        refusal = self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn(str(self.queue / "lock"), refusal)
+        self.assertEqual((self.queue / "lock").stat().st_size, 100000)
+        (self.queue / "lock").write_bytes(b"")
+        (self.queue / name).write_bytes(b"x" * 100000)
+        refusal = self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+        self.assertIn(name, refusal)
+        self.assertTrue((self.queue / name).exists())
+        (self.queue / name).write_bytes(b"x" * (limit + 1))
+        self.refused(70, "--cpus", "1", "--max-wait", "0.3")
+        (self.queue / name).write_bytes(b"x" * limit)
+        result = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.queue / name).exists())
+        (self.queue / name).write_bytes(b"{")
+        result = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.queue / name).write_bytes(b"x" * 100000)
+        (self.queue / name).unlink()
+        result = self.ci("run", "--cpus", "1", "--max-wait", "5", *self.marker())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_headroom_is_the_tightest_level_without_reclaimable_cache(self):
         root = self.tmp / "cgroup"
         (root / "outer" / "inner").mkdir(parents=True)

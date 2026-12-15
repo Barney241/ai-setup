@@ -86,7 +86,7 @@ The next job is the one whose `--project` holds the fewest reserved CPUs, then t
 Only that job may start, so a large one is not overtaken by later small ones; after 2 minutes of waiting a job goes before all newer ones.
 When nothing is admitted, a job that does not fit the machine right now does not hold back one that does.
 A job that its own cgroup memory limit cannot fit is passed over until it can. So is one held back only by other reservations counted against its cgroup, until it has waited 2 minutes; then it goes first like any old waiter.
-An entry in the queue directory that is not a small regular file is never read past: the run exits 70 without starting.
+An entry in the queue directory (the `lock` file or a `*.ticket`) that is not a regular file, or is larger than 64 KiB, is refused before anything else is decided: the run exits 70 without starting, names the file, and leaves it in place. Running jobs are not affected. To recover, wait until no `ai-setup-ci` job is running (`ai-setup-ci status`), delete the named file, and run again; ordinary stale tickets of normal size are cleaned automatically.
 A waiting run that is stopped (`Ctrl-Z`) is passed over after 10 seconds.
 
 ### Lifetime
