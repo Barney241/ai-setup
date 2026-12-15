@@ -32,7 +32,7 @@ Run a gate through `~/.agents/skills/prove/scripts/local-gate <project> <job> <p
 - The command is a native argv: nothing is evaluated by a shell. Its streams, working directory, `AI_SETUP_CI_JOB_RUN` and exit status are untouched, and `AI_SETUP_CI_GRACE_SECONDS` defaults to 25 unless set.
 - The command runs plainly, with no record, when `AI_SETUP_LOCAL_GATE=off`, `CI` or `GITHUB_ACTIONS` is set, a valid parent run exists, or no trusted `ai-setup-ci` is found (the checkout's `bin/ai-setup-ci` under `python3 -IS`, else the Home Manager package).
 - It never schedules. `--cpus N`, `--memory SIZE`, `--exclusive` and `--max-wait S` before the labels ask for a slot; a tool that cannot schedule exits 70 without starting the command, and 2, 70 and 75 pass through with no retry.
-- A repo's own heavy gate stays outermost: `dev_scripts/heavy-gate.sh ~/.agents/skills/prove/scripts/local-gate print-api-v2 test test -- go test ...`. Never ask for a slot inside one.
+- A repo's own heavy gate stays outermost: `HEAVY_GATE_KILL_GRACE_SECONDS=35 dev_scripts/heavy-gate.sh ~/.agents/skills/prove/scripts/local-gate print-api-v2 test test -- go test ...`. Never ask for a slot inside one. The heavy gate kills its group after 10 s by default, before the 25 s inner grace ends, which leaves detached children running and no record; its grace must exceed the inner one.
 - Read the records with `ai-setup-ci report`; nothing is exported until `ai-setup-ci export` is run on purpose.
 
 ## 3. Proof rules

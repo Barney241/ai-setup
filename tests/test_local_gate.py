@@ -481,6 +481,10 @@ class CancellationTests(Case):
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_the_heavy_gate_composition_names_an_outer_grace_above_the_inner_one(self):
+        for path in ("global/AGENTS.md", "skills/prove/SKILL.md"):
+            self.assertIn("HEAVY_GATE_KILL_GRACE_SECONDS=35", (ROOT / path).read_text(), path)
+
     def test_the_gate_is_executable_in_git(self):
         self.assertTrue(os.access(GATE, os.X_OK))
         mode = subprocess.run(
