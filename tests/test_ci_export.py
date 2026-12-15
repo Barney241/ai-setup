@@ -1,3 +1,5 @@
+import argparse
+import errno
 import gzip
 import http.client
 import http.server
@@ -12,9 +14,12 @@ import sys
 import threading
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 from tests import test_ci
+
+ci = test_ci.ci
 
 FRESH = "e" * 32
 SECRET_ARGUMENT = "arg-with-secret-payload-12345"
@@ -37,6 +42,7 @@ class Stub(http.server.ThreadingHTTPServer):
         self.truncate = False
         self.drip = 0
         self.huge = 0
+        self.stream = False
 
     @property
     def url(self):
@@ -76,6 +82,19 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(b" ")
                     self.wfile.flush()
                     time.sleep(0.4)
+            except OSError:
+                pass
+            return
+        if server.stream:
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                for _ in range(600):
+                    self.wfile.write(b" " * 65536)
+                    self.wfile.flush()
+                    time.sleep(0.02)
             except OSError:
                 pass
             return
@@ -148,6 +167,12 @@ class Base(test_ci.Case):
     def add_many(self, count, prefix="0"):
         for number in range(count):
             self.add_record(f"{prefix}{number:031x}", time.time() + 5)
+
+    def options(self, seconds=120, **changes):
+        return argparse.Namespace(**dict(dict(backfill_days=0, max_age_days=14, max_seconds=seconds, max_records=2000, host="h"), **changes))
+
+    def run_in_process(self, server, seconds=120, **changes):
+        return ci.run_auto(self.options(seconds, **changes), self.store, server.url)
 
     def closed_port(self):
         with socket.socket() as probe:
@@ -355,9 +380,11 @@ class RedirectAndEndpointTests(Base):
         for endpoint in ("ftp://example.invalid", "http://user:pass@127.0.0.1:1", "file:///etc/passwd", "http://"):
             result = self.auto(endpoint)
             self.assertNotEqual(result.returncode, 0, endpoint)
+            self.assertIn("the collector endpoint must be a plain http(s) URL", result.stderr, endpoint)
             self.assertNotIn("pass", result.stdout + result.stderr)
         missing = self.ci("export", "--auto", "--host", "h")
         self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("export needs AI_SETUP_TELEMETRY_ENDPOINT", missing.stderr)
         self.assertFalse((self.store / "export.state").exists())
 
     def test_only_the_logs_path_is_ever_requested(self):
@@ -377,6 +404,12 @@ class RedirectAndEndpointTests(Base):
         spared = dict(env, no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
         self.assertEqual(self.auto(server, env=spared).returncode, 0)
         self.assertEqual(trap.requests, [])
+        for exemptions in ("example.invalid,other.test", "*", "127.0.0.2"):
+            self.add_record(f"{len(exemptions):032x}", time.time() + 5)
+            unrelated = dict(env, no_proxy=exemptions, NO_PROXY=exemptions)
+            self.assertEqual(self.auto(server, env=unrelated).returncode, 0, exemptions)
+            self.assertIn(f"{len(exemptions):032x}", server.run_ids(), exemptions)
+            self.assertEqual((trap.requests, trap.gets), ([], []), exemptions)
 
 
 class PartialRejectionTests(Base):
@@ -425,6 +458,7 @@ class EndpointSourceTests(Base):
         self.add_record(FRESH)
         result = self.ci("export", "--auto", "--host", "h", "--endpoint", other.url, env=self.endpoint_env(configured))
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("takes the collector from AI_SETUP_TELEMETRY_ENDPOINT only", result.stderr)
         self.assertEqual((other.requests, configured.requests), ([], []))
         self.assertEqual(self.auto(configured).returncode, 0)
         self.assertEqual(configured.run_ids(), [FRESH])
@@ -447,6 +481,7 @@ class EndpointSourceTests(Base):
             result = self.auto(endpoint)
             self.assertNotEqual(result.returncode, 0, repr(endpoint))
             self.assertNotIn("Traceback", result.stderr, repr(endpoint))
+            self.assertRegex(result.stderr, "needs AI_SETUP_TELEMETRY_ENDPOINT|must be a plain http", repr(endpoint))
         self.assertEqual(server.requests, [])
         self.assertFalse((self.store / "export.state").exists())
 
@@ -669,22 +704,21 @@ class StorageFailureTests(Base):
 
     def test_a_record_written_between_a_failed_first_init_and_recovery_is_not_skipped(self):
         self.store.mkdir()
-        (self.store / "export.lock").touch()
-        self.lock_directory(0o500)
+        (self.store / ".export.state.tmp").mkdir()
         server = self.stub()
         result = self.auto(server)
         self.assertIn("storage", result.stderr)
         self.assertEqual(server.requests, [])
-        self.lock_directory(0o700)
         self.add_record(FRESH)
+        (self.store / ".export.state.tmp").rmdir()
         self.assertEqual(self.auto(server).returncode, 0)
         self.assertEqual(server.run_ids(), [FRESH])
 
-    def test_a_stale_lock_file_cannot_backfill_more_than_a_day(self):
+    def test_a_stale_first_attempt_stamp_cannot_backfill_more_than_a_day(self):
         self.store.mkdir()
-        lock = self.store / "export.lock"
-        lock.touch()
-        os.utime(lock, (time.time() - 5 * 86400, time.time() - 5 * 86400))
+        stamp = self.store / "export.first"
+        stamp.touch()
+        os.utime(stamp, (time.time() - 5 * 86400, time.time() - 5 * 86400))
         self.add_record(FRESH, time.time() - 3 * 86400)
         self.add_record("d" * 32, time.time() - 3600)
         server = self.stub()
@@ -919,17 +953,474 @@ class PrivacyTests(Base):
         self.assertLessEqual(keys, set(test_ci.ci.FIELDS))
         resource = {a["key"] for a in server.requests[0]["resourceLogs"][0]["resource"]["attributes"]}
         self.assertEqual(resource, {"service.name", "host.name"})
-        self.assertEqual(sorted(path.name for path in self.store.iterdir() if not path.name.endswith((".json", ".exported"))), ["export.lock", "export.state"])
+        self.assertEqual(sorted(path.name for path in self.store.iterdir() if not path.name.endswith((".json", ".exported"))), ["export.first", "export.lock", "export.state"])
 
     def test_auto_refuses_flags_that_could_widen_the_export(self):
         for flags in (("--all",), ("--dry-run",)):
             result = self.auto("http://127.0.0.1:1", *flags)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot be combined with --endpoint, --all or --dry-run", result.stderr, flags)
 
     def test_limits_are_bounded_on_the_command_line(self):
         for flags in (("--max-age-days", "0"), ("--max-age-days", "400"), ("--max-records", "99999"), ("--max-seconds", "9999"), ("--max-seconds", "121"), ("--max-records", "2001"), ("--max-age-days", "15"), ("--backfill-days", "15")):
             result = self.auto("http://127.0.0.1:1", *flags)
             self.assertNotEqual(result.returncode, 0, flags)
+            self.assertIn("must be between", result.stderr, flags)
+
+    def test_the_documented_limits_themselves_are_accepted(self):
+        server = self.stub()
+        flags = ("--max-age-days", "14", "--max-records", "2000", "--max-seconds", "120", "--backfill-days", "14")
+        result = self.auto(server, *flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.store / "export.state").exists())
+
+
+
+def disk_full(*arguments, **keywords):
+    raise OSError(errno.ENOSPC, "simulated disk full")
+
+
+def failing_open_for(suffix, real):
+    def opener(path, *arguments, **keywords):
+        if str(path).endswith(suffix):
+            disk_full()
+        return real(path, *arguments, **keywords)
+
+    return opener
+
+
+class FirstAttemptTests(Base):
+    def test_a_manual_export_cannot_set_the_first_automatic_cutoff(self):
+        manual, automatic = self.stub(), self.stub()
+        self.store.mkdir()
+        result = self.ci("export", "--endpoint", manual.url, "--host", "h")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.store / "export.state").exists())
+        self.assertTrue((self.store / "export.lock").exists())
+        self.add_record(FRESH)
+        time.sleep(0.05)
+        result = self.auto(automatic)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(automatic.run_ids(), [])
+        self.add_record("d" * 32, time.time() + 1)
+        self.assertEqual(self.auto(automatic).returncode, 0)
+        self.assertEqual(automatic.run_ids(), ["d" * 32])
+
+    def test_a_pre_existing_lock_file_does_not_move_the_cutoff_back(self):
+        self.store.mkdir()
+        lock = self.store / "export.lock"
+        lock.touch()
+        os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        self.add_record(FRESH, time.time() - 1800)
+        server = self.stub()
+        self.assertEqual(self.auto(server).returncode, 0)
+        self.assertEqual(server.run_ids(), [])
+
+    def test_the_first_automatic_attempt_is_stamped_once_and_kept(self):
+        server = self.stub()
+        self.assertEqual(self.auto(server).returncode, 0)
+        stamp = self.store / "export.first"
+        first = stamp.stat().st_mtime
+        (self.store / "export.state").unlink()
+        time.sleep(0.05)
+        self.assertEqual(self.auto(server).returncode, 0)
+        self.assertEqual(stamp.stat().st_mtime, first)
+
+
+class DurableCutoffTests(Base):
+    def failing_state_directory_sync(self):
+        real = ci.sync_directory
+
+        def sync(directory):
+            if (pathlib.Path(directory) / "export.state").exists():
+                disk_full()
+            return real(directory)
+
+        return mock.patch.object(ci, "sync_directory", sync)
+
+    def test_no_request_is_made_while_the_cutoff_cannot_be_made_durable(self):
+        server = self.stub()
+        self.add_record(FRESH, time.time() + 1)
+        with self.failing_state_directory_sync():
+            for _ in range(3):
+                with self.assertRaisesRegex(ci.ExportFailure, "^storage$"):
+                    self.run_in_process(server)
+                self.assertEqual(server.requests, [])
+        self.assertTrue((self.store / "export.state").exists())
+        outcome = self.run_in_process(server)
+        self.assertEqual(outcome[0], {"sent": 1, "rejected": 0})
+        self.assertEqual(server.run_ids(), [FRESH])
+
+    def test_a_failed_rename_of_the_first_cutoff_sends_nothing_and_recovers(self):
+        server = self.stub()
+        self.add_record(FRESH, time.time() + 1)
+        with mock.patch.object(ci.os, "replace", disk_full):
+            with self.assertRaisesRegex(ci.ExportFailure, "^storage$"):
+                self.run_in_process(server)
+        self.assertEqual(server.requests, [])
+        self.assertEqual(self.run_in_process(server)[0], {"sent": 1, "rejected": 0})
+
+    def test_a_failed_state_file_creation_sends_nothing(self):
+        server = self.stub()
+        self.add_record(FRESH, time.time() + 1)
+        with mock.patch.object(ci.os, "open", failing_open_for(".export.state.tmp", os.open)):
+            with self.assertRaisesRegex(ci.ExportFailure, "^storage$"):
+                self.run_in_process(server)
+        self.assertEqual(server.requests, [])
+        self.assertEqual(self.run_in_process(server)[0], {"sent": 1, "rejected": 0})
+
+    def test_a_failed_first_attempt_stamp_sends_nothing(self):
+        server = self.stub()
+        self.add_record(FRESH, time.time() + 1)
+        with mock.patch.object(ci.os, "open", failing_open_for("export.first", os.open)):
+            with self.assertRaisesRegex(ci.ExportFailure, "^storage$"):
+                self.run_in_process(server)
+        self.assertEqual(server.requests, [])
+
+
+class StorageErrorClassTests(Base):
+    def test_a_lock_that_cannot_be_created_is_storage_and_nothing_is_sent(self):
+        server = self.stub()
+        self.store.mkdir()
+        self.add_record(FRESH, time.time() + 1)
+        with mock.patch.object(ci.os, "open", failing_open_for("export.lock", os.open)):
+            with self.assertRaisesRegex(ci.ExportFailure, "^storage$"):
+                self.run_in_process(server)
+        self.assertEqual(server.requests, [])
+
+    def test_a_lock_the_kernel_refuses_is_storage_with_no_traceback(self):
+        server = self.stub()
+        environment = {"AI_SETUP_TELEMETRY_ENDPOINT": server.url}
+        with mock.patch.object(ci.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")), mock.patch.dict(ci.os.environ, environment):
+            with self.assertRaisesRegex(SystemExit, "export failed: storage"):
+                ci.export_auto(self.options(), self.store)
+        self.assertEqual(server.requests, [])
+
+    def test_a_marker_that_cannot_be_written_is_storage_and_the_run_is_sent_again_later(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+        real = pathlib.Path.touch
+
+        def touch(path, *arguments, **keywords):
+            if path.name.endswith(".exported"):
+                disk_full()
+            return real(path, *arguments, **keywords)
+
+        with mock.patch.object(pathlib.Path, "touch", touch):
+            failure = self.run_in_process(server)[3]
+        self.assertEqual(failure, "storage")
+        self.assertEqual(self.state()["last_error_class"], "storage")
+        self.assertEqual(server.run_ids(), [FRESH])
+        self.assertFalse((self.store / f"{FRESH}.exported").exists())
+        self.unlock_backoff()
+        self.run_in_process(server)
+        self.assertEqual(server.run_ids(), [FRESH, FRESH])
+        self.assertTrue((self.store / f"{FRESH}.exported").exists())
+
+
+class StateDecodingTests(Base):
+    def prepared(self):
+        server = self.stub()
+        self.auto(server)
+        return server
+
+    def exercise(self, server, label):
+        status = self.ci("export-status")
+        self.assertEqual(status.returncode, 0, label)
+        self.assertNotIn("Traceback", status.stderr, label)
+        report = json.loads(self.ci("export-status", "--json").stdout)
+        self.assertFalse(report["initialised"], label)
+        result = self.auto(server, "--backfill-days", "14")
+        self.assertEqual(result.returncode, 0, (label, result.stderr))
+        self.assertNotIn("Traceback", result.stderr, label)
+        self.assertEqual(server.requests, [], label)
+        self.assertGreater(self.state()["cutoff"], time.time() - 120, label)
+
+    def test_states_with_unhashable_or_gigantic_values_are_reset_without_a_traceback(self):
+        server = self.prepared()
+        good = self.state()
+        for change in ({"last_error_class": []}, {"last_error_class": {}}, {"last_error_class": [["x"]]}, {"cutoff": 10**1000},
+                       {"failures": 10**1000}, {"next_attempt": 10**1000}, {"retry_at_boot": 10**1000}, {"last_attempt": -(10**1000)},
+                       {"scan_after": []}, {"scan_after": "../../etc/passwd"}, {"scan_after": 7}, {"boot_id": []}, {"last_run": []}):
+            (self.store / "export.state").write_text(json.dumps(dict(good, **change)))
+            self.exercise(server, change)
+
+    def test_a_state_that_is_not_utf8_or_not_text_is_reset(self):
+        server = self.prepared()
+        for raw in (b"\xff\xfe\x00{", b'{"cutoff": "\xc3("}', b"\x00" * 100, b""):
+            (self.store / "export.state").write_bytes(raw)
+            self.exercise(server, raw)
+
+    def test_an_oversized_state_is_never_parsed(self):
+        server = self.prepared()
+        good = self.state()
+        (self.store / "export.state").write_text(json.dumps(good) + " " * (1 << 17))
+        self.exercise(server, "oversized")
+
+    def test_a_symlinked_state_is_replaced_by_a_regular_file(self):
+        server = self.prepared()
+        target = self.tmp / "elsewhere.json"
+        target.write_text(json.dumps(self.state()))
+        (self.store / "export.state").unlink()
+        (self.store / "export.state").symlink_to(target)
+        self.exercise(server, "symlink")
+        self.assertTrue(stat.S_ISREG((self.store / "export.state").lstat().st_mode))
+
+    def test_a_state_that_is_a_named_pipe_cannot_hold_the_exporter(self):
+        server = self.prepared()
+        (self.store / "export.state").unlink()
+        os.mkfifo(self.store / "export.state")
+        began = time.monotonic()
+        result = self.ci("export-status")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        began = time.monotonic()
+        result = self.auto(server, "--max-seconds", "3")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stat.S_ISREG((self.store / "export.state").lstat().st_mode))
+
+    def test_a_named_pipe_in_the_state_temp_slot_cannot_hold_the_exporter(self):
+        server = self.prepared()
+        os.mkfifo(self.store / ".export.state.tmp")
+        self.add_record(FRESH, time.time() + 1)
+        began = time.monotonic()
+        result = self.auto(server, "--max-seconds", "3")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(server.run_ids(), [FRESH])
+
+
+class RunBudgetTests(Base):
+    def test_a_slow_marker_scan_cannot_outlast_the_run_budget(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+        real = ci.marked_ids
+
+        def slow(directory):
+            time.sleep(3)
+            return real(directory)
+
+        began = time.monotonic()
+        with mock.patch.object(ci, "marked_ids", slow):
+            tally, malformed, waiting, failure = self.run_in_process(server, 1)
+        self.assertLess(time.monotonic() - began, 2.2)
+        self.assertEqual((server.requests, failure, tally), ([], None, {"sent": 0, "rejected": 0}))
+        self.assertEqual(self.state()["failures"], 0)
+        self.assertEqual(self.state()["last_run"]["scan_incomplete"], 1)
+
+    def test_a_slow_record_listing_cannot_outlast_the_run_budget(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+
+        def slow(path):
+            time.sleep(3)
+            return True
+
+        began = time.monotonic()
+        with mock.patch.object(ci, "readable_record_file", slow):
+            self.run_in_process(server, 1)
+        self.assertLess(time.monotonic() - began, 2.2)
+        self.assertEqual(server.requests, [])
+
+    def test_the_run_budget_leaves_the_per_request_timeouts_intact(self):
+        server = self.stub()
+        self.run_in_process(server)
+        self.add_record(FRESH, time.time() + 1)
+        server.delay = 20
+        began = time.monotonic()
+        tally, malformed, waiting, failure = self.run_in_process(server, 30)
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual(failure, "timeout")
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+
+
+class ScanProgressTests(Base):
+    def slow_reads(self):
+        real = ci.readable_record_file
+
+        def slow(path):
+            time.sleep(0.4)
+            return real(path)
+
+        return mock.patch.object(ci, "readable_record_file", slow)
+
+    def test_a_scan_that_times_out_resumes_where_it_stopped_so_the_newest_run_is_not_starved(self):
+        server = self.stub()
+        self.auto(server)
+        ids = [str(number) * 32 for number in range(1, 7)]
+        for number, run_id in enumerate(ids):
+            self.add_record(run_id, time.time() + 5 + number)
+        with self.slow_reads():
+            self.run_in_process(server, 2)
+        first = list(server.run_ids())
+        self.assertTrue(0 < len(first) < 6, first)
+        self.assertEqual(self.state()["last_run"]["scan_incomplete"], 1)
+        self.assertIsNotNone(self.state()["scan_after"])
+        with self.slow_reads():
+            self.run_in_process(server, 2)
+        with self.slow_reads():
+            self.run_in_process(server, 2)
+        self.assertEqual(sorted(set(server.run_ids())), ids)
+        self.assertEqual(len(server.run_ids()), 6)
+        self.run_in_process(server)
+        self.assertIsNone(self.state()["scan_after"])
+        self.assertEqual(self.state()["last_run"]["scan_incomplete"], 0)
+
+    def test_status_tells_a_partial_count_from_a_complete_one(self):
+        server = self.stub()
+        self.auto(server)
+        for number in range(1, 7):
+            self.add_record(str(number) * 32, time.time() + 5)
+        with self.slow_reads():
+            self.run_in_process(server, 2)
+        report = json.loads(self.ci("export-status", "--json").stdout)
+        self.assertTrue(report["last_scan_incomplete"])
+        self.run_in_process(server)
+        self.run_in_process(server)
+        report = json.loads(self.ci("export-status", "--json").stdout)
+        self.assertFalse(report["last_scan_incomplete"])
+
+    def test_rotation_visits_every_name_once(self):
+        names = ["a", "b", "c", "d"]
+        self.assertEqual(ci.rotated(names, None), names)
+        self.assertEqual(ci.rotated(names, "b"), ["c", "d", "a", "b"])
+        self.assertEqual(ci.rotated(names, "d"), ["a", "b", "c", "d"])
+        self.assertEqual(ci.rotated(names, "bb"), ["c", "d", "a", "b"])
+        self.assertEqual(ci.rotated([], "x"), [])
+
+
+class ResponseStatusTests(Base):
+    def prepared(self):
+        self.seed()
+        server = self.stub()
+        self.auto(server)
+        self.add_record(FRESH)
+        return server
+
+    def test_only_a_200_answer_marks_a_run_as_sent(self):
+        server = self.prepared()
+        for code in (201, 202, 204, 206, 226):
+            server.status = code
+            self.auto(server)
+            self.assertFalse((self.store / f"{FRESH}.exported").exists(), code)
+            self.assertEqual(self.state()["last_error_class"], "bad_response", code)
+            self.unlock_backoff()
+        server.status = 200
+        self.auto(server)
+        self.assertTrue((self.store / f"{FRESH}.exported").exists())
+
+    def test_manual_export_does_not_mark_runs_on_a_non_200_answer(self):
+        self.seed()
+        server = self.stub()
+        server.status = 204
+        result = self.ci("export", "--endpoint", server.url)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.store.glob("*.exported")), [])
+
+    def test_a_status_outside_100_to_599_is_a_protocol_failure_that_keeps_the_state_valid(self):
+        server = self.prepared()
+        cutoff = self.state()["cutoff"]
+        for code in (600, 700, 999):
+            server.status = code
+            result = self.auto(server)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual((self.state()["last_error_class"], self.state()["cutoff"]), ("protocol", cutoff), code)
+            self.assertTrue(json.loads(self.ci("export-status", "--json").stdout)["initialised"], code)
+            self.unlock_backoff()
+        server.status = 200
+        self.auto(server)
+        self.assertTrue((self.store / f"{FRESH}.exported").exists())
+        self.assertEqual(server.run_ids().count(FRESH), 4)
+
+    def test_every_error_class_a_status_can_produce_is_a_valid_state_class(self):
+        for code in (100, 199, 250, 301, 399, 400, 404, 429, 499, 500, 503, 599, 600, 999):
+            error = urllib.error.HTTPError("http://h", code, "x", {}, None)
+            self.addCleanup(error.close)
+            self.assertIn(ci.error_class(error), ci.ERROR_CLASSES, code)
+
+
+class StreamedResponseTests(Base):
+    def test_a_body_without_a_length_is_read_only_up_to_the_limit(self):
+        self.seed()
+        server = self.stub()
+        self.auto(server)
+        self.add_record(FRESH)
+        server.stream = True
+        began = time.monotonic()
+        result = self.auto(server)
+        self.assertLess(time.monotonic() - began, 6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state()["last_error_class"], "bad_response")
+        self.assertFalse((self.store / f"{FRESH}.exported").exists())
+
+
+class RecordSizeBoundaryTests(Base):
+    def padded(self, run_id, size):
+        template = json.loads(test_ci.FIXTURES.read_text())[0]
+        record = dict(template, run_id=run_id, job_run_id=run_id, started_at=time.time() + 5)
+        text = json.dumps(record)
+        (self.store / f"{run_id}.json").write_text(text + " " * (size - len(text)))
+        self.assertEqual((self.store / f"{run_id}.json").stat().st_size, size)
+
+    def test_a_record_of_exactly_one_mebibyte_is_read_and_one_byte_more_is_not(self):
+        server = self.stub()
+        self.auto(server)
+        self.padded("a" * 32, 1 << 20)
+        self.padded("b" * 32, (1 << 20) + 1)
+        self.assertEqual(self.auto(server).returncode, 0)
+        self.assertEqual(server.run_ids(), ["a" * 32])
+        self.assertEqual(self.state()["last_run"]["unreadable"], 1)
+
+
+class ModuleMatrixTests(unittest.TestCase):
+    STRICTER_IN_MODULE = {"http://h/a%20b"}
+
+    def matrix(self):
+        path = os.environ.get("AI_SETUP_TEST_MODULE_MATRIX")
+        if not path:
+            self.skipTest("the Home Manager matrix is built by the Nix check")
+        return json.loads(pathlib.Path(path).read_text())
+
+    def test_the_module_never_enables_an_endpoint_the_command_refuses(self):
+        for row in self.matrix()["endpointMatrix"]:
+            endpoint = row["endpoint"]
+            accepted = ci.configured_endpoint(endpoint) is not None
+            if row["implicit"]["timer"]:
+                self.assertTrue(accepted, endpoint)
+            elif accepted:
+                self.assertIn(endpoint, self.STRICTER_IN_MODULE)
+
+    def test_hostless_and_portless_authorities_are_refused_by_the_module(self):
+        refused = {"http:///missing-host", "http://127.0.0.1:not-a-port", "http://localhost:65536", "http://[abcd]", "http://:4318", "http://h/?x=1"}
+        rows = {row["endpoint"]: row for row in self.matrix()["endpointMatrix"]}
+        for endpoint in refused:
+            row = rows[endpoint]
+            self.assertFalse(row["implicit"]["timer"], endpoint)
+            self.assertTrue(row["implicit"]["warned"], endpoint)
+            self.assertFalse(row["forced"]["assertionsOk"], endpoint)
+
+    def test_usable_endpoints_turn_the_timer_on_without_a_warning(self):
+        for row in self.matrix()["endpointMatrix"]:
+            if ci.configured_endpoint(row["endpoint"]) is not None and row["endpoint"] not in self.STRICTER_IN_MODULE:
+                self.assertEqual((row["implicit"]["timer"], row["implicit"]["warned"], row["forced"]["assertionsOk"]), (True, False, True), row["endpoint"])
+
+    def test_the_default_interface(self):
+        scenarios = self.matrix()["scenarios"]
+        default = "export --auto --max-age-days 14 --max-records 2000 --backfill-days 0"
+        for name in ("default", "explicitNull", "forced"):
+            self.assertEqual((scenarios[name]["timer"], scenarios[name]["service"], scenarios[name]["arguments"], scenarios[name]["calendar"]), (True, True, default, "*:0/15"), name)
+        for name in ("optOut", "parentDisabled", "parentDisabledForced", "noEndpoint", "invalidEndpoint", "invalidEndpointOptOut"):
+            self.assertEqual((scenarios[name]["timer"], scenarios[name]["service"]), (False, False), name)
+        self.assertTrue(scenarios["invalidEndpoint"]["warned"])
+        self.assertFalse(scenarios["noEndpointForced"]["assertionsOk"])
+        self.assertFalse(scenarios["invalidEndpointForced"]["assertionsOk"])
+        self.assertEqual(scenarios["custom"]["arguments"], "export --auto --max-age-days 3 --max-records 75 --backfill-days 2")
+        self.assertEqual(scenarios["custom"]["calendar"], "daily")
 
 
 if __name__ == "__main__":

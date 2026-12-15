@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -IS
 import argparse
+import bisect
 import contextlib
 import ctypes
 import datetime
@@ -48,6 +49,9 @@ EXPORT_BATCH = 500
 SENT_MARKERS = ("exported", "partial")
 EXPORT_LOCK = "export.lock"
 EXPORT_STATE = "export.state"
+EXPORT_FIRST = "export.first"
+MAX_STATE_BYTES = 1 << 16
+SCAN_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}")
 EXPORT_SCHEMA = 1
 MANUAL_LOCK_WAIT_SECONDS = 150
 MANUAL_REQUEST_SECONDS = 120
@@ -56,8 +60,8 @@ MAX_RESPONSE_BYTES = 1 << 20
 FIRST_ATTEMPT_LOOKBACK_SECONDS = 86400
 ENDPOINT = re.compile(r"[A-Za-z0-9._~:/\[\]%-]+")
 BOOT_ID = re.compile(r"[0-9a-f-]{36}")
-RUN_KEYS = {"sent", "rejected", "unreadable", "waiting"}
-STATE_KEYS = {"schema", "cutoff", "failures", "next_attempt", "last_attempt", "last_success", "last_error_class", "last_run", "boot_id", "retry_at_boot"}
+RUN_KEYS = {"sent", "rejected", "unreadable", "waiting", "scan_incomplete"}
+STATE_KEYS = {"schema", "cutoff", "failures", "next_attempt", "last_attempt", "last_success", "last_error_class", "last_run", "boot_id", "retry_at_boot", "scan_after"}
 ERROR_CLASSES = {"timeout", "connection", "tls", "http_1xx", "http_2xx", "http_3xx", "http_4xx", "http_5xx", "redirect", "bad_response", "protocol", "rejected", "storage"}
 BACKOFF_FIRST_SECONDS = 60
 BACKOFF_CAP_SECONDS = 3600
@@ -1521,11 +1525,22 @@ def readable_record_file(path):
     return stat.S_ISREG(info.st_mode) and info.st_size <= MAX_RECORD_BYTES
 
 
-def load_records(directory, since, stop_at=None):
-    records, skipped = [], 0
-    for path in sorted(directory.glob("*.json")):
+def rotated(names, after):
+    if after is None:
+        return names
+    split = bisect.bisect_right(names, after)
+    return names[split:] + names[:split]
+
+
+def scan_records(directory, since, stop_at=None, after=None):
+    records, skipped, last, stopped = [], 0, after, False
+    names = rotated(sorted(path.name for path in directory.glob("*.json")), after)
+    for name in names:
         if stop_at is not None and time.monotonic() > stop_at:
+            stopped = True
             break
+        last = name
+        path = directory / name
         try:
             if not readable_record_file(path):
                 raise ValueError("not a plain record file")
@@ -1535,7 +1550,12 @@ def load_records(directory, since, stop_at=None):
             continue
         if record["started_at"] >= since:
             records.append(record)
-    return list({record["run_id"]: record for record in records}.values()), skipped
+    return list({record["run_id"]: record for record in records}.values()), skipped, (last if stopped else None)
+
+
+def load_records(directory, since, stop_at=None):
+    records, skipped, _ = scan_records(directory, since, stop_at)
+    return records, skipped
 
 
 def quantile(values, level):
@@ -1643,17 +1663,20 @@ NETWORK_ERRORS = (OSError, ValueError, TypeError, AttributeError, RecursionError
 
 
 @contextlib.contextmanager
-def time_limit(seconds):
+def time_limit(seconds, kind="timeout"):
     def expire(number, frame):
-        raise ExportFailure("timeout")
+        raise ExportFailure(kind)
 
+    started = time.monotonic()
     previous = signal.signal(signal.SIGALRM, expire)
-    signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+    outer, _ = signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        if outer:
+            signal.setitimer(signal.ITIMER_REAL, max(outer - (time.monotonic() - started), 0.001))
 
 
 def collector_opener():
@@ -1710,6 +1733,8 @@ def send(endpoint, payload, timeout=30):
         headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
     )
     with collector_opener().open(request, timeout=timeout) as response:
+        if response.status != 200:
+            raise ExportFailure("bad_response")
         declared = response.getheader("Content-Length")
         if declared is not None and (not declared.isdigit() or int(declared) > MAX_RESPONSE_BYTES):
             raise ExportFailure("bad_response")
@@ -1726,7 +1751,10 @@ def error_class(error):
     if isinstance(error, ExportFailure):
         return error.kind
     if isinstance(error, urllib.error.HTTPError):
-        return "redirect" if 300 <= error.code < 400 else f"http_{error.code // 100}xx"
+        family = error.code // 100
+        if family == 3:
+            return "redirect"
+        return f"http_{family}xx" if family in (1, 2, 4, 5) else "protocol"
     if isinstance(error, http.client.IncompleteRead):
         return "bad_response"
     if isinstance(error, http.client.HTTPException):
@@ -1760,6 +1788,8 @@ def export_lock(directory, wait_seconds):
                 if time.monotonic() >= give_up:
                     break
                 time.sleep(0.1)
+            except OSError:
+                raise ExportFailure("storage") from None
         yield held
     finally:
         os.close(descriptor)
@@ -1796,7 +1826,7 @@ def mark_sent(directory, records, marker):
 
 
 def finite_between(value, least, most):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and least <= value < most
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and least <= value < most
 
 
 def counted(value, most):
@@ -1812,7 +1842,8 @@ def valid_state(state):
         isinstance(state, dict) and set(state) == STATE_KEYS and state["schema"] == EXPORT_SCHEMA and type(state["schema"]) is int
         and finite_between(state["cutoff"], 0, 1e11) and counted(state["failures"], 10**6) and finite_between(state["next_attempt"], 0, 1e11)
         and all(state[key] is None or finite_between(state[key], 0, 1e11) for key in ("last_attempt", "last_success", "retry_at_boot"))
-        and (state["last_error_class"] is None or state["last_error_class"] in ERROR_CLASSES)
+        and (state["last_error_class"] is None or (isinstance(state["last_error_class"], str) and state["last_error_class"] in ERROR_CLASSES))
+        and (state["scan_after"] is None or (isinstance(state["scan_after"], str) and SCAN_NAME.fullmatch(state["scan_after"]) is not None))
         and (state["last_run"] is None or valid_run(state["last_run"]))
         and (state["boot_id"] is None or (isinstance(state["boot_id"], str) and BOOT_ID.fullmatch(state["boot_id"]) is not None))
     )
@@ -1820,27 +1851,63 @@ def valid_state(state):
 
 def fresh_state(cutoff):
     return {"schema": EXPORT_SCHEMA, "cutoff": cutoff, "failures": 0, "next_attempt": 0.0, "last_attempt": None, "last_success": None,
-            "last_error_class": None, "last_run": None, "boot_id": None, "retry_at_boot": None}
+            "last_error_class": None, "last_run": None, "boot_id": None, "retry_at_boot": None, "scan_after": None}
+
+
+def state_bytes(directory):
+    try:
+        descriptor = os.open(directory / EXPORT_STATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return b""
+        raise ExportFailure("storage") from None
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return b""
+        return handle.read(MAX_STATE_BYTES + 1)
+
+
+def usable_state(state):
+    try:
+        return valid_state(state)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
 
 
 def read_state(directory):
     try:
-        text = (directory / EXPORT_STATE).read_text()
-    except FileNotFoundError:
-        return None, False
+        data = state_bytes(directory)
     except OSError:
         raise ExportFailure("storage") from None
+    if data is None:
+        return None, False
     try:
-        state = json.loads(text)
+        state = json.loads(data.decode()) if len(data) <= MAX_STATE_BYTES else None
     except (ValueError, RecursionError):
         return None, True
-    return (state if valid_state(state) else None), True
+    return (state if usable_state(state) else None), True
+
+
+def make_durable(directory):
+    try:
+        descriptor = os.open(directory / EXPORT_STATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        sync_directory(directory)
+    except OSError:
+        raise ExportFailure("storage") from None
 
 
 def write_state(directory, state):
     partial = directory / f".{EXPORT_STATE}.tmp"
     try:
-        with open(partial, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
+        partial.unlink(missing_ok=True)
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
             json.dump(state, handle, sort_keys=True)
             handle.flush()
             os.fsync(handle.fileno())
@@ -1872,12 +1939,31 @@ def waiting_out_backoff(state, now):
     return 0 < state["next_attempt"] - now <= BACKOFF_CAP_SECONDS
 
 
-def first_cutoff(directory, now, backfill_days):
+def first_attempt_time(directory, now):
+    path = directory / EXPORT_FIRST
     try:
-        created = (directory / EXPORT_LOCK).stat().st_mtime
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        try:
+            info = path.lstat()
+        except OSError:
+            raise ExportFailure("storage") from None
+        return info.st_mtime if stat.S_ISREG(info.st_mode) else now
     except OSError:
-        created = now
-    return min(now, max(created, now - FIRST_ATTEMPT_LOOKBACK_SECONDS)) - backfill_days * 86400
+        raise ExportFailure("storage") from None
+    try:
+        os.fsync(descriptor)
+        sync_directory(directory)
+    except OSError:
+        raise ExportFailure("storage") from None
+    finally:
+        os.close(descriptor)
+    return now
+
+
+def first_cutoff(directory, now, backfill_days):
+    started = first_attempt_time(directory, now)
+    return min(now, max(started, now - FIRST_ATTEMPT_LOOKBACK_SECONDS)) - backfill_days * 86400
 
 
 def deliver(directory, endpoint, host, batch, deadline, tally):
@@ -1897,14 +1983,14 @@ def deliver(directory, endpoint, host, batch, deadline, tally):
     tally["rejected" if refused else "sent"] += len(batch)
 
 
-def unsent_records(directory, since, now, stop_at=None):
+def unsent_records(directory, since, now, stop_at=None, after=None):
     try:
-        records, malformed = load_records(directory, since, stop_at)
+        records, malformed, resume = scan_records(directory, since, stop_at, after)
         marked = marked_ids(directory)
     except OSError:
         raise ExportFailure("storage") from None
     waiting = [r for r in records if r["run_id"] not in marked and r["started_at"] <= now + FUTURE_SLACK_SECONDS]
-    return sorted(waiting, key=lambda r: (-r["started_at"], r["run_id"])), malformed
+    return sorted(waiting, key=lambda r: (-r["started_at"], r["run_id"])), malformed, resume
 
 
 def export_window(state, now, max_age_days):
@@ -1919,9 +2005,10 @@ def resolve_endpoint(text):
     return text
 
 
-def record_attempt(state, tally, malformed, waiting, failure):
+def record_attempt(state, tally, malformed, waiting, failure, incomplete):
     finished = time.time()
-    state.update(last_attempt=finished, last_run={"sent": tally["sent"], "rejected": tally["rejected"], "unreadable": malformed, "waiting": waiting})
+    state.update(last_attempt=finished, last_run={"sent": tally["sent"], "rejected": tally["rejected"], "unreadable": malformed, "waiting": waiting,
+                                                   "scan_incomplete": int(incomplete)})
     if failure is None:
         state.update(failures=0, next_attempt=0.0, retry_at_boot=None, boot_id=None, last_error_class=None)
         if tally["sent"] or not waiting:
@@ -1932,6 +2019,19 @@ def record_attempt(state, tally, malformed, waiting, failure):
     state.update(failures=failures, next_attempt=finished + delay, retry_at_boot=boot_seconds() + delay, boot_id=current_boot(), last_error_class=failure)
 
 
+def prepared_state(directory, now, options):
+    state, existed = read_state(directory)
+    if state is None:
+        state = fresh_state(now if existed else first_cutoff(directory, now, options.backfill_days))
+        write_state(directory, state)
+    elif state["cutoff"] > now + FUTURE_SLACK_SECONDS:
+        state["cutoff"] = now
+        write_state(directory, state)
+    else:
+        make_durable(directory)
+    return state
+
+
 def run_auto(options, directory, endpoint):
     began = time.monotonic()
     deadline = began + options.max_seconds
@@ -1940,29 +2040,25 @@ def run_auto(options, directory, endpoint):
         if not held:
             print("another export is running")
             return None
-        state, existed = read_state(directory)
-        if state is None:
-            first = not existed
-            state = fresh_state(first_cutoff(directory, now, options.backfill_days) if first else now)
-            write_state(directory, state)
-        elif state["cutoff"] > now + FUTURE_SLACK_SECONDS:
-            state["cutoff"] = now
-            write_state(directory, state)
+        state = prepared_state(directory, now, options)
         if waiting_out_backoff(state, now):
             print(f"backing off until {int(state['next_attempt'])}")
             return None
-        tally, failure, malformed, waiting = {"sent": 0, "rejected": 0}, None, 0, 0
+        tally, failure, malformed, waiting, resume, scanned = {"sent": 0, "rejected": 0}, None, 0, 0, None, False
         try:
-            queue, malformed = unsent_records(directory, export_window(state, now, options.max_age_days), now, began + options.max_seconds / 2)
-            waiting = len(queue)
-            chosen = queue[: options.max_records]
-            for start in range(0, len(chosen), EXPORT_BATCH):
-                deliver(directory, endpoint, options.host, chosen[start : start + EXPORT_BATCH], deadline, tally)
-            waiting -= tally["sent"] + tally["rejected"]
+            with time_limit(max(deadline - time.monotonic(), 0.001), "deadline"):
+                queue, malformed, resume = unsent_records(directory, export_window(state, now, options.max_age_days), now, began + options.max_seconds / 2, state["scan_after"])
+                scanned, waiting = True, len(queue)
+                chosen = queue[: options.max_records]
+                for start in range(0, len(chosen), EXPORT_BATCH):
+                    deliver(directory, endpoint, options.host, chosen[start : start + EXPORT_BATCH], deadline, tally)
+                waiting -= tally["sent"] + tally["rejected"]
         except NETWORK_ERRORS as error:
             waiting -= tally["sent"] + tally["rejected"]
             failure = None if getattr(error, "kind", None) == "deadline" else error_class(error)
-        record_attempt(state, tally, malformed, max(waiting, 0), failure)
+        if scanned:
+            state["scan_after"] = resume if resume is not None and SCAN_NAME.fullmatch(resume) else None
+        record_attempt(state, tally, malformed, max(waiting, 0), failure, resume is not None or not scanned)
         write_state(directory, state)
     return tally, malformed, waiting, failure
 
@@ -1987,12 +2083,13 @@ def cmd_export_status(options):
     try:
         state, existed = read_state(directory)
         usable = state if state is not None else fresh_state(now)
-        waiting, malformed = unsent_records(directory, export_window(usable, now, options.max_age_days), now)
+        waiting, malformed, _ = unsent_records(directory, export_window(usable, now, options.max_age_days), now)
     except ExportFailure as failure:
         sys.exit(f"ai-setup-ci: export status unavailable: {failure.kind}")
     report = {"cutoff": usable["cutoff"], "failures": usable["failures"], "next_attempt": usable["next_attempt"], "last_attempt": usable["last_attempt"],
               "last_success": usable["last_success"], "last_error_class": usable["last_error_class"], "last_run": usable["last_run"],
-              "waiting": len(waiting), "unreadable": malformed, "initialised": state is not None}
+              "waiting": len(waiting), "unreadable": malformed, "initialised": state is not None,
+              "last_scan_incomplete": bool(usable["last_run"] and usable["last_run"]["scan_incomplete"])}
     if options.json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return
