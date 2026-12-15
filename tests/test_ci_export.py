@@ -1447,37 +1447,147 @@ class RecordSizeBoundaryTests(Base):
         self.assertEqual(self.state()["last_run"]["unreadable"], 1)
 
 
-class ModuleMatrixTests(unittest.TestCase):
-    STRICTER_IN_MODULE = {"http://h/a%20b", "http://[::ffff:1.2.3.4]"}
+ENDPOINT_GRAMMAR = {
+    "http://100.64.0.1:4318": True,
+    "https://collector.example:443/otlp": True,
+    "http://localhost:8080/prefix/": True,
+    "http://[::1]:4318": True,
+    "http://[fd00::1]/v1": True,
+    "http://h": True,
+    "http://h:1": True,
+    "http://h:65535": True,
+    "http://my_collector:4318": True,
+    "http://Collector.Example": True,
+    "http://[2001:DB8::1]:8080": True,
+    "http://[::1]/v1": True,
+    "http://[::]": True,
+    "http://[1::]": True,
+    "http://[1:2:3:4:5:6:7:8]": True,
+    "http://h/a/b-c_d.e~f:g": True,
+    "http://127.0.0.1/a%20b": False,
+    "http://[::ffff:127.0.0.1]:4318": False,
+    "http://[::ffff:1.2.3.4]": False,
+    "http://localhost:": False,
+    "http://localhost:04318": False,
+    "http://localhost:00": False,
+    "http://h:0": False,
+    "http://h:65536": False,
+    "http://h:99999": False,
+    "http://h:123456": False,
+    "http://h:-1": False,
+    "http://h:+80": False,
+    "http://h:80:80": False,
+    "http://127.0.0.1:not-a-port": False,
+    "http:///missing-host": False,
+    "http:///": False,
+    "http://": False,
+    "http://:4318": False,
+    "http://[:::1]:4318": False,
+    "http://[:::]": False,
+    "http://[1:2]": False,
+    "http://[1:2:3:4:5:6:7:8:9]": False,
+    "http://[1::2::3]": False,
+    "http://[12345::1]": False,
+    "http://[abcd]": False,
+    "http://[abcd]:4318": False,
+    "http://[::g]": False,
+    "http://[]": False,
+    "http://[::1": False,
+    "http://::1": False,
+    "http://[::1]x": False,
+    "http://[::1%25eth0]": False,
+    "http://[fe80::1%eth0]": False,
+    "http://h/?x=1": False,
+    "http://h?x=1": False,
+    "http://h/#f": False,
+    "http://h#f": False,
+    "http://h/?": False,
+    "http://u:p@h": False,
+    "http://u@h": False,
+    "http://:p@h": False,
+    "http://h@": False,
+    "ftp://h": False,
+    "file:///x": False,
+    "HTTP://h": False,
+    "Https://h": False,
+    "//h": False,
+    "h": False,
+    "": False,
+    "http://h/a b": False,
+    " http://h": False,
+    "http://h ": False,
+    "http://h\n": False,
+    "http://h/a\nb": False,
+    "http://h/a\tb": False,
+    "http://h/a\x01": False,
+    "http://h\x7f": False,
+    "http://h/$HOME": False,
+    "http://h/\"x\"": False,
+    "http://h/'x'": False,
+    "http://h/a\\b": False,
+    "http://h/a%2e": False,
+    "http://h/%": False,
+    "http://h.": False,
+    "http://h.:4318": False,
+    "http://.h": False,
+    "http://h..example": False,
+    "http://-h": False,
+    "http://h-": False,
+    "http://a b": False,
+    "http://h/\u00e9": False,
+    "http://\u00e9.example": False,
+    "http://h/a;b": False,
+    "http://h/a,b": False,
+    "http://h/a=b": False,
+}
 
+
+class EndpointGrammarTests(Base):
+    def packaged_accepts(self, endpoint):
+        result = self.ci("export", "--endpoint", endpoint)
+        if result.returncode == 0:
+            return True
+        self.assertIn("must be a plain http", result.stderr, repr(endpoint))
+        self.assertNotIn("Traceback", result.stderr, repr(endpoint))
+        return False
+
+    def test_the_four_inputs_the_module_always_refused_are_refused_by_the_command_too(self):
+        for endpoint in ("http://127.0.0.1/a%20b", "http://[::ffff:127.0.0.1]:4318", "http://localhost:", "http://localhost:04318"):
+            self.assertIsNone(ci.configured_endpoint(endpoint), endpoint)
+            self.assertFalse(self.packaged_accepts(endpoint), endpoint)
+
+    def test_the_packaged_command_matches_the_documented_grammar_on_every_row(self):
+        for endpoint, expected in ENDPOINT_GRAMMAR.items():
+            if not endpoint:
+                continue
+            self.assertEqual(ci.configured_endpoint(endpoint) is not None, expected, repr(endpoint))
+            self.assertEqual(self.packaged_accepts(endpoint), expected, repr(endpoint))
+
+    def test_the_configured_environment_endpoint_follows_the_same_grammar(self):
+        for endpoint in ("http://localhost:04318", "http://127.0.0.1/a%20b"):
+            result = self.ci("export", env=dict(self.env, AI_SETUP_TELEMETRY_ENDPOINT=endpoint))
+            self.assertNotEqual(result.returncode, 0, endpoint)
+            self.assertIn("must be a plain http", result.stderr, endpoint)
+
+
+class ModuleMatrixTests(unittest.TestCase):
     def matrix(self):
         path = os.environ.get("AI_SETUP_TEST_MODULE_MATRIX")
         if not path:
             self.skipTest("the Home Manager matrix is built by the Nix check")
         return json.loads(pathlib.Path(path).read_text())
 
-    def test_the_module_never_enables_an_endpoint_the_command_refuses(self):
+    def test_the_matrix_holds_exactly_the_documented_grammar_rows(self):
+        self.assertEqual({row["endpoint"] for row in self.matrix()["endpointMatrix"]}, set(ENDPOINT_GRAMMAR))
+
+    def test_the_module_and_the_command_accept_exactly_the_same_endpoints(self):
         for row in self.matrix()["endpointMatrix"]:
             endpoint = row["endpoint"]
-            accepted = ci.configured_endpoint(endpoint) is not None
-            if row["implicit"]["timer"]:
-                self.assertTrue(accepted, endpoint)
-            elif accepted:
-                self.assertIn(endpoint, self.STRICTER_IN_MODULE)
-
-    def test_hostless_and_portless_authorities_are_refused_by_the_module(self):
-        refused = {"http:///missing-host", "http://127.0.0.1:not-a-port", "http://localhost:65536", "http://[abcd]", "http://:4318", "http://h/?x=1"}
-        rows = {row["endpoint"]: row for row in self.matrix()["endpointMatrix"]}
-        for endpoint in refused:
-            row = rows[endpoint]
-            self.assertFalse(row["implicit"]["timer"], endpoint)
-            self.assertTrue(row["implicit"]["warned"], endpoint)
-            self.assertFalse(row["forced"]["assertionsOk"], endpoint)
-
-    def test_usable_endpoints_turn_the_timer_on_without_a_warning(self):
-        for row in self.matrix()["endpointMatrix"]:
-            if ci.configured_endpoint(row["endpoint"]) is not None and row["endpoint"] not in self.STRICTER_IN_MODULE:
-                self.assertEqual((row["implicit"]["timer"], row["implicit"]["warned"], row["forced"]["assertionsOk"]), (True, False, True), row["endpoint"])
+            expected = ENDPOINT_GRAMMAR[endpoint]
+            self.assertEqual(ci.configured_endpoint(endpoint) is not None, expected, repr(endpoint))
+            self.assertEqual(row["implicit"]["timer"], expected, repr(endpoint))
+            self.assertEqual(row["implicit"]["warned"], not expected, repr(endpoint))
+            self.assertEqual(row["forced"]["assertionsOk"], expected, repr(endpoint))
 
     def test_the_default_interface(self):
         scenarios = self.matrix()["scenarios"]

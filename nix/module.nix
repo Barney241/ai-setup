@@ -40,7 +40,7 @@ let
 
   playwrightTools = with pkgs; [ playwright-test playwright-mcp ];
 
-  endpointPort = "(:([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?";
+  endpointPort = "(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?";
 
   hextet = "[0-9A-Fa-f]{1,4}";
 
@@ -56,7 +56,9 @@ let
     ":((:${hextet}){1,7}|:)"
   ];
 
-  endpointHost = "([A-Za-z0-9][A-Za-z0-9._~-]*|[[](${ipv6Literal})[]])";
+  dnsLabel = "[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?";
+
+  endpointHost = "(${dnsLabel}([.]${dnsLabel})*|[[](${ipv6Literal})[]])";
 
   exportEndpointPattern = endpoint: builtins.match "https?://${endpointHost}${endpointPort}(/[A-Za-z0-9._~:/-]*)?" endpoint != null;
 
@@ -212,7 +214,7 @@ in
       }
       {
         assertion = cfg.ci.export.enable != true || cfg.telemetry.endpoint == null || exportEndpointPattern cfg.telemetry.endpoint;
-        message = "programs.ai-setup.telemetry.endpoint must be a plain http(s) base URL with a host and an optional port from 0 to 65535 (letters, digits and . _ ~ : / - in the path; no query, fragment, credentials, spaces, quotes, % or $) to be used by programs.ai-setup.ci.export.";
+        message = "programs.ai-setup.telemetry.endpoint must be a plain http(s) base URL with a host and an optional port from 1 to 65535 without leading zeros (letters, digits and . _ ~ : / - in the path; no query, fragment, credentials, spaces, quotes, % or $) to be used by programs.ai-setup.ci.export.";
       }
     ];
 
