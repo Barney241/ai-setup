@@ -711,6 +711,12 @@ class Queue:
     def remove(self, name):
         self.path(name).unlink(missing_ok=True)
 
+    def withdraw(self, name):
+        with contextlib.suppress(OSError):
+            fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.remove(name)
+            fcntl.flock(self.mutex, fcntl.LOCK_UN)
+
 
 def carries(marker):
     for entry in os.listdir("/proc"):
@@ -835,8 +841,7 @@ def wait_for_slot(queue, wanted, limits, labels, max_wait, received):
                 warn(f"waiting for {ticket['waiting_for']}, see ai-setup-ci status")
             time.sleep(POLL_SECONDS if max_wait is None else min(POLL_SECONDS, max(0.0, max_wait - waited)))
     except BaseException:
-        with queue.locked():
-            queue.remove(name)
+        queue.withdraw(name)
         os.close(descriptor)
         raise
 

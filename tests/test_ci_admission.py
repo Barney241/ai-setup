@@ -1,3 +1,4 @@
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -296,6 +297,17 @@ class LifecycleTests(Case):
         self.refused(75, "--cpus", "1", "--max-wait", "1")
         self.assertGreaterEqual(time.monotonic() - began, 1)
         self.assertEqual(len(list(self.queue.glob("*.ticket"))), 1)
+
+    def test_a_stuck_queue_lock_does_not_outlast_max_wait(self):
+        self.hold("one", "--cpus", "2")
+        wait_for(lambda: self.started() == ["one"])
+        waiting = subprocess.Popen(self.argv("run", "--cpus", "1", "--max-wait", "1.5", *self.marker()), env=self.env, stderr=subprocess.DEVNULL)
+        wait_for(lambda: self.states() == ["running", "waiting"])
+        with open(self.queue / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(waiting.wait(timeout=20), 75)
+        self.assertFalse((self.tmp / "ran").exists())
+        self.assertEqual(self.states(), ["running"])
 
     def test_cancelling_a_waiting_job_starts_nothing(self):
         self.hold("one", "--cpus", "2")
