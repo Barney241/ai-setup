@@ -23,7 +23,7 @@
 | `AI_SETUP_LOCAL_GATE_MEMORY` | memory for this run, bytes or `K`, `M`, `G` |
 | `AI_SETUP_LOCAL_GATE_MAX_WAIT` | seconds to wait for a slot, 1 to 86400 |
 
-A value that is not usable, or a configured request larger than the machine's budget, is never reduced silently: the gate prints the name of the variable (never the value) and runs without a reservation.
+A value that is not usable, or a configured request larger than the machine's budget, is never reduced silently: the gate prints the name of the variable (never the value) and runs without a reservation. A request larger than the budget names no variable and prints no value.
 
 ## Native gates
 
@@ -40,12 +40,15 @@ Agents run those unchanged: no `local-gate` prefix, no flags, no second slot. An
 
 ## When nothing is reserved
 
-The gate runs as before, with metrics, in these cases:
+Nothing is reserved in these cases. Which ones keep a metrics record is stated per line.
 
-- `--cpus`, `--memory`, `--exclusive` or `--max-wait` is given: the explicit request is passed unchanged, and an `ai-setup-ci` that cannot schedule exits 70 as it always did.
-- `AI_SETUP_LOCAL_GATE_SCHEDULE=off` (also `0`, `false`, `no`, `disabled`), `AI_SETUP_LOCAL_GATE=off`, `CI` or `GITHUB_ACTIONS` is set, or the gate runs inside another `ai-setup-ci` run (nested runs never take a second slot).
-- A repo's `heavy-gate.sh` is an ancestor process. It holds its own slot, so the gate must not take another. The process tree is what is checked; a `HEAVY_GATE_KILL_GRACE_SECONDS` variable alone proves nothing. Where a different wrapper holds a slot, add `AI_SETUP_LOCAL_GATE_SCHEDULE=off` to the invocation.
+- `--cpus`, `--memory`, `--exclusive` or `--max-wait` is given: the explicit request is passed unchanged, and an `ai-setup-ci` that cannot schedule exits 70 as it always did. Explicit requests are never combined with a default.
+- `AI_SETUP_LOCAL_GATE_SCHEDULE=off` (also `0`, `false`, `no`, `disabled`): the gate keeps its metrics record and takes no slot.
+- `AI_SETUP_LOCAL_GATE=off`, `CI` or `GITHUB_ACTIONS` set, or the gate runs inside another `ai-setup-ci` run: the command runs plainly, with no record and no slot (nested runs never take a second slot).
+- A repo's `heavy-gate.sh` is an ancestor process. It holds its own slot, so the gate must not take another. The process tree is what is checked (the script a shell runs, up to 24 ancestors, not any argument that happens to share the name); a `HEAVY_GATE_KILL_GRACE_SECONDS` variable alone proves nothing. Where a different wrapper holds a slot, add `AI_SETUP_LOCAL_GATE_SCHEDULE=off` to the invocation.
 - The installed `ai-setup-ci` cannot schedule or report its budget (an older package): one warning line, then the gate runs with metrics only.
+
+A busy scheduler queue while the budget is read counts against the wait: after the wait the gate exits 75 without starting the command.
 
 ## Exit status and cancellation
 

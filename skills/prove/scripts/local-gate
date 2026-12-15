@@ -18,6 +18,7 @@ USAGE = (
 )
 USAGE_EXIT = 2
 SCHEDULER_EXIT = 70
+WAIT_EXIT = 75
 DEFAULT_GRACE_SECONDS = "25"
 GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
 OFF_VALUES = ("0", "off", "false", "no", "disabled")
@@ -30,9 +31,10 @@ WAIT_VARIABLE = "AI_SETUP_LOCAL_GATE_MAX_WAIT"
 PHASE_CPUS = {"setup": 1, "lint": 1, "build": 2, "test": 2, "package": 2}
 DEFAULT_MAX_WAIT = 1800
 WAIT_LIMIT = 86400
-SIZE = re.compile(r"([1-9][0-9]*)([KMG]?)")
+SIZE = re.compile(r"([1-9][0-9]{0,14})([KMG]?)")
 HEAVY_GATE_NAME = "heavy-gate.sh"
-ANCESTOR_DEPTH = 12
+ANCESTOR_DEPTH = 24
+SHELLS = ("bash", "sh", "dash", "zsh")
 
 
 def say(message):
@@ -144,11 +146,17 @@ def configured_reservation(environ, phase):
     return cpus, memory, wait
 
 
-def effective_budget(tool):
+class QueueBusy(Exception):
+    pass
+
+
+def effective_budget(tool, wait):
     try:
-        done = subprocess.run([*interpreter(), tool, "status", "--json"], capture_output=True, timeout=20, check=False)
+        done = subprocess.run([*interpreter(), tool, "status", "--json"], capture_output=True, timeout=wait, check=False)
         report = json.loads(done.stdout.decode("utf-8"))
         cpus, memory = report["cpu_budget"], report["memory_budget_bytes"]
+    except subprocess.TimeoutExpired:
+        raise QueueBusy from None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
     if done.returncode != 0 or not all(isinstance(value, int) and not isinstance(value, bool) and value >= 1 for value in (cpus, memory)):
@@ -164,6 +172,22 @@ def process_command(pid):
         return []
 
 
+def script_operand(command):
+    if not command:
+        return ""
+    if os.path.basename(command[0]) not in SHELLS:
+        return command[0]
+    skip = False
+    for part in command[1:]:
+        if skip:
+            skip = False
+        elif part in ("-o", "+o", "-O", "+O"):
+            skip = True
+        elif not part.startswith(("-", "+")):
+            return part
+    return ""
+
+
 def parent_of(pid):
     try:
         with open(f"/proc/{pid}/stat") as handle:
@@ -177,7 +201,7 @@ def under_heavy_gate():
     for _ in range(ANCESTOR_DEPTH):
         if pid <= 1:
             return False
-        if any(os.path.basename(part) == HEAVY_GATE_NAME for part in process_command(pid)[:3]):
+        if os.path.basename(script_operand(process_command(pid))) == HEAVY_GATE_NAME:
             return True
         pid = parent_of(pid)
     return False
@@ -198,7 +222,11 @@ def automatic_reservation(environ, phase, tool):
     if not schedules(tool, wanted):
         say("this ai-setup-ci cannot schedule, running without a reservation")
         return []
-    budget = effective_budget(tool)
+    try:
+        budget = effective_budget(tool, wait)
+    except QueueBusy:
+        say(f"not started: still waiting for the scheduler queue after {wait} s")
+        sys.exit(WAIT_EXIT)
     if budget is None:
         say("the scheduler budget could not be read, running without a reservation")
         return []
