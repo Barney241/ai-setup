@@ -46,7 +46,8 @@ let
 
   scenarios = lib.mapAttrs (_: arguments: observe (evaluate arguments)) {
     default = { telemetry.endpoint = collector; };
-    explicitNull = { telemetry.endpoint = collector; export.enable = null; };
+    explicitFalse = { telemetry.endpoint = collector; export.enable = false; };
+    noTelemetryDefault = { };
     optOut = { telemetry.endpoint = collector; export.enable = false; };
     parentDisabled = { parent = false; telemetry.endpoint = collector; };
     parentDisabledForced = { parent = false; telemetry.endpoint = collector; export.enable = true; };
@@ -56,7 +57,7 @@ let
     invalidEndpointForced = { telemetry.endpoint = "http://h/?x=1"; export.enable = true; };
     invalidEndpointOptOut = { telemetry.endpoint = "http://h/?x=1"; export.enable = false; };
     forced = { telemetry.endpoint = collector; export.enable = true; };
-    custom = { telemetry.endpoint = collector; export = { onCalendar = "daily"; backfillDays = 2; maxAgeDays = 3; maxRecords = 75; }; };
+    custom = { telemetry.endpoint = collector; export = { enable = true; onCalendar = "daily"; backfillDays = 2; maxAgeDays = 3; maxRecords = 75; }; };
   };
 
   endpoints = [

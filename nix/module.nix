@@ -62,9 +62,7 @@ let
 
   exportEndpointPattern = endpoint: builtins.match "https?://${endpointHost}${endpointPort}(/[A-Za-z0-9._~:/-]*)?" endpoint != null;
 
-  exportEndpointUsable = cfg.telemetry.endpoint != null && exportEndpointPattern cfg.telemetry.endpoint;
-
-  exportEnabled = if cfg.ci.export.enable == null then exportEndpointUsable else cfg.ci.export.enable;
+  exportEnabled = cfg.ci.export.enable;
 
   servicePath = lib.concatStringsSep ":" [
     (lib.makeBinPath ([ aiSetup aiSetupCi ] ++ toolchain ++ playwrightTools))
@@ -137,10 +135,9 @@ in
 
     ci.export = {
       enable = lib.mkOption {
-        type = lib.types.nullOr lib.types.bool;
-        default = null;
-        defaultText = lib.literalMD "on when `telemetry.endpoint` is a usable http(s) URL, otherwise off";
-        description = "Every 15 minutes send new local CI run records (`ai-setup-ci run`) to `telemetry.endpoint`, the one private collector, and nothing else. Null (default) follows the fleet telemetry: on when `telemetry.endpoint` is a usable URL, off when it is null or unusable. false turns it off. true forces it on and then needs a usable `telemetry.endpoint`. Only runs recorded after the first run are sent. See docs/ci-export.md.";
+        type = lib.types.bool;
+        default = false;
+        description = "Every 15 minutes send new local CI run records (`ai-setup-ci run`) to `telemetry.endpoint`, the one private collector, and nothing else. Off by default, even when `telemetry.endpoint` is set for generic fleet telemetry: a private configuration enables it explicitly with true, which needs a usable `telemetry.endpoint`. Only runs recorded after the first run are sent. See docs/ci-export.md.";
       };
 
       onCalendar = lib.mkOption {
@@ -209,17 +206,14 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.ci.export.enable != true || cfg.telemetry.endpoint != null;
+        assertion = !cfg.ci.export.enable || cfg.telemetry.endpoint != null;
         message = "programs.ai-setup.ci.export.enable needs programs.ai-setup.telemetry.endpoint.";
       }
       {
-        assertion = cfg.ci.export.enable != true || cfg.telemetry.endpoint == null || exportEndpointPattern cfg.telemetry.endpoint;
+        assertion = !cfg.ci.export.enable || cfg.telemetry.endpoint == null || exportEndpointPattern cfg.telemetry.endpoint;
         message = "programs.ai-setup.telemetry.endpoint must be a plain http(s) base URL with a host and an optional port from 1 to 65535 without leading zeros (letters, digits and . _ ~ : / - in the path; no query, fragment, credentials, spaces, quotes, % or $) to be used by programs.ai-setup.ci.export.";
       }
     ];
-
-    warnings = lib.optional (cfg.ci.export.enable == null && cfg.telemetry.endpoint != null && !exportEndpointUsable)
-      "programs.ai-setup.telemetry.endpoint is not a plain http(s) base URL, so local CI records are not exported; fix it or set programs.ai-setup.ci.export.enable explicitly.";
 
     home.packages = [ aiSetup aiSetupCi ] ++ toolchain ++ lib.optionals cfg.playwright.enable playwrightTools;
 

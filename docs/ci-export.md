@@ -12,16 +12,17 @@ Hosts that already send fleet telemetry also send their local CI records. A user
 
 ## Default and how to change it
 
-`programs.ai-setup.ci.export.enable` is `null` by default and follows the fleet telemetry:
+`programs.ai-setup.ci.export.enable` is `false` by default: generic fleet telemetry (`telemetry.endpoint`) never starts the CI export on its own. A private configuration turns it on explicitly, next to the local opt-in (`AI_SETUP_LOCAL_GATE=on`) that makes gates write records.
 
 | Situation | Result |
 |---|---|
 | `programs.ai-setup.enable = false` | nothing, whatever the CI option says |
-| `telemetry.endpoint` is a usable URL, option not set | **on** (this is the default) |
-| `telemetry.endpoint = null` | off, nothing is sent |
-| endpoint set but unusable, option not set | off, with a build warning |
-| `ci.export.enable = false` | off (opt-out) |
-| `ci.export.enable = true` | on; evaluation fails if the endpoint is null or unusable |
+| option not set, with or without `telemetry.endpoint` | **off** (this is the default) |
+| `ci.export.enable = false` | off |
+| `ci.export.enable = true`, usable `telemetry.endpoint` | on |
+| `ci.export.enable = true`, endpoint null or unusable | evaluation fails with a message |
+
+Upgrade: an installation that got the timer from the earlier default (`null`, on when telemetry was set) loses it on the next switch; set `programs.ai-setup.ci.export.enable = true` to keep it. The option is now a plain boolean, so an explicit `null` is no longer accepted. The manual `ai-setup-ci export` is unaffected, and nothing about local gates depends on this option.
 
 Turning it off removes the service and timer and deletes nothing: the spool, markers and state stay, so turning it on again continues where it stopped.
 
