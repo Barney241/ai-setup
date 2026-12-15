@@ -11,6 +11,11 @@ For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full 
 
 Skip for pure Q&A, audits, or named shorthands.
 
+## Test evidence
+
+Prefer repo checks. Verify the intended path ran and assert the resulting state. Report missing or skipped required tests as unverified.
+For regressions, show the test fail before the fix and pass after. Turn recurring review findings into focused tests or lint rules where practical.
+
 ## Final messages & PR descriptions
 
 Write for a reader who scans. No narrative, no file inventory, no pasted tool output; detail goes in files or `<details>`.
