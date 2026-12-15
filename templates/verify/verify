@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 QUICK = []
 FULL_EXTRA = []
 JOURNEY = []
+GATE_PROJECT = ""
 
 GRACE_SECONDS = 2
 POLL_SECONDS = 0.05
+SCHEDULER_REFUSED = (70, 75)
+FORWARD_PATIENCE_SECONDS = 40
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RUN_ID = re.compile(r"[0-9a-f]{32}")
+ACTIVE = "AI_SETUP_GATE_ACTIVE"
+HELPER_PARTS = (".agents", "skills", "prove", "scripts", "local-gate")
+PLAIN_ENVIRONMENT = ("CI", "GITHUB_ACTIONS", ACTIVE)
 INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ROOT = Path(__file__).resolve().parent
 USAGE = "usage: ./verify fast|full|explain [--json] | -h"
@@ -23,6 +34,10 @@ Project-owned checks. Edit the argv lists at the top of this file:
   QUICK       real quick test, for example ["python3", "-m", "unittest"]
   FULL_EXTRA  optional extra checks that only run in full
   JOURNEY     one real end-to-end user journey
+  GATE_PROJECT  optional label (letters, digits, . _ -); when set and the
+              ai-setup local-gate helper is installed and trusted, fast and
+              full take one scheduler slot for the whole run; empty keeps
+              plain runs with no helper, queue or telemetry
 
 fast     run QUICK
 full     run QUICK, FULL_EXTRA if set, then JOURNEY
@@ -50,6 +65,101 @@ class Interrupted(Exception):
     def __init__(self, signum):
         super().__init__(signum)
         self.signum = signum
+
+
+def owner_ok(info):
+    return info.st_uid in (0, os.geteuid())
+
+
+def writable_by_others(info):
+    return bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)) and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0)
+
+
+def chain_is_safe(path, depth=0):
+    if depth > 20 or any(part in (".", "..") for part in path.parts):
+        return False
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current = current / part
+        info = current.lstat()
+        if not owner_ok(info):
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            target = Path(os.readlink(current))
+            followed = target if target.is_absolute() else current.parent / target
+            if not chain_is_safe(followed, depth + 1):
+                return False
+        elif writable_by_others(info):
+            return False
+    return True
+
+
+def trusted_helper():
+    try:
+        original = Path.home().joinpath(*HELPER_PARTS)
+        if not original.is_absolute() or not chain_is_safe(original):
+            return None
+        path = Path(os.path.realpath(original))
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or not owner_ok(info) or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return None
+        if not os.access(path, os.X_OK) or not chain_is_safe(path):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return str(path)
+
+
+def nested_in_scheduler():
+    return bool(RUN_ID.fullmatch(os.environ.get("AI_SETUP_CI_PARENT", "")) and RUN_ID.fullmatch(os.environ.get("AI_SETUP_CI_JOB_RUN", "")))
+
+
+def schedulable():
+    if any(name in os.environ for name in PLAIN_ENVIRONMENT) or nested_in_scheduler() or os.environ.get("AI_SETUP_LOCAL_GATE") == "off":
+        return False
+    return isinstance(GATE_PROJECT, str) and LABEL.fullmatch(GATE_PROJECT) is not None
+
+
+def forward_until_done(process):
+    seen = None
+    forwarded_at = 0.0
+    while process.poll() is None:
+        received = signal.sigtimedwait(INTERRUPTS, POLL_SECONDS)
+        if received is not None and seen is None:
+            seen, forwarded_at = received.si_signo, time.monotonic()
+            signal_group(process.pid, seen)
+        if seen is not None and time.monotonic() - forwarded_at > FORWARD_PATIENCE_SECONDS:
+            signal_group(process.pid, signal.SIGKILL)
+    signal_group(process.pid, signal.SIGKILL)
+    return process.returncode, seen
+
+
+def refused_report(mode, as_json):
+    check = {"name": "scheduler", "config": "GATE_PROJECT", "argv": [], "status": "unrunnable", "exit": None}
+    if as_json:
+        print(json.dumps({"mode": mode, "verdict": "insufficient", "exit": 3, "checks": [check]}))
+    else:
+        print("unrunnable   scheduler: no slot was granted, nothing ran")
+        print(f"insufficient: {mode}")
+    return 3
+
+
+def run_scheduled(helper, mode, args, as_json):
+    command = [helper, GATE_PROJECT, f"verify-{mode}", "test", "--", sys.executable, str(Path(__file__).resolve()), *args]
+    signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
+    try:
+        process = subprocess.Popen(command, env=dict(os.environ, **{ACTIVE: "1"}), start_new_session=True, preexec_fn=unblock_interrupts)
+    except (OSError, ValueError):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
+        return None
+    code, seen = forward_until_done(process)
+    if code in SCHEDULER_REFUSED and seen is None:
+        return refused_report(mode, as_json)
+    if seen is not None:
+        return 128 + seen
+    if code < 0:
+        return 128 - code
+    return code
 
 
 def take_interrupt(timeout):
@@ -180,6 +290,11 @@ def main(args):
     if mode == "explain":
         return explain(as_json)
     os.chdir(ROOT)
+    if schedulable():
+        helper = trusted_helper()
+        scheduled = run_scheduled(helper, mode, args, as_json) if helper else None
+        if scheduled is not None:
+            return scheduled
     signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     try:
         checks = [run_check(*step) for step in PLANS[mode]]

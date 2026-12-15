@@ -1,0 +1,114 @@
+#!/bin/sh
+set -u
+shell_flags="${1-}"
+command_line="${2-}"
+if [ "$#" -ne 2 ]; then
+  exec /bin/sh "$@"
+fi
+helper_path="${HOME:-/nonexistent}/.agents/skills/prove/scripts/local-gate"
+me=$(id -u)
+
+owned_by_me_or_root() {
+  [ -n "$(find "$1" -prune \( -user root -o -user "$me" \) -print 2>/dev/null)" ]
+}
+
+others_can_write() {
+  [ -n "$(find "$1" -prune \( -perm -020 -o -perm -002 \) -print 2>/dev/null)" ]
+}
+
+sticky_root() {
+  [ -n "$(find "$1" -prune -perm -1000 -user root -print 2>/dev/null)" ]
+}
+
+chain_ok() {
+  chain_path="$1"
+  chain_depth="${2-0}"
+  [ "$chain_depth" -le 20 ] || return 1
+  case "$chain_path" in /*) ;; *) return 1 ;; esac
+  walked=""
+  old_ifs=$IFS
+  IFS=/
+  set -f
+  for part in $chain_path; do
+    [ -n "$part" ] || continue
+    case "$part" in . | ..) IFS=$old_ifs; set +f; return 1 ;; esac
+    walked="$walked/$part"
+    if ! owned_by_me_or_root "$walked"; then
+      IFS=$old_ifs; set +f; return 1
+    fi
+    if [ -L "$walked" ]; then
+      link_target=$(readlink "$walked") || { IFS=$old_ifs; set +f; return 1; }
+      case "$link_target" in
+        /*) followed="$link_target" ;;
+        *) followed="$(dirname "$walked")/$link_target" ;;
+      esac
+      if ! (IFS=$old_ifs; set +f; chain_ok "$followed" $((chain_depth + 1))); then
+        IFS=$old_ifs; set +f; return 1
+      fi
+    elif others_can_write "$walked" && ! sticky_root "$walked"; then
+      IFS=$old_ifs; set +f; return 1
+    fi
+  done
+  IFS=$old_ifs
+  set +f
+  return 0
+}
+
+interpreter_present() {
+  first_line=$(sed -n '1s/^#![[:space:]]*//p' "$1")
+  set -f
+  set -- $first_line
+  set +f
+  [ -n "${1-}" ] && [ -x "$1" ] || return 1
+  if [ "$(basename "$1")" = "env" ]; then
+    shift
+    for word in "$@"; do
+      case "$word" in -*) continue ;; esac
+      command -v "$word" >/dev/null 2>&1
+      return
+    done
+  fi
+  return 0
+}
+
+resolved_helper() {
+  chain_ok "$helper_path" || return 1
+  resolved=$(readlink -f "$helper_path" 2>/dev/null) || return 1
+  [ -f "$resolved" ] && [ -x "$resolved" ] && [ ! -L "$resolved" ] || return 1
+  owned_by_me_or_root "$resolved" || return 1
+  ! others_can_write "$resolved" || return 1
+  chain_ok "$resolved" || return 1
+  interpreter_present "$resolved" || return 1
+  helper_real="$resolved"
+}
+
+label_ok() {
+  case "$1" in
+    "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ]
+}
+
+run_id_ok() {
+  case "$1" in
+    "" | *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 32 ]
+}
+
+plain=0
+if [ -n "${CI+x}" ] || [ -n "${GITHUB_ACTIONS+x}" ] || [ -n "${AI_SETUP_GATE_ACTIVE+x}" ]; then
+  plain=1
+fi
+if run_id_ok "${AI_SETUP_CI_PARENT-}" && run_id_ok "${AI_SETUP_CI_JOB_RUN-}"; then
+  plain=1
+fi
+[ "${AI_SETUP_LOCAL_GATE-}" = "off" ] && plain=1
+[ -n "${AI_SETUP_GATE_MATCH-}" ] || plain=1
+
+if [ "$plain" -eq 0 ] && label_ok "${AI_SETUP_GATE_LABEL-}" && label_ok "${AI_SETUP_GATE_JOB-}" && label_ok "${AI_SETUP_GATE_PHASE-}" && resolved_helper; then
+  AI_SETUP_GATE_ACTIVE=1
+  export AI_SETUP_GATE_ACTIVE
+  exec "$helper_real" "$AI_SETUP_GATE_LABEL" "$AI_SETUP_GATE_JOB" "$AI_SETUP_GATE_PHASE" -- /bin/sh "$shell_flags" "$command_line"
+fi
+exec /bin/sh "$shell_flags" "$command_line"
