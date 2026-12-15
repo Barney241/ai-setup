@@ -14,7 +14,7 @@ One report over several repeats cannot show that each of them ran, so give every
 |---|---|
 | `--before`, `--after` | one file per repeat. Job figures are totals divided by the number of files, so retries count. |
 | `--control` | the before side measured again after the after side |
-| `--covered-before`, `--covered-after` | files naming what actually ran, one test, target or file a line, or `job/step`, a tab and the id; order and repeats are ignored |
+| `--covered-before`, `--covered-after`, `--covered-control` | one file per repeat, in the same order as the report files, naming what actually ran: one test, target or file a line, or `job/step`, a tab and the id. Order and duplicate lines within a file are ignored, so a retried test counts once; run a test twice on purpose by listing it under two steps. |
 | `--cache-before`, `--cache-after` | `cold` or `warm` |
 | `--min-runs` | fewest repeats per side, default 3 |
 | `--json` | the same result for scripts |
@@ -23,12 +23,12 @@ A time change is clear at 10% and 0.5 s or more.
 It counts only when the control stays clear of the baseline and agrees with the change, and the change is larger than the run-to-run spread (p95 minus p50).
 Three repeats cannot rule out chance, so use more on a busy machine.
 
-A job or step is `uncertain` when the covered list or cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
+A job or step is `uncertain` when a covered list is missing, is not one per repeat, or differs between repeats, sides or the control, when the cache state is missing or differs, the control is missing or moved, a job with several steps has no per-step list (for its steps), several jobs have no per-job list, a run failed or was cancelled (nested runs count for the job too), repeats are too few, a step ran a different number of times in different repeats of one side, records were unreadable, only one side had `ai-setup-ci`, or a step ran on one side only.
 The numbers are still printed.
 A reused record directory makes each report include the earlier repeats, which the tool cannot see.
 The lists are what you collected: the tool cannot check that they are what ran, so say how you made them.
 
-CPU, memory and I/O show only when every run of every counted step reported them.
+CPU, memory, I/O and queue time show only when every attempt of a step, in every repeat of every side, reported them; a measured zero is a value.
 Peak RSS is sampled, and is the highest single step, not a sum.
 Bytes written are left out: the report does not say how many runs measured them.
 
@@ -42,5 +42,16 @@ Bytes written are left out: the report does not say how many runs measured them.
 ## From a weekly script
 
 `diff --json` with its exit status is enough for a local weekly script to keep a baseline report and compare the newest one against it.
-The script chooses the workload, lists what ran and states the cache state; nothing here schedules, sends or changes anything.
+The script chooses the workload, lists what ran in each repeat and the control, and states the cache state; nothing here schedules, sends or changes anything.
+Each measurement gets its own record directory or timings file, for example:
+
+```sh
+ci-compare diff --before base-1.json base-2.json base-3.json \
+  --after new-1.json new-2.json new-3.json \
+  --control again-1.json again-2.json again-3.json \
+  --covered-before base-1.ids base-2.ids base-3.ids \
+  --covered-after new-1.ids new-2.ids new-3.ids \
+  --covered-control again-1.ids again-2.ids again-3.ids \
+  --cache-before warm --cache-after warm --json
+```
 Hosted CI figures come from your own forge queries, not from this tool.

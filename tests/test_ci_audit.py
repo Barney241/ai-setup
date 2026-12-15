@@ -11,7 +11,13 @@ SCRIPT = ROOT / "skills" / "ci-audit" / "scripts" / "ci-compare"
 FIXTURES = pathlib.Path(__file__).resolve().parent / "ci_audit"
 COVERED = FIXTURES / "covered.txt"
 WARM = ("--cache-before", "warm", "--cache-after", "warm")
-SAME = ("--covered-before", COVERED, "--covered-after", COVERED)
+
+
+def listed(before, after, control, repeats=3):
+    return ("--covered-before", *[before] * repeats, "--covered-after", *[after] * repeats, "--covered-control", *[control] * repeats)
+
+
+SAME = listed(COVERED, COVERED, COVERED)
 MATCHED = (*SAME, *WARM)
 
 
@@ -69,7 +75,7 @@ class DiffTests(unittest.TestCase):
         return paths
 
     def diff(self, *options, before=None, after=None, control=None):
-        options = options or (*MATCHED, "--covered-before", self.per_step, "--covered-after", self.per_step)
+        options = options or (*WARM, *listed(self.per_step, self.per_step, self.per_step))
         if control is not False:
             options = (*options, "--control", *self.files("control", control or before or self.before))
         result = compare("diff", "--before", *self.files("before", before or self.before), "--after", *self.files("after", after or self.after), "--json", *options)
@@ -94,8 +100,8 @@ class DiffTests(unittest.TestCase):
         swapped.write_text(COVERED.read_text().replace("tests.test_unit.Case.test_1\n", "tests.test_unit.Case.test_other\n"))
         (self.tmp / "empty.ids").write_text("")
         cases = {
-            "covered tests differ: 1 only before, 1 only after": (*WARM, "--covered-before", COVERED, "--covered-after", swapped),
-            "a covered list is empty": (*WARM, "--covered-before", self.tmp / "empty.ids", "--covered-after", self.tmp / "empty.ids"),
+            "covered tests differ: 1 only before, 1 only after": (*WARM, *listed(COVERED, swapped, COVERED)),
+            "a covered list is empty": (*WARM, *listed(self.tmp / "empty.ids", self.tmp / "empty.ids", self.tmp / "empty.ids")),
             "covered tests not listed, so the workloads may differ": WARM,
             "cache state changed from cold to warm": (*SAME, "--cache-before", "cold", "--cache-after", "warm"),
             "cache state not stated, so the workloads may differ": SAME,
@@ -109,7 +115,7 @@ class DiffTests(unittest.TestCase):
     def test_the_order_and_repeats_of_a_covered_list_do_not_matter(self):
         shuffled = self.tmp / "shuffled.ids"
         shuffled.write_text("".join(sorted(COVERED.read_text().splitlines(True), reverse=True) * 2))
-        status, result = self.diff(*WARM, "--covered-before", COVERED, "--covered-after", shuffled)
+        status, result = self.diff(*WARM, *listed(COVERED, shuffled, COVERED))
         self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
 
     def test_a_missing_or_drifting_control_claims_nothing(self):
@@ -135,6 +141,33 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(status, 3)
         self.assertEqual(result["jobs"][0]["reasons"], ["the change is within the run-to-run spread of 50.00 s"])
         self.assertEqual(result["steps"][0]["verdict"], "uncertain")
+
+    def test_each_repeat_and_the_control_must_cover_the_same_tests(self):
+        names = COVERED.read_text().split()
+
+        def ids(name, chosen):
+            path = self.tmp / name
+            path.write_text("".join(f"{test}\n" for test in chosen))
+            return path
+
+        rotated = [ids(f"rotated-{index}.ids", [test for number, test in enumerate(names) if number != index]) for index in range(3)]
+        swapped = ids("swapped.ids", [*names[1:], "tests.test_unit.Case.test_other"])
+        single = ("--covered-before", COVERED, COVERED, COVERED)
+        cases = {
+            "covered tests differ between the repeats after": (*WARM, *single, "--covered-after", *rotated, "--covered-control", COVERED, COVERED, COVERED),
+            "covered tests differ between the repeats before": (*WARM, "--covered-before", COVERED, COVERED, swapped, "--covered-after", COVERED, COVERED, COVERED, "--covered-control", COVERED, COVERED, COVERED),
+            "covered tests differ: 1 only before, 1 only in the control": (*WARM, *listed(COVERED, COVERED, swapped)),
+            "covered tests not listed in the control, so the control may measure another workload": (*WARM, *single, "--covered-after", COVERED, COVERED, COVERED),
+            "1 covered lists for 3 repeats before": (*WARM, "--covered-before", COVERED, "--covered-after", COVERED, COVERED, COVERED, "--covered-control", COVERED, COVERED, COVERED),
+            "2 covered lists for 3 repeats in the control": (*WARM, *single, "--covered-after", COVERED, COVERED, COVERED, "--covered-control", COVERED, COVERED),
+        }
+        for reason, options in cases.items():
+            status, result = self.diff(*options)
+            self.assertEqual(status, 3, reason)
+            self.assertEqual({entry["verdict"] for entry in result["jobs"] + result["steps"]}, {"uncertain"}, reason)
+            self.assertIn(reason, result["jobs"][0]["reasons"])
+        status, result = self.diff(*WARM, *listed(COVERED, COVERED, COVERED))
+        self.assertEqual((status, result["jobs"][0]["reasons"]), (0, []))
 
     def test_a_retried_repeat_cannot_stand_in_for_a_missing_one(self):
         def report(runs):
@@ -168,7 +201,7 @@ class DiffTests(unittest.TestCase):
         first, second = everything[:4], everything[4:]
         old = self.keyed({"unit/setup": first, "unit/test": second}, "old.ids")
         new = self.keyed({"unit/setup": [*first[:3], second[0]], "unit/test": [first[3], *second[1:]]}, "new.ids")
-        _, result = self.diff(*WARM, "--covered-before", old, "--covered-after", new)
+        _, result = self.diff(*WARM, *listed(old, new, old))
         for step in ("setup", "test"):
             self.assertEqual(self.steps(result)[step]["verdict"], "uncertain")
             self.assertIn("covered tests differ: 1 only before, 1 only after", self.steps(result)[step]["reasons"])
@@ -178,7 +211,7 @@ class DiffTests(unittest.TestCase):
             report["rows"] = [dict(report["rows"][0], job=job) for job in ("a", "b")]
         old = self.keyed({"a/setup": first, "b/setup": second}, "old.ids")
         new = self.keyed({"a/setup": second, "b/setup": first}, "new.ids")
-        status, result = self.diff(*WARM, "--covered-before", old, "--covered-after", new)
+        status, result = self.diff(*WARM, *listed(old, new, old))
         self.assertEqual((status, {job["verdict"] for job in result["jobs"]}), (3, {"uncertain"}))
         status, result = self.diff(*MATCHED)
         self.assertIn("covered tests not listed for this job", result["jobs"][0]["reasons"])
@@ -211,6 +244,22 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(job["cpu_seconds_per_repeat"], [80, None])
         self.assertEqual((job["read_bytes_per_repeat"][1], job["tree_rss_bytes"][1]), (None, None))
         self.assertIsNone(self.steps(result)["test"]["read_bytes_per_run"][1])
+
+    def test_a_metric_missing_from_one_attempt_is_unknown_for_the_step_too(self):
+        row = self.after["rows"][1]
+        row.update(cpu_measured=row["runs"] - 1, io_measured=row["runs"] - 1, tree_rss_measured=row["runs"] - 1, queue_measured=row["runs"] - 1)
+        _, result = self.diff()
+        step = self.steps(result)["test"]
+        self.assertEqual((step["cpu_seconds_per_run"][1], step["read_bytes_per_run"][1], step["tree_rss_bytes"][1], step["p50_queue_seconds"][1]), (None, None, None, None))
+        self.assertIsNotNone(step["cpu_seconds_per_run"][0])
+
+    def test_a_measured_zero_is_a_value_not_an_absence(self):
+        for report in (self.before, self.after):
+            row = report["rows"][1]
+            row.update(cpu_seconds=0.0, cpu_measured=row["runs"], read_bytes=0, io_measured=row["runs"])
+        _, result = self.diff()
+        step = self.steps(result)["test"]
+        self.assertEqual((step["cpu_seconds_per_run"], step["read_bytes_per_run"]), ([0.0, 0.0], [0.0, 0.0]))
 
     def test_more_time_with_the_same_cpu_points_at_waiting(self):
         after = json.loads(json.dumps(self.before))

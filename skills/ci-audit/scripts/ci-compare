@@ -91,7 +91,7 @@ def merged(rows):
         row[field] = sum(one[field] for one in rows)
     row["p50_seconds"] = statistics.median(one["p50_seconds"] for one in rows)
     row["p95_seconds"] = max(one["p95_seconds"] for one in rows)
-    for field in ("cpu_measured", "tree_rss_measured", "io_measured"):
+    for field in ("cpu_measured", "tree_rss_measured", "io_measured", "queue_measured"):
         row[field] = sum(one.get(field) or 0 for one in rows)
     for field, combine in (
         ("cpu_seconds", sum),
@@ -135,7 +135,7 @@ def uneven_reasons(side, report, keys):
 
 def per_run(row, total, measured):
     value, count = row.get(total), row.get(measured)
-    return value / count if value is not None and count else None
+    return value / count if value is not None and count and count == row["runs"] else None
 
 
 def per_repeat(rows, field, measured, repeats):
@@ -160,14 +160,12 @@ def moved(before, after):
 
 
 def waiting(time_verdict, cpu_before, cpu_after):
-    if time_verdict != "slower" or not cpu_before or cpu_after is None:
+    if time_verdict != "slower" or cpu_before is None or cpu_after is None:
         return False
     return cpu_after <= cpu_before * (1 + CLEAR_RATIO)
 
 
 def covered(path):
-    if path is None:
-        return None
     try:
         lines = Path(path).read_text().splitlines()
     except (OSError, ValueError) as error:
@@ -176,28 +174,48 @@ def covered(path):
 
 
 def ids(entries, wanted):
-    return {name for key, name in entries or () if wanted(key)}
+    return {name for key, name in entries if wanted(key)}
 
 
-def differing(old, new):
-    return [f"covered tests differ: {len(old - new)} only before, {len(new - old)} only after"] if old != new else []
+def difference(old, new, where):
+    return f"covered tests differ: {len(old - new)} only before, {len(new - old)} only {where}"
 
 
-def coverage_reasons(before, after):
-    if before is None or after is None:
+def side_lists(options):
+    return {side: [covered(path) for path in paths] if paths else None for side, paths in (("before", options.covered_before), ("after", options.covered_after), ("in the control", options.covered_control))}
+
+
+def identity_reasons(lists, wanted):
+    sets = {side: [ids(entry, wanted) for entry in found] for side, found in lists.items() if found}
+    reasons = [f"covered tests differ between the repeats {side}" for side, found in sets.items() if any(entry != found[0] for entry in found)]
+    reference = sets["before"][0]
+    reasons += [difference(reference, found[0], "after" if side == "after" else side) for side, found in sets.items() if side != "before" and found[0] != reference]
+    return reasons
+
+
+def coverage_reasons(lists, repeats):
+    if lists["before"] is None or lists["after"] is None:
         return ["covered tests not listed, so the workloads may differ"]
-    if not before or not after:
+    reasons = []
+    if repeats["in the control"] and lists["in the control"] is None:
+        reasons.append("covered tests not listed in the control, so the control may measure another workload")
+    for side, found in lists.items():
+        if found is not None and len(found) != repeats[side]:
+            reasons.append(f"{len(found)} covered lists for {repeats[side]} repeats {side}")
+    if reasons:
+        return reasons
+    if any(not entry for found in lists.values() if found for entry in found):
         return ["a covered list is empty"]
-    return differing(ids(before, lambda key: True), ids(after, lambda key: True))
+    return identity_reasons(lists, lambda key: True)
 
 
-def scoped_coverage_reasons(lists, wanted, needed, scope):
-    if any(entries is None for entries in lists):
+def scoped_coverage_reasons(lists, repeats, wanted, needed, scope):
+    if any(found is None or len(found) != repeats[side] for side, found in lists.items() if repeats[side]):
         return []
-    old, new = (ids(entries, wanted) for entries in lists)
-    if old and new:
-        return differing(old, new)
-    if old or new or needed:
+    lists = {side: found for side, found in lists.items() if found and repeats[side]}
+    if all(ids(entry, wanted) for found in lists.values() for entry in found):
+        return identity_reasons(lists, wanted)
+    if needed or any(ids(entry, wanted) for found in lists.values() for entry in found):
         return [f"covered tests not listed for this {scope}"]
     return []
 
@@ -225,7 +243,7 @@ def drift_reasons(before, control, after):
 
 
 def workload_reasons(options, before, after, control, lists):
-    reasons = coverage_reasons(*lists)
+    reasons = coverage_reasons(lists, {"before": before["repeats"], "after": after["repeats"], "in the control": control["repeats"] if control else 0})
     old, new = options.cache_before, options.cache_after
     if old is None or new is None:
         reasons.append("cache state not stated, so the workloads may differ")
@@ -255,7 +273,8 @@ def reliability_reasons(side, rows):
 
 def compare_step(key, before, after, control, lists, listed_needed, shared_reasons):
     label = f"{key[1]}/{key[2]}"
-    reasons = shared_reasons + scoped_coverage_reasons(lists, lambda entry: entry == label, listed_needed, "step")
+    repeats = {"before": before["repeats"], "after": after["repeats"], "in the control": control["repeats"] if control else 0}
+    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry == label, listed_needed, "step")
     old, new = before["rows"].get(key), after["rows"].get(key)
     again = control["rows"].get(key) if control else None
     if control:
@@ -281,15 +300,16 @@ def compare_step(key, before, after, control, lists, listed_needed, shared_reaso
         "runs_per_repeat": [run.get("runs", 0) / report["repeats"] for run, report in ((old, before), (new, after))],
         "p50_seconds": [old.get("p50_seconds"), new.get("p50_seconds")],
         "p95_seconds": [old.get("p95_seconds"), new.get("p95_seconds")],
-        "p50_queue_seconds": [old.get("p50_queue_seconds"), new.get("p50_queue_seconds")],
+        "p50_queue_seconds": [row.get("p50_queue_seconds") if row.get("queue_measured") == row.get("runs") else None for row in (old, new)],
         "cpu_seconds_per_run": cpu,
-        "tree_rss_bytes": [old.get("sampled_tree_rss_bytes"), new.get("sampled_tree_rss_bytes")],
+        "tree_rss_bytes": [highest([row], "sampled_tree_rss_bytes", "tree_rss_measured") if row else None for row in (old, new)],
         "read_bytes_per_run": [per_run(row, "read_bytes", "io_measured") for row in (old, new)],
     }
 
 
 def compare_job(job, before, after, control, lists, listed_needed, shared_reasons, changed_steps):
-    reasons = shared_reasons + scoped_coverage_reasons(lists, lambda entry: entry.startswith(f"{job[1]}/"), listed_needed, "job")
+    repeats = {"before": before["repeats"], "after": after["repeats"], "in the control": control["repeats"] if control else 0}
+    reasons = shared_reasons + scoped_coverage_reasons(lists, repeats, lambda entry: entry.startswith(f"{job[1]}/"), listed_needed, "job")
     reports = [report for report in (before, after, control) if report]
     keys = [sorted((key for key in report["rows"] if key[:2] == job), key=repr) for report in reports]
     every = [[report["rows"][key] for key in own] for report, own in zip(reports, keys)]
@@ -324,7 +344,9 @@ def compare_job(job, before, after, control, lists, listed_needed, shared_reason
 
 def compare(options):
     before, after, control = (load_side(side, paths) for side, paths in (("before", options.before), ("after", options.after), ("in the control", options.control)))
-    lists = [covered(options.covered_before), covered(options.covered_after)]
+    lists = side_lists(options)
+    if control is None:
+        lists["in the control"] = None
     shared = workload_reasons(options, before, after, control, lists)
     keys = sorted({*before["rows"], *after["rows"]}, key=repr)
     several_steps = {job for job in {key[:2] for key in keys} if len({key[2] for key in keys if key[:2] == job}) > 1}
@@ -392,8 +414,9 @@ def parse(argv):
     diff.add_argument("--after", nargs="+", required=True, metavar="FILE")
     diff.add_argument("--control", nargs="+", metavar="FILE", help="the before side measured again, after the after side")
     diff.add_argument("--min-runs", type=positive, default=3, help="fewest repeats per side")
+    for side in ("before", "after", "control"):
+        diff.add_argument(f"--covered-{side}", nargs="+", metavar="FILE", help="one file per repeat naming what ran, one id a line, or job/step, a tab and the id")
     for side in ("before", "after"):
-        diff.add_argument(f"--covered-{side}", metavar="FILE", help="what ran, one id a line, or job/step, a tab and the id")
         diff.add_argument(f"--cache-{side}", choices=("cold", "warm"))
     diff.add_argument("--json", action="store_true")
     return parser.parse_args(argv)

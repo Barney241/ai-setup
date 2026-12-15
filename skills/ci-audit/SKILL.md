@@ -55,12 +55,13 @@ status only, and everything else stays unknown:
 ## 4. Compare the same workload
 
 Same commit inputs, same selection, same cache state, same labels, at least 3
-repeats per side. For each side write the ids of what actually ran to a file,
-one a line: test ids from the runner's verbose or JSON output, or the targets
+repeats per side. For each repeat of each side, and of the control, write the ids
+of what actually ran to its own file, one a line: test ids from the runner's verbose or JSON output, or the targets
 or files a build or lint step covered. A result replayed from a cache did not
 run. A count is not enough, because one test can replace another. With several
 steps or jobs, such as shards, prefix each line with `job/step` and a tab, so a
-test moved between them is seen. Never count a nested step twice.
+test moved between them is seen. A test listed twice in one file counts once,
+so a retry does not change the list. Never count a nested step twice.
 
 Measure before, after, then before again as the control, and alternate the
 variants repeat by repeat when you can. A baseline that moves by itself means
@@ -69,7 +70,7 @@ run-to-run spread is noise too: add repeats or wait for a quieter machine.
 
 ```sh
 <skill>/scripts/ci-compare diff --before before-*.json --after after-*.json --control again-*.json \
-  --covered-before before.ids --covered-after after.ids \
+  --covered-before before-*.ids --covered-after after-*.ids --covered-control again-*.ids \
   --cache-before warm --cache-after warm
 ```
 
