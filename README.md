@@ -79,7 +79,7 @@ skills live alongside. A new skill reaches every host without a rebuild.
 | `ai-setup report [name] [days]` | run a telemetry report, or list them |
 | `ai-setup query <sql>` | read-only SQL against the telemetry store |
 | `ai-setup hub [tool] [name=value …]` | ask the proxy hub, or list its tools |
-| `ai-setup-ci run\|report\|export` | standalone command: run CI steps and record what each cost ([docs](docs/ci-metrics.md)) |
+| `ai-setup-ci run\|status\|report\|export` | standalone command: run CI steps, queue the ones that reserve CPU or memory, and record what each cost ([docs](docs/ci-metrics.md)) |
 | `ai-setup stack use\|done\|up\|down\|ls\|logs <name>` | shared dev stacks as `systemd --user` units with leases, so they outlive the session that started them; a reaper timer stops idle ones ([skill](skills/stacks/SKILL.md)) |
 | `ai-setup claude-account add <name> [--email …] [--hub]` / `list` | add another Claude account in `~/.claude-<name>`, or one that goes through the proxy hub |
 

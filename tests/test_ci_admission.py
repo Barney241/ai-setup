@@ -1,0 +1,381 @@
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = pathlib.Path(os.environ.get("AI_SETUP_TEST_CI", ROOT / "bin" / "ai-setup-ci"))
+GB = 1024**3
+
+loader = importlib.machinery.SourceFileLoader("ai_setup_ci_admission", str(SCRIPT))
+ci = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(ci)
+
+SHIM = """
+import importlib.machinery, importlib.util, os, pathlib, sys
+loader = importlib.machinery.SourceFileLoader("ai_setup_ci", {script!r})
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+module.SENSOR_ROOT = pathlib.Path(os.environ["TEST_SENSORS"])
+module.cgroup_limits = lambda: {{"cpu": ("unlimited", None), "memory": ("unlimited", None)}}
+os.sched_getaffinity = lambda pid: set(range(8))
+module.main()
+"""
+
+HOLD = """
+import pathlib, sys, time
+folder, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+def note(word):
+    with open(folder / "events", "a") as handle:
+        handle.write(f"{word} {name} {time.monotonic()}\\n")
+note("start")
+deadline = time.monotonic() + 60
+while not (folder / f"release-{name}").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+note("end")
+"""
+
+SURVIVOR = """
+import os, pathlib, signal, subprocess, sys, time
+folder = pathlib.Path(sys.argv[1])
+if sys.argv[2] == "child":
+    subprocess.Popen([sys.executable, __file__, str(folder), "grandchild"], start_new_session=True)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(folder / f"{sys.argv[2]}.pid").write_text(str(os.getpid()))
+time.sleep(60)
+"""
+
+
+def alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def wait_for(predicate, seconds=30):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not reached")
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = pathlib.Path(temporary.name)
+        self.queue = self.tmp / "queue"
+        self.sensors = self.tmp / "sensors"
+        (self.sensors / "pressure").mkdir(parents=True)
+        self.host()
+        for name, source in (("shim.py", SHIM.format(script=str(SCRIPT))), ("hold.py", HOLD), ("survivor.py", SURVIVOR)):
+            (self.tmp / name).write_text(source)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("AI_SETUP_", "GITHUB_", "RUNNER_"))}
+        self.env = dict(clean, AI_SETUP_CI_DIR=str(self.tmp / "store"), AI_SETUP_CI_QUEUE_DIR=str(self.queue), TEST_SENSORS=str(self.sensors), AI_SETUP_CI_CPU_BUDGET="2")
+        self.processes = []
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        for release in self.processes:
+            (self.tmp / f"release-{release[0]}").touch()
+        for _, process in self.processes:
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        for path in self.tmp.glob("*.pid"):
+            try:
+                os.kill(int(path.read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+
+    def host(self, available=32 * GB, cpu=0.0, stall=0.0):
+        (self.sensors / "meminfo").write_text(f"MemTotal: {64 * GB // 1024} kB\nMemAvailable: {available // 1024} kB\n")
+        (self.sensors / "pressure" / "cpu").write_text(f"some avg10={cpu:.2f} avg60=0.00 avg300=0.00 total=0\n")
+        (self.sensors / "pressure" / "memory").write_text(f"some avg10=0.00 total=0\nfull avg10={stall:.2f} total=0\n")
+
+    def argv(self, *args):
+        return [sys.executable, "-I", str(self.tmp / "shim.py"), *args]
+
+    def ci(self, *args, **env):
+        return subprocess.run(self.argv(*args), env=dict(self.env, **env), capture_output=True, text=True, timeout=60)
+
+    def hold(self, name, *options, **env):
+        command = self.argv("run", *options, "--", sys.executable, str(self.tmp / "hold.py"), str(self.tmp), name)
+        process = subprocess.Popen(command, env=dict(self.env, **env), stderr=subprocess.DEVNULL)
+        self.processes.append((name, process))
+        return process
+
+    def release(self, *names):
+        for name in names:
+            (self.tmp / f"release-{name}").touch()
+
+    def events(self):
+        path = self.tmp / "events"
+        return [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+
+    def started(self):
+        return [name for word, name, _ in self.events() if word == "start"]
+
+    def jobs(self):
+        return json.loads(self.ci("status", "--json").stdout)["jobs"]
+
+    def states(self):
+        return sorted(job["state"] for job in self.jobs())
+
+    def records(self):
+        return [json.loads(path.read_text()) for path in sorted((self.tmp / "store").glob("*.json"))]
+
+    def marker(self):
+        return ["--", sys.executable, "-c", f"open({str(self.tmp / 'ran')!r}, 'w')"]
+
+    def refused(self, status, *options, **env):
+        result = self.ci("run", *options, *self.marker(), **env)
+        self.assertEqual(result.returncode, status, (options, result.stderr))
+        self.assertFalse((self.tmp / "ran").exists(), options)
+        return result.stderr
+
+
+class OptInTests(Case):
+    def test_a_run_without_reservation_flags_never_touches_the_queue(self):
+        probe = "import os; print(sorted(k for k in os.environ if k.startswith('AI_SETUP_CI_')))"
+        self.host(available=0, cpu=100)
+        result = self.ci("run", "--", sys.executable, "-c", probe)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("AI_SETUP_CI_SLOT", result.stdout)
+        self.assertFalse(self.queue.exists())
+        self.assertEqual(self.records()[0]["unavailable"]["queue_seconds"], "not_supplied")
+
+    def test_impossible_or_unclear_reservations_are_refused_before_queueing(self):
+        for options in (("--cpus", "3"), ("--cpus", "0"), ("--memory", "63G"), ("--memory", "lots"), ("--exclusive", "--cpus", "1"), ("--max-wait", "1"), ("--cpus", "1", "--max-wait", "-1"), ("--cpus", "1", "--max-wait", "inf")):
+            self.refused(2, *options)
+        self.refused(2, "--cpus", "1", AI_SETUP_CI_CPU_BUDGET="9")
+        self.refused(2, "--cpus", "1", AI_SETUP_CI_MEMORY_BUDGET="64G")
+        self.assertEqual(list(self.queue.glob("*.ticket")), [])
+
+    def test_waiting_is_recorded_and_status_shows_labels_only(self):
+        self.hold("first", "--cpus", "2", "--project", "alpha", "--job", "unit", "--step", "one")
+        wait_for(lambda: self.started() == ["first"])
+        secret = "ghp_" + "a1" * 20
+        second = self.hold("second", "--cpus", "1", "--project", secret, "--job", "unit")
+        wait_for(lambda: self.states() == ["running", "waiting"])
+        status = self.ci("status", "--json").stdout
+        stored = "".join(path.read_text() for path in self.queue.glob("*.ticket"))
+        for hidden in (secret, "hold.py", str(self.tmp)):
+            self.assertNotIn(hidden, status + stored)
+        waiting = next(job for job in json.loads(status)["jobs"] if job["state"] == "waiting")
+        self.assertEqual((waiting["project"], waiting["job"], waiting["waiting_for"]), (None, "unit", "cpus"))
+        self.assertIn("alpha", self.ci("status").stdout)
+        time.sleep(0.5)
+        self.release("first", "second")
+        self.assertEqual(second.wait(timeout=30), 0)
+        waited = {record["job"] + "/" + str(record.get("step")): record["queue_seconds"] for record in self.records()}
+        self.assertGreater(waited["unit/None"], 0.4)
+        self.assertLess(waited["unit/one"], waited["unit/None"])
+
+
+class AdmissionTests(Case):
+    def test_concurrent_jobs_from_several_projects_stay_within_the_budget(self):
+        names = [f"{project}{index}" for project in "abc" for index in range(2)]
+        processes = [self.hold(name, "--cpus", "1", "--project", name[0]) for name in names]
+        wait_for(lambda: len(self.started()) == 2)
+        time.sleep(0.6)
+        self.assertEqual(len(self.started()), 2)
+        for name in names:
+            self.release(name)
+        self.assertEqual([process.wait(timeout=30) for process in processes], [0] * 6)
+        running = peak = 0
+        for word, _, _ in sorted(self.events(), key=lambda event: float(event[2])):
+            running += 1 if word == "start" else -1
+            peak = max(peak, running)
+        self.assertEqual((peak, len(self.started()), self.jobs()), (2, 6, []))
+
+    def test_the_project_holding_fewer_cpus_goes_first(self):
+        self.hold("a1", "--cpus", "1", "--project", "a")
+        self.hold("c1", "--cpus", "1", "--project", "c")
+        wait_for(lambda: len(self.started()) == 2)
+        self.hold("a2", "--cpus", "1", "--project", "a")
+        wait_for(lambda: len(self.jobs()) == 3)
+        self.hold("b1", "--cpus", "1", "--project", "b")
+        wait_for(lambda: len(self.jobs()) == 4)
+        self.release("c1")
+        wait_for(lambda: len(self.started()) == 3)
+        self.assertEqual(self.started()[2], "b1")
+
+    def test_a_large_job_is_not_overtaken_by_a_later_small_one(self):
+        self.hold("one", "--cpus", "1")
+        wait_for(lambda: self.started() == ["one"])
+        self.hold("large", "--exclusive")
+        wait_for(lambda: len(self.jobs()) == 2)
+        self.hold("small", "--cpus", "1")
+        wait_for(lambda: len(self.jobs()) == 3)
+        time.sleep(0.8)
+        self.assertEqual(self.started(), ["one"])
+        self.release("one")
+        wait_for(lambda: self.started() == ["one", "large"])
+        time.sleep(0.6)
+        self.assertEqual(self.started(), ["one", "large"])
+        self.release("large")
+        wait_for(lambda: self.started() == ["one", "large", "small"])
+
+    def test_outside_pressure_blocks_extremes_and_lets_one_job_progress_when_moderate(self):
+        self.host(cpu=95)
+        self.assertIn("cpu pressure", self.refused(75, "--cpus", "1", "--max-wait", "0.5"))
+        self.host(stall=40)
+        self.assertIn("memory pressure", self.refused(75, "--cpus", "1", "--max-wait", "0"))
+        self.host(cpu=65)
+        self.hold("one", "--cpus", "1")
+        wait_for(lambda: self.started() == ["one"])
+        self.assertIn("cpu pressure", self.refused(75, "--cpus", "1", "--max-wait", "0.5"))
+        self.assertEqual(self.states(), ["running"])
+
+    def test_memory_is_never_overcommitted(self):
+        self.host(available=10 * GB)
+        self.assertIn("available memory", self.refused(75, "--memory", "8G", "--max-wait", "0.3"))
+        self.hold("one", "--memory", "6G")
+        wait_for(lambda: self.started() == ["one"])
+        self.assertIn("available memory", self.refused(75, "--memory", "2G", "--max-wait", "0.3"))
+        self.host()
+        self.assertIn("reserved memory", self.refused(75, "--memory", "3G", "--max-wait", "0.3", AI_SETUP_CI_MEMORY_BUDGET="8G"))
+
+    def test_a_head_that_cannot_fit_an_idle_host_does_not_block_others_and_old_waiters_lead(self):
+        limits = {"cpus": 4, "memory": 32 * GB, "floor": 2 * GB, "cores": 8}
+        host = {"available": 8 * GB, "cpu_pressure": 0.0, "load": None, "memory_stall": 0.0}
+
+        def ticket(state="waiting", project=None, cpus=1, memory=0, since=1000.0):
+            return {"state": state, "project": project, "cpus": cpus, "memory": memory, "exclusive": False, "since": since, "seen": 1000.0}
+
+        queue = {"1": ticket(memory=16 * GB), "2": ticket()}
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2")
+        queue["0"] = ticket("running")
+        self.assertIsNone(ci.chosen(queue, limits, host, 1000.0))
+        queue = {"0": ticket("running", "a"), "1": ticket(project="a", since=800.0), "2": ticket(project="b")}
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "1")
+        queue["1"]["since"] = 999.0
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "2")
+        queue["2"]["seen"] = 980.0
+        self.assertEqual(ci.chosen(queue, limits, host, 1000.0), "1")
+
+    def test_load_stands_in_where_pressure_is_not_reported(self):
+        (self.sensors / "pressure" / "cpu").unlink()
+        (self.sensors / "loadavg").write_text("40.0 1.0 1.0 1/1 1\n")
+        self.assertIn("cpu pressure", self.refused(75, "--cpus", "1", "--max-wait", "0"))
+        (self.sensors / "loadavg").write_text("4.0 1.0 1.0 1/1 1\n")
+        self.assertEqual(self.ci("run", "--cpus", "1", *self.marker()).returncode, 0)
+
+    def test_a_broken_scheduler_starts_nothing(self):
+        blocked = self.tmp / "file"
+        blocked.write_text("")
+        self.assertIn("scheduler failed", self.refused(70, "--cpus", "1", AI_SETUP_CI_QUEUE_DIR=str(blocked)))
+        (self.sensors / "meminfo").write_text("nothing\n")
+        self.refused(70, "--cpus", "1")
+        self.host()
+        self.hold("one", "--cpus", "1")
+        wait_for(lambda: self.started() == ["one"])
+        next(self.queue.glob("*.ticket")).write_text("{}")
+        self.refused(70, "--cpus", "1")
+
+
+class LifecycleTests(Case):
+    def test_max_wait_exits_75_without_starting_and_leaves_no_ticket(self):
+        self.hold("one", "--cpus", "2")
+        wait_for(lambda: self.started() == ["one"])
+        began = time.monotonic()
+        self.refused(75, "--cpus", "1", "--max-wait", "1")
+        self.assertGreaterEqual(time.monotonic() - began, 1)
+        self.assertEqual(len(list(self.queue.glob("*.ticket"))), 1)
+
+    def test_cancelling_a_waiting_job_starts_nothing(self):
+        self.hold("one", "--cpus", "2")
+        wait_for(lambda: self.started() == ["one"])
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+            waiting = self.hold(f"cancelled{signum}", "--cpus", "1")
+            wait_for(lambda: self.states() == ["running", "waiting"])
+            waiting.send_signal(signum)
+            self.assertEqual(waiting.wait(timeout=30), -signum)
+            self.assertEqual((self.states(), self.started()), (["running"], ["one"]))
+
+    def test_cancelling_or_killing_a_job_frees_its_reservation(self):
+        for number, signum in enumerate((signal.SIGINT, signal.SIGTERM, signal.SIGKILL)):
+            holder = self.hold(f"held{number}", "--cpus", "2")
+            wait_for(lambda: f"held{number}" in self.started())
+            queued = self.hold(f"next{number}", "--cpus", "2")
+            wait_for(lambda: len(self.jobs()) == 2)
+            holder.send_signal(signum)
+            wait_for(lambda: f"next{number}" in self.started())
+            self.release(f"next{number}")
+            self.assertEqual(queued.wait(timeout=30), 0)
+        waiting = self.hold("last", "--cpus", "2")
+        wait_for(lambda: "last" in self.started())
+        killed = self.hold("dead", "--cpus", "2")
+        wait_for(lambda: len(self.jobs()) == 2)
+        killed.send_signal(signal.SIGKILL)
+        killed.wait(timeout=30)
+        self.assertEqual(self.states(), ["running"])
+        self.release("last")
+        self.assertEqual(waiting.wait(timeout=30), 0)
+
+    def test_the_reservation_outlives_a_killed_wrapper_while_its_work_runs(self):
+        command = self.argv("run", "--cpus", "2", "--", sys.executable, str(self.tmp / "survivor.py"), str(self.tmp), "child")
+        wrapper = subprocess.Popen(command, env=self.env)
+        pids = [self.tmp / "child.pid", self.tmp / "grandchild.pid"]
+        wait_for(lambda: all(path.exists() and path.read_text() for path in pids))
+        child, grandchild = (int(path.read_text()) for path in pids)
+        wrapper.kill()
+        wrapper.wait(timeout=30)
+        wait_for(lambda: self.states() == ["orphaned"])
+        self.refused(75, "--cpus", "1", "--max-wait", "1.5")
+        os.kill(child, signal.SIGKILL)
+        time.sleep(1.5)
+        self.assertTrue(alive(grandchild))
+        self.assertEqual(self.states(), ["orphaned"])
+        os.kill(grandchild, signal.SIGKILL)
+        wait_for(lambda: self.jobs() == [])
+
+    def test_background_processes_left_by_a_finished_command_do_not_keep_the_reservation(self):
+        leave = f"import subprocess, sys; p = subprocess.Popen(['sleep', '30']); open({str(self.tmp / 'daemon.pid')!r}, 'w').write(str(p.pid))"
+        self.assertEqual(self.ci("run", "--cpus", "2", "--", sys.executable, "-c", leave).returncode, 0)
+        self.assertTrue(alive(int((self.tmp / "daemon.pid").read_text())))
+        self.assertEqual(self.jobs(), [])
+
+    def test_nested_runs_use_the_enclosing_reservation(self):
+        inner = self.argv("run", "--cpus", "2", "--max-wait", "0", "--job", "inner", "--", "true")
+        result = self.ci("run", "--cpus", "2", "--job", "outer", "--", *inner)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        larger = self.argv("run", "--memory", "1G", *self.marker())
+        result = self.ci("run", "--cpus", "2", "--", *larger)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("larger than the enclosing one", result.stderr)
+        self.assertFalse((self.tmp / "ran").exists())
+        stale = self.ci("run", "--cpus", "1", "--", "true", AI_SETUP_CI_SLOT=f"{1:012d}-{'0' * 32}")
+        self.assertEqual((stale.returncode, self.jobs()), (0, []))
+
+    def test_status_streams_directory_and_environment_are_the_commands(self):
+        probe = "import json,os,sys; print(json.dumps([os.getcwd(), sys.stdin.read(), dict(os.environ)])); sys.exit(7)"
+        outputs = []
+        for options in ((), ("--cpus", "1")):
+            result = subprocess.run(self.argv("run", *options, "--", sys.executable, "-c", probe), env=self.env, cwd=self.tmp, input="typed", capture_output=True, text=True, timeout=60)
+            self.assertEqual((result.returncode, result.stderr), (7, ""))
+            directory, text, environment = json.loads(result.stdout)
+            outputs.append((directory, text, {k: v for k, v in environment.items() if not k.startswith("AI_SETUP_CI_")}))
+        self.assertEqual(outputs[0], outputs[1])
+        killed = self.ci("run", "--cpus", "1", "--", "sh", "-c", "kill -TERM $$")
+        self.assertEqual(killed.returncode, -signal.SIGTERM)
+        missing = self.ci("run", "--cpus", "1", "--", str(self.tmp / "absent"))
+        self.assertEqual((missing.returncode, self.jobs()), (127, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

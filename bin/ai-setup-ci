@@ -1,8 +1,10 @@
 #!/usr/bin/env -S python3 -IS
 import argparse
+import contextlib
 import ctypes
 import datetime
 import errno
+import fcntl
 import json
 import math
 import os
@@ -42,6 +44,23 @@ FOLLOW_SECONDS = 0.05
 EXPORT_BATCH = 500
 SENT_MARKERS = ("exported", "partial")
 INHERITED_SIGCHLD = signal.getsignal(signal.SIGCHLD)
+SENSOR_ROOT = pathlib.Path("/proc")
+SLOT_VARIABLE = "AI_SETUP_CI_SLOT"
+SLOT = re.compile(r"[0-9]{12}-[0-9a-f]{32}")
+SIZE = re.compile(r"([0-9]{1,15})([KMG]?)")
+SCHEDULER_EXIT = 70
+MAX_WAIT_EXIT = 75
+POLL_SECONDS = 0.2
+NOTICE_SECONDS = 2.0
+STALE_WAITER_SECONDS = 10.0
+AGED_SECONDS = 120.0
+ORPHAN_SCAN_SECONDS = 0.5
+MEMORY_FLOOR_BYTES = 2 * 1024**3
+CPU_PRESSURE_ALONE = 80.0
+CPU_PRESSURE_SHARED = 50.0
+LOAD_PER_CORE_ALONE = 3.0
+LOAD_PER_CORE_SHARED = 1.5
+MEMORY_STALL = 10.0
 
 
 def warn(message):
@@ -495,6 +514,419 @@ def cgroup_limits(root="/sys/fs/cgroup", membership="/proc/self/cgroup", mounts=
     return limits
 
 
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Cancelled(Exception):
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def queue_dir(environ):
+    explicit = environ.get("AI_SETUP_CI_QUEUE_DIR")
+    if explicit:
+        return pathlib.Path(explicit)
+    cache = environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return pathlib.Path(cache) / "ai-setup-ci" / "queue"
+
+
+def size_bytes(text):
+    match = SIZE.fullmatch(text)
+    if not match:
+        raise Refused(2, "memory sizes are whole numbers of bytes, or end in K, M or G")
+    return int(match[1]) * 1024 ** ("KMG".index(match[2]) + 1 if match[2] else 0)
+
+
+def meminfo(field):
+    for line in (SENSOR_ROOT / "meminfo").read_text().splitlines():
+        name, _, rest = line.partition(":")
+        if name == field:
+            return int(rest.split()[0]) * 1024
+    raise Refused(SCHEDULER_EXIT, f"cannot read {field} from meminfo")
+
+
+def pressure(resource_name, kind):
+    try:
+        lines = (SENSOR_ROOT / "pressure" / resource_name).read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    for line in lines:
+        if line.startswith(f"{kind} "):
+            return float(dict(part.split("=") for part in line.split()[1:])["avg10"])
+    return None
+
+
+def capacity(environ):
+    cores = len(os.sched_getaffinity(0))
+    total = meminfo("MemTotal")
+    limits = cgroup_limits()
+    if limits["cpu"][0] == "limited":
+        cores = min(cores, max(1, int(limits["cpu"][1])))
+    if limits["memory"][0] == "limited":
+        total = min(total, limits["memory"][1])
+    floor = min(max(MEMORY_FLOOR_BYTES, total // 20), total // 4)
+    cpus = max(1, cores - max(2, cores // 8))
+    memory = min(total * 3 // 4, total - floor)
+    wanted = environ.get("AI_SETUP_CI_CPU_BUDGET")
+    if wanted:
+        if not wanted.isdigit() or not 1 <= int(wanted) <= cores:
+            raise Refused(2, f"AI_SETUP_CI_CPU_BUDGET must be 1 to {cores}")
+        cpus = int(wanted)
+    wanted = environ.get("AI_SETUP_CI_MEMORY_BUDGET")
+    if wanted:
+        memory = size_bytes(wanted)
+        if not 0 < memory <= total - floor:
+            raise Refused(2, f"AI_SETUP_CI_MEMORY_BUDGET must leave {floor} of {total} bytes free")
+    return {"cpus": cpus, "memory": memory, "floor": floor, "cores": cores}
+
+
+def reservation(options, limits):
+    cpus = limits["cpus"] if options.exclusive else 1 if options.cpus is None else options.cpus
+    memory = size_bytes(options.memory) if options.memory else 0
+    if options.exclusive and options.cpus is not None:
+        raise Refused(2, "--exclusive already takes every CPU, drop --cpus")
+    if not 1 <= cpus <= limits["cpus"]:
+        raise Refused(2, f"--cpus must be 1 to {limits['cpus']}, the CPU budget here")
+    if memory > limits["memory"]:
+        raise Refused(2, f"--memory asks for {memory} bytes, the memory budget here is {limits['memory']}")
+    return {"cpus": cpus, "memory": memory, "exclusive": options.exclusive}
+
+
+def host_state(cores):
+    stall = pressure("memory", "full")
+    cpu = pressure("cpu", "some")
+    load = None if cpu is not None else float((SENSOR_ROOT / "loadavg").read_text().split()[0]) / cores
+    return {"available": meminfo("MemAvailable"), "cpu_pressure": cpu, "load": load, "memory_stall": stall or 0.0}
+
+
+def blocker(ticket, running, limits, host):
+    if running and (ticket["exclusive"] or any(other["exclusive"] for other in running)):
+        return "an exclusive job"
+    if sum(other["cpus"] for other in running) + ticket["cpus"] > limits["cpus"]:
+        return "cpus"
+    reserved = sum(other["memory"] for other in running) + ticket["memory"]
+    if reserved > limits["memory"]:
+        return "reserved memory"
+    if host["available"] < reserved + limits["floor"]:
+        return "available memory"
+    if host["memory_stall"] >= MEMORY_STALL:
+        return "memory pressure"
+    if host["cpu_pressure"] is not None:
+        busy = host["cpu_pressure"] >= (CPU_PRESSURE_SHARED if running else CPU_PRESSURE_ALONE)
+    else:
+        busy = host["load"] >= (LOAD_PER_CORE_SHARED if running else LOAD_PER_CORE_ALONE)
+    return "cpu pressure" if busy else None
+
+
+def waiting_line(tickets, running, now):
+    used = {}
+    for ticket in running:
+        used[ticket["project"]] = used.get(ticket["project"], 0) + ticket["cpus"]
+
+    def rank(item):
+        name, ticket = item
+        aged = now - ticket["since"] >= AGED_SECONDS
+        return (not aged, 0 if aged else used.get(ticket["project"], 0), name)
+
+    fresh = [(name, ticket) for name, ticket in tickets.items() if ticket["state"] == "waiting" and now - ticket["seen"] < STALE_WAITER_SECONDS]
+    return sorted(fresh, key=rank)
+
+
+def chosen(tickets, limits, host, now):
+    running = [ticket for ticket in tickets.values() if ticket["state"] != "waiting"]
+    line = waiting_line(tickets, running, now)
+    candidates = line[:1] if running else line
+    return next((name for name, ticket in candidates if not blocker(ticket, running, limits, host)), None)
+
+
+def private(descriptor):
+    moved = fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 3)
+    os.close(descriptor)
+    return moved
+
+
+def write_ticket(descriptor, ticket):
+    payload = json.dumps(ticket).encode()
+    os.pwrite(descriptor, payload, 0)
+    os.ftruncate(descriptor, len(payload))
+
+
+TICKET_FIELDS = {"state", "project", "job", "step", "cpus", "memory", "exclusive", "since", "seen", "waiting_for"}
+
+
+class Queue:
+    def __init__(self, directory):
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.directory = directory
+        self.mutex = private(os.open(directory / "lock", os.O_RDWR | os.O_CREAT, 0o600))
+
+    @contextlib.contextmanager
+    def locked(self, check=lambda: None):
+        while True:
+            try:
+                fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                check()
+                time.sleep(0.01)
+        try:
+            yield
+        finally:
+            fcntl.flock(self.mutex, fcntl.LOCK_UN)
+
+    def path(self, name):
+        return self.directory / f"{name}.ticket"
+
+    def tickets(self):
+        found = {}
+        for path in sorted(self.directory.glob("*.ticket")):
+            try:
+                descriptor = os.open(path, os.O_RDONLY)
+            except FileNotFoundError:
+                continue
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                path.unlink(missing_ok=True)
+            except BlockingIOError:
+                ticket = json.loads(path.read_bytes())
+                if not isinstance(ticket, dict) or set(ticket) != TICKET_FIELDS:
+                    raise Refused(SCHEDULER_EXIT, "the queue holds a ticket this version cannot read")
+                found[path.stem] = ticket
+            finally:
+                os.close(descriptor)
+        return found
+
+    def add(self, ticket):
+        last = max((int(path.name.split("-")[0]) for path in self.directory.glob("*.ticket")), default=0)
+        name = f"{last + 1:012d}-{os.urandom(16).hex()}"
+        descriptor = private(os.open(self.path(name), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        write_ticket(descriptor, ticket)
+        return name, descriptor
+
+    def remove(self, name):
+        self.path(name).unlink(missing_ok=True)
+
+
+def carries(marker):
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as handle:
+                if marker in handle.read().split(b"\0"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def guard(directory, name, descriptor, reader, ticket):
+    try:
+        os.setsid()
+        for signum in (*CANCEL_SIGNALS, signal.SIGPIPE):
+            signal.signal(signum, signal.SIG_IGN)
+        null = os.open(os.devnull, os.O_RDWR)
+        for stream in (0, 1, 2):
+            os.dup2(null, stream)
+        low, high = sorted((descriptor, reader))
+        os.closerange(3, low)
+        os.closerange(low + 1, high)
+        os.closerange(high + 1, os.sysconf("SC_OPEN_MAX"))
+        if os.read(reader, 1) != b"D":
+            queue = Queue(directory)
+            with queue.locked():
+                write_ticket(descriptor, dict(ticket, state="orphaned", since=time.monotonic()))
+            quiet = 0
+            while quiet < 2:
+                time.sleep(ORPHAN_SCAN_SECONDS)
+                quiet = 0 if carries(f"{SLOT_VARIABLE}={name}".encode()) else quiet + 1
+            with queue.locked():
+                queue.remove(name)
+    finally:
+        os._exit(0)
+
+
+class Slot:
+    def __init__(self, queue, name, descriptor, ticket, waited):
+        self.queue = queue
+        self.token = name
+        self.waited = waited
+        self.descriptor = descriptor
+        reader, writer = os.pipe()
+        reader, self.writer = private(reader), private(writer)
+        previous = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        try:
+            child = os.fork()
+            if child == 0:
+                try:
+                    os.close(self.writer)
+                    if os.fork() == 0:
+                        guard(queue.directory, name, descriptor, reader, ticket)
+                except BaseException:
+                    os._exit(1)
+                os._exit(0)
+            if os.waitpid(child, 0)[1]:
+                raise Refused(SCHEDULER_EXIT, "cannot start the reservation guard")
+        finally:
+            signal.signal(signal.SIGCHLD, previous)
+            os.close(reader)
+
+    def release(self):
+        try:
+            with self.queue.locked():
+                self.queue.remove(self.token)
+            os.write(self.writer, b"D")
+            os.close(self.writer)
+            os.close(self.descriptor)
+        except OSError as error:
+            warn(f"reservation not released cleanly: {error.strerror}")
+
+
+def inside(queue, parent, wanted):
+    with queue.locked():
+        holder = queue.tickets().get(parent)
+    if holder is None or holder["state"] == "waiting":
+        return False
+    if wanted["cpus"] > holder["cpus"] or wanted["memory"] > holder["memory"] or wanted["exclusive"] > holder["exclusive"]:
+        raise Refused(2, "this nested reservation is larger than the enclosing one, raise the outer --cpus or --memory")
+    return True
+
+
+def wait_for_slot(queue, wanted, limits, labels, max_wait, received):
+    began = time.monotonic()
+    ticket = dict(labels, **wanted, state="waiting", since=began, seen=began, waiting_for="turn")
+
+    def check():
+        if received:
+            raise Cancelled(received[0])
+        if max_wait is not None and time.monotonic() - began > max_wait + 1:
+            raise Refused(MAX_WAIT_EXIT, "the queue stayed locked past --max-wait")
+
+    with queue.locked(check):
+        name, descriptor = queue.add(ticket)
+    noticed = False
+    try:
+        while True:
+            check()
+            with queue.locked(check):
+                tickets = queue.tickets()
+                now = time.monotonic()
+                ticket["seen"] = tickets[name]["seen"] = now
+                host = host_state(limits["cores"])
+                admitted = chosen(tickets, limits, host, now) == name
+                if admitted:
+                    ticket.update(state="running", since=now, waiting_for=None)
+                else:
+                    running = [other for other in tickets.values() if other["state"] != "waiting"]
+                    ticket["waiting_for"] = blocker(ticket, running, limits, host) or "turn"
+                write_ticket(descriptor, ticket)
+            if admitted:
+                return Slot(queue, name, descriptor, ticket, now - began)
+            waited = time.monotonic() - began
+            if max_wait is not None and waited >= max_wait:
+                raise Refused(MAX_WAIT_EXIT, f"not started: still waiting for {ticket['waiting_for']} after {max_wait:g} s")
+            if not noticed and waited >= NOTICE_SECONDS:
+                noticed = True
+                warn(f"waiting for {ticket['waiting_for']}, see ai-setup-ci status")
+            time.sleep(POLL_SECONDS if max_wait is None else min(POLL_SECONDS, max(0.0, max_wait - waited)))
+    except BaseException:
+        with queue.locked():
+            queue.remove(name)
+        os.close(descriptor)
+        raise
+
+
+def admit(options, environ):
+    if options.cpus is None and options.memory is None and not options.exclusive:
+        if options.max_wait is not None:
+            raise Refused(2, "--max-wait needs --cpus, --memory or --exclusive")
+        return None
+    if options.max_wait is not None and not 0 <= options.max_wait < math.inf:
+        raise Refused(2, "--max-wait must be zero or more seconds")
+    limits = capacity(environ)
+    wanted = reservation(options, limits)
+    queue = Queue(queue_dir(environ))
+    parent = environ.get(SLOT_VARIABLE, "")
+    if SLOT.fullmatch(parent) and inside(queue, parent, wanted):
+        return None
+    labels = {}
+    for kind in ("project", "job", "step"):
+        value = getattr(options, kind) or environ.get(f"AI_SETUP_CI_{kind.upper()}")
+        labels[kind] = value if value and safe(value) else None
+    received = []
+    previous = {
+        signum: signal.signal(signum, lambda number, _: received.append(number))
+        for signum in CANCEL_SIGNALS
+        if signal.getsignal(signum) != signal.SIG_IGN
+    }
+    try:
+        slot = wait_for_slot(queue, wanted, limits, labels, options.max_wait, received)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if received:
+        slot.release()
+        raise Cancelled(received[0])
+    return slot
+
+
+def admit_or_exit(options, environ):
+    try:
+        return admit(options, environ)
+    except Cancelled as cancelled:
+        exit_like(-cancelled.signum)
+    except Refused as refused:
+        print(f"ai-setup-ci: {refused}", file=sys.stderr)
+        sys.exit(refused.status)
+    except Exception as error:
+        print(f"ai-setup-ci: not started, the scheduler failed: {type(error).__name__}", file=sys.stderr)
+        sys.exit(SCHEDULER_EXIT)
+
+
+def cmd_status(options):
+    try:
+        limits = capacity(os.environ)
+        directory = queue_dir(os.environ)
+        tickets = {}
+        if directory.exists():
+            queue = Queue(directory)
+            with queue.locked():
+                tickets = queue.tickets()
+    except (Refused, OSError, ValueError) as error:
+        sys.exit(f"ai-setup-ci: cannot read the queue: {error if isinstance(error, Refused) else type(error).__name__}")
+    now = time.monotonic()
+    jobs = [
+        {
+            "state": ticket["state"],
+            "project": label("project", ticket["project"]),
+            "job": label("job", ticket["job"]),
+            "step": label("step", ticket["step"]),
+            "cpus": ticket["cpus"],
+            "memory_bytes": ticket["memory"],
+            "exclusive": ticket["exclusive"],
+            "seconds": round(max(0.0, now - ticket["since"]), 1),
+            "waiting_for": ticket["waiting_for"],
+        }
+        for _, ticket in sorted(tickets.items())
+    ]
+    if options.json:
+        print(json.dumps({"schema": SCHEMA, "cpu_budget": limits["cpus"], "memory_budget_bytes": limits["memory"], "jobs": jobs}, indent=2))
+        return
+    print(f"budget: {limits['cpus']} cpus, {limits['memory']} bytes of memory")
+    if not jobs:
+        print("no scheduled jobs")
+        return
+    columns = list(jobs[0])
+    print("\t".join(columns))
+    for job in jobs:
+        print("\t".join("-" if job[column] is None else str(job[column]) for column in columns))
+
+
 def job_run_id(environ, run_id):
     inherited = environ.get("AI_SETUP_CI_JOB_RUN")
     if inherited and RUN_ID.fullmatch(inherited):
@@ -619,13 +1051,19 @@ def cmd_run(options):
     raw_environ = original_environment()
     child_environ = dict(raw_environ)
     supervisor = None
+    environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
+    slot = admit_or_exit(options, environ)
+    if slot:
+        child_environ[SLOT_VARIABLE.encode()] = slot.token.encode()
     try:
-        environ = {os.fsdecode(k): os.fsdecode(v) for k, v in raw_environ.items()}
         record = identity(options, environ, os.urandom(16).hex())
         unavailable = {}
         started = time.time()
         record["started_at"] = round(started, 3)
         record["queue_seconds"] = queue_seconds(options, environ, started, record["depth"], unavailable)
+        if slot and unavailable.get("queue_seconds") in ("not_supplied", "nested_run"):
+            record["queue_seconds"] = round(slot.waited, 3)
+            del unavailable["queue_seconds"]
         child_environ[b"AI_SETUP_CI_JOB_RUN"] = record["job_run_id"].encode()
         child_environ[b"AI_SETUP_CI_PARENT"] = record["run_id"].encode()
         child_environ[b"AI_SETUP_CI_DEPTH"] = str(record["depth"] + 1).encode()
@@ -657,6 +1095,8 @@ def cmd_run(options):
             supervisor.release()
             run_unsupervised(command, child_environ, supervisor.received)
     status = supervisor.status
+    if slot:
+        slot.release()
     if supervisor.degraded:
         warn("metrics not recorded")
         exit_like(status)
@@ -911,8 +1351,15 @@ def parse(argv):
     run = commands.add_parser("run", help="run a command and record its metrics")
     for name in ("job", "step", "phase", "project", "queued-at"):
         run.add_argument(f"--{name}")
+    run.add_argument("--cpus", type=int, help="wait until this many CPUs of the host budget are free")
+    run.add_argument("--memory", help="wait until this much memory is free, such as 4G")
+    run.add_argument("--exclusive", action="store_true", help="wait until no other scheduled job runs")
+    run.add_argument("--max-wait", type=float, help=f"give up after this many seconds, exit {MAX_WAIT_EXIT}")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(handler=cmd_run)
+    status = commands.add_parser("status", help="show scheduled jobs that are running or waiting")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(handler=cmd_status)
     report = commands.add_parser("report", help="summarise locally recorded runs")
     report.add_argument("--days", type=int, default=7)
     report.add_argument("--json", action="store_true")
