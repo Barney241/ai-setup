@@ -1585,18 +1585,19 @@ class ModuleMatrixTests(unittest.TestCase):
             endpoint = row["endpoint"]
             expected = ENDPOINT_GRAMMAR[endpoint]
             self.assertEqual(ci.configured_endpoint(endpoint) is not None, expected, repr(endpoint))
-            self.assertEqual(row["implicit"]["timer"], expected, repr(endpoint))
-            self.assertEqual(row["implicit"]["warned"], not expected, repr(endpoint))
+            self.assertEqual(row["implicit"]["timer"], False, repr(endpoint))
+            self.assertEqual(row["implicit"]["warned"], False, repr(endpoint))
             self.assertEqual(row["forced"]["assertionsOk"], expected, repr(endpoint))
 
     def test_the_default_interface(self):
         scenarios = self.matrix()["scenarios"]
         default = "export --auto --max-age-days 14 --max-records 2000 --backfill-days 0"
-        for name in ("default", "explicitNull", "forced"):
+        for name in ("forced",):
             self.assertEqual((scenarios[name]["timer"], scenarios[name]["service"], scenarios[name]["arguments"], scenarios[name]["calendar"]), (True, True, default, "*:0/15"), name)
-        for name in ("optOut", "parentDisabled", "parentDisabledForced", "noEndpoint", "invalidEndpoint", "invalidEndpointOptOut"):
+        for name in ("default", "explicitFalse", "optOut", "parentDisabled", "parentDisabledForced", "noEndpoint", "noTelemetryDefault", "invalidEndpoint", "invalidEndpointOptOut"):
             self.assertEqual((scenarios[name]["timer"], scenarios[name]["service"]), (False, False), name)
-        self.assertTrue(scenarios["invalidEndpoint"]["warned"])
+        self.assertFalse(scenarios["invalidEndpoint"]["warned"])
+        self.assertTrue(scenarios["default"]["assertionsOk"])
         self.assertFalse(scenarios["noEndpointForced"]["assertionsOk"])
         self.assertFalse(scenarios["invalidEndpointForced"]["assertionsOk"])
         self.assertEqual(scenarios["custom"]["arguments"], "export --auto --max-age-days 3 --max-records 75 --backfill-days 2")

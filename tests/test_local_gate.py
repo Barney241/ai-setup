@@ -124,6 +124,7 @@ class Case(unittest.TestCase):
         }
         self.env = dict(
             clean,
+            AI_SETUP_LOCAL_GATE="on",
             AI_SETUP_CI_DIR=str(self.store),
             AI_SETUP_CI_QUEUE_DIR=str(self.tmp / "default-queue"),
             XDG_CACHE_HOME=str(self.tmp / "cache"),
@@ -156,7 +157,7 @@ class Case(unittest.TestCase):
         return [sys.executable, "-IS", str(self.gate_path(tree)), *args]
 
     def gate(self, *args, tree=None, env=None, **kwargs):
-        merged = dict(self.env, **(env or {}))
+        merged = {k: v for k, v in dict(self.env, **(env or {})).items() if v is not None}
         return subprocess.run(
             self.gate_argv(tree or self.tree, *args), env=merged, capture_output=True, text=True, timeout=60, **kwargs
         )
@@ -227,13 +228,13 @@ class RecordingTests(Case):
     def test_added_environment_is_only_the_ci_linkage_and_a_default_grace(self):
         script = "import os,json; print(json.dumps(sorted(k for k in os.environ if k.startswith('AI_SETUP_'))))"
         done = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script, env={"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"})
-        added = set(json.loads(done.stdout)) - {"AI_SETUP_CI_DIR", "AI_SETUP_CI_QUEUE_DIR", "AI_SETUP_LOCAL_GATE_SCHEDULE"}
+        added = set(json.loads(done.stdout)) - {"AI_SETUP_CI_DIR", "AI_SETUP_CI_QUEUE_DIR", "AI_SETUP_LOCAL_GATE", "AI_SETUP_LOCAL_GATE_SCHEDULE"}
         self.assertEqual(
             added, {"AI_SETUP_CI_JOB_RUN", "AI_SETUP_CI_PARENT", "AI_SETUP_CI_DEPTH", "AI_SETUP_CI_GRACE_SECONDS"}
         )
         reserved = self.gate("demo", "unit", "test", "--", sys.executable, "-c", script)
         self.assertEqual(
-            set(json.loads(reserved.stdout)) - {"AI_SETUP_CI_DIR", "AI_SETUP_CI_QUEUE_DIR"},
+            set(json.loads(reserved.stdout)) - {"AI_SETUP_CI_DIR", "AI_SETUP_CI_QUEUE_DIR", "AI_SETUP_LOCAL_GATE"},
             added | {"AI_SETUP_CI_SLOT"},
         )
 
@@ -543,6 +544,52 @@ class SchedulingTests(Case):
             done = self.gate("--exclusive", "demo", "bench", "test", "--", "sh", "-c", "exit 6", tree=tree, env=env)
             self.assertEqual(done.returncode, 6)
         self.assertEqual(self.stub_calls(), [])
+
+
+class OptInTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.stubbed = self.stub_tree()
+
+    def run_gate(self, value, *flags, tree=None):
+        env = {"AI_SETUP_LOCAL_GATE": value, "STUB_SCHEDULES": "1"}
+        script = f"open({str(self.marker())!r}, 'a').write('x')"
+        self.stub_log.unlink(missing_ok=True)
+        return self.gate(*flags, "demo", "unit", "test", "--", sys.executable, "-c", script, tree=tree or self.stubbed, env=env)
+
+    def test_anything_but_the_exact_word_on_runs_plainly_with_a_trusted_tool_installed(self):
+        for value in (None, "", "ON", "On", "1", "true", "yes", "enabled", "off", " on", "on ", "on on"):
+            with self.subTest(value=value):
+                self.marker().unlink(missing_ok=True)
+                done = self.run_gate(value)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.marker().read_text(), "x")
+                self.assertEqual(self.stub_calls(), [])
+                self.assertEqual(done.stderr, "")
+
+    def test_the_exact_word_on_schedules_and_records(self):
+        done = self.run_gate("on")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.stub_calls())
+
+    def test_a_manual_flag_keeps_its_contract_without_the_variable(self):
+        done = self.run_gate(None, "--cpus", "1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (call,) = self.stub_calls()
+        self.assertIn("--cpus", call["argv"])
+
+    def test_not_enabled_never_validates_labels_and_always_runs_the_command(self):
+        script = f"open({str(self.marker())!r}, 'a').write('x')"
+        for labels in (("bad label", "x", "nope"), ("a",), ()):
+            with self.subTest(labels=labels):
+                self.marker().unlink(missing_ok=True)
+                done = self.gate(*labels, "--", sys.executable, "-c", script, env={"AI_SETUP_LOCAL_GATE": None})
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(self.marker().read_text(), "x")
+
+    def test_no_installed_tool_and_not_enabled_is_silent(self):
+        done = self.run_gate(None, tree=self.make_tree(self.tmp / "bare"))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
 
 class AutomaticReservationTests(Case):

@@ -170,7 +170,7 @@ The telemetry dashboard has a "CI & Performance" page that reads `ai.ci_runs`. I
 ## Export
 
 `ai-setup-ci export` posts runs to the OTLP collector in `AI_SETUP_TELEMETRY_ENDPOINT` (or `--endpoint`) as log records: service `ai-setup`, body `ci_run`, one string attribute per non-null field, plus `host.name` (this machine's, or `--host`, which must be a host name and pass the same token filter as labels).
-`ai-setup-ci run` never touches the network, and sending is manual unless the timer described in [ci-export.md](ci-export.md) runs, which it does by default on hosts with a configured telemetry endpoint.
+`ai-setup-ci run` never touches the network, and sending is manual unless the timer described in [ci-export.md](ci-export.md) runs, which is off by default and runs only where `programs.ai-setup.ci.export.enable = true` is set explicitly.
 
 - Exported runs get an `.exported` marker and are skipped next time. `--all` resends them.
 - `ai.ci_runs` keeps one row per `run_id`, so a resend or a retry cannot double count.
