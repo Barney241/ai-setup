@@ -52,17 +52,29 @@ The wait is spent once: the time the budget probe takes is subtracted from the w
 
 ## Remote workers
 
-Off by default, and nothing in this repo knows a host. A machine with its own worker setup can let two of ai-setup's own test gates run elsewhere. All of this must hold:
+Off by default, and nothing in this repo knows a host or a private project. A machine with its own worker setup can let two of ai-setup's own test gates, and one gate it configures itself, run elsewhere. All of this must hold:
 
 - `AI_SETUP_LOCAL_GATE=on` and `AI_SETUP_CI_WORKERS` is not empty;
 - `/run/current-system/sw/bin/ci-worker-run` exists, is executable and passes the same trust check as `ai-setup-ci`;
-- the labels are project `ai-setup`, phase `test`, and the command is exactly `python3 -I -m unittest discover -s tests -p test_ci.py` or the same with `test_ci_admission.py`;
-- the working directory is the root of an ai-setup checkout, and every file the gate sends is a regular file, not a symlink;
+- phase `test`, and the working directory is the root of a git checkout;
+- the gate is one of the two built in or the configured one (below);
 - no `CI`, parent run, heavy gate, scheduling flag, `AI_SETUP_LOCAL_GATE_SCHEDULE=off`, `AI_SETUP_LOCAL_GATE_CPUS` or `AI_SETUP_LOCAL_GATE_MEMORY`.
 
 Anything else runs here as before. A command typed without `local-gate` is never routed.
 
-The helper calls `ci-worker-run --root ROOT --gate ai-setup-ci-unit|ai-setup-ci-admission --status-file PATH`. The client picks the worker, sends the gate's fixed files (including uncommitted changes) and writes one line to the status file: `dispatched` before the first request byte, or `prestart` when nothing ran.
+Built in: project `ai-setup`, command exactly `python3 -I -m unittest discover -s tests -p test_ci.py` or the same with `test_ci_admission.py`, in an ai-setup checkout where every file the gate sends is a regular file, not a symlink.
+
+Configured: the machine may name one more gate in `/etc/ai-setup/ci-gate.json`, read only after the two variables above enable routing:
+
+```json
+{ "project": "example", "gate": "example-unit", "argv": ["go", "-C", "tools/example", "test", "-count=1", "./..."] }
+```
+
+- The file must be owned by root, not group or world writable on any path hop, at most 4096 bytes, with exactly these three keys. Anything else is ignored without a warning.
+- The match is narrow: that project label, that argv item for item, and `GOWORK=off` in the environment. The argv is only compared, never executed from the file.
+- Whoever installs the file owns the gate: the client and the runner must know the same gate name, decide which files are sent and check them. When the client refuses the tree it reports `prestart` and the gate runs here.
+
+The helper calls `ci-worker-run --root ROOT --gate GATE --status-file PATH`. The client picks the worker, sends the gate's fixed files (including uncommitted changes) and writes one line to the status file: `dispatched` before the first request byte, or `prestart` when nothing ran.
 
 | Result | What happens |
 | --- | --- |

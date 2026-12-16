@@ -59,6 +59,10 @@ LOCAL_TEST = textwrap.dedent(
 )
 
 
+EXAMPLE = ("go", "-C", "tools/example", "test", "-count=1", "./...")
+EXAMPLE_GATE = {"project": "example", "gate": "example-unit", "argv": list(EXAMPLE)}
+
+
 class RemoteCase(Case):
     def setUp(self):
         super().setUp()
@@ -70,7 +74,15 @@ class RemoteCase(Case):
         source = helper.read_text()
         declared = 'REMOTE_CLIENT = "/run/current-system/sw/bin/ci-worker-run"'
         self.assertEqual(source.count(declared), 1)
-        helper.write_text(source.replace(declared, f"REMOTE_CLIENT = {str(self.client)!r}"))
+        self.gate_config = self.tmp / "etc" / "ci-gate.json"
+        self.gate_config.parent.mkdir()
+        source = source.replace(declared, f"REMOTE_CLIENT = {str(self.client)!r}")
+        configured = 'GATE_CONFIG = "/etc/ai-setup/ci-gate.json"'
+        self.assertEqual(source.count(configured), 1)
+        self.unowned = source.replace(configured, f"GATE_CONFIG = {str(self.gate_config)!r}")
+        owners = "ROOT_UIDS = (0, os.stat(os.sep).st_uid)"
+        self.assertEqual(source.count(owners), 1)
+        helper.write_text(self.unowned.replace(owners, f"ROOT_UIDS = ({os.getuid()},)"))
         self.checkout = self.tmp / "checkout"
         for name in FILES:
             path = self.checkout / name
@@ -204,6 +216,89 @@ class RoutingTests(RemoteCase):
         self.assert_local()
         self.client.unlink()
         self.assert_local()
+
+
+class ConfiguredGateTests(RemoteCase):
+    def setUp(self):
+        super().setUp()
+        stand_in = self.tmp / "path" / "go"
+        stand_in.parent.mkdir()
+        stand_in.write_text('#!/bin/sh\nprintf x >>"$LOCAL_LOG"\n')
+        stand_in.chmod(0o755)
+        self.env.update(PATH=f"{stand_in.parent}{os.pathsep}{self.env['PATH']}", GOWORK="off")
+        self.configure(EXAMPLE_GATE)
+
+    def configure(self, content):
+        self.gate_config.write_text(content if isinstance(content, str) else json.dumps(content))
+        self.gate_config.chmod(0o644)
+
+    def run_example(self, command=EXAMPLE, labels=("example", "unit", "test"), env=None):
+        return self.run_gate(command, labels=labels, env=env)
+
+    def assert_stays(self, **kwargs):
+        self.local_log.unlink(missing_ok=True)
+        done = self.run_example(**kwargs)
+        self.assertEqual(done.returncode, 0, (kwargs, done.stderr))
+        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1), (kwargs, done.stderr))
+
+    def test_the_configured_gate_goes_to_the_client_once(self):
+        done = self.run_example()
+        self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), done.stderr)
+        (call,) = self.dispatches()
+        self.assertEqual(call["argv"][:4], ["--root", str(self.checkout.resolve()), "--gate", "example-unit"])
+        self.assertEqual(self.local_runs(), 0)
+
+    def test_anything_but_the_exact_match_runs_here(self):
+        for kwargs in (
+            {"command": (*EXAMPLE, "-v")},
+            {"labels": ("other", "unit", "test")},
+            {"labels": ("example", "unit", "build")},
+            {"env": {"GOWORK": None}},
+            {"env": {"GOWORK": "auto"}},
+            {"env": {"AI_SETUP_CI_WORKERS": None}},
+        ):
+            with self.subTest(**kwargs):
+                self.assert_stays(**kwargs)
+
+    def test_only_the_root_of_a_checkout_matches(self):
+        (self.checkout / ".git").unlink()
+        self.assert_stays()
+
+    def test_a_config_that_is_not_exactly_right_is_ignored(self):
+        for content in (
+            "not json",
+            "[]",
+            "[" * 4000,
+            {**EXAMPLE_GATE, "extra": 1},
+            {"project": "example", "argv": list(EXAMPLE)},
+            {**EXAMPLE_GATE, "gate": "../other"},
+            {**EXAMPLE_GATE, "project": 1},
+            {**EXAMPLE_GATE, "argv": " ".join(EXAMPLE)},
+            {**EXAMPLE_GATE, "argv": []},
+            {**EXAMPLE_GATE, "argv": [*EXAMPLE, ""]},
+            json.dumps(EXAMPLE_GATE) + " " * 4096,
+        ):
+            with self.subTest(content=str(content)[:60]):
+                self.configure(content)
+                self.assert_stays()
+
+    def test_a_writable_or_missing_config_is_ignored(self):
+        self.gate_config.chmod(0o664)
+        self.assert_stays()
+        self.gate_config.unlink()
+        self.assert_stays()
+
+    def test_a_config_that_root_does_not_own_is_ignored(self):
+        if os.getuid() in (0, os.stat(os.sep).st_uid):
+            self.skipTest("this user owns the filesystem root")
+        self.gate_path().write_text(self.unowned)
+        self.assert_stays()
+
+    def test_the_config_is_compared_and_never_run(self):
+        witness = self.tmp / "witness"
+        self.configure({**EXAMPLE_GATE, "argv": ["touch", str(witness)]})
+        self.assert_stays()
+        self.assertFalse(witness.exists())
 
 
 class OnceOnlyTests(RemoteCase):

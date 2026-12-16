@@ -44,6 +44,9 @@ REMOTE_CLIENT = "/run/current-system/sw/bin/ci-worker-run"
 REMOTE_PROJECT = "ai-setup"
 REMOTE_PHASE = "test"
 CHECKOUT_FILE = "skills/prove/scripts/local-gate"
+GATE_CONFIG = "/etc/ai-setup/ci-gate.json"
+GATE_CONFIG_LIMIT = 4096
+ROOT_UIDS = (0, os.stat(os.sep).st_uid)
 PRESTART = b"prestart\n"
 DISPATCHED = b"dispatched\n"
 FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
@@ -413,6 +416,39 @@ def plain_file(root, name):
     return os.path.realpath(path) == path and os.path.isfile(path)
 
 
+def configured_gate():
+    real = trusted(GATE_CONFIG)
+    if real is None:
+        return None
+    try:
+        if os.stat(real).st_uid not in ROOT_UIDS:
+            return None
+        with open(real, "rb") as handle:
+            data = handle.read(GATE_CONFIG_LIMIT + 1)
+        config = json.loads(data.decode("utf-8")) if len(data) <= GATE_CONFIG_LIMIT else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(config, dict) or set(config) != {"project", "gate", "argv"}:
+        return None
+    labels, argv = (config["project"], config["gate"]), config["argv"]
+    if not all(isinstance(label, str) and LABEL.fullmatch(label) for label in labels):
+        return None
+    if not isinstance(argv, list) or not argv or not all(isinstance(part, str) and part for part in argv):
+        return None
+    return config["project"], config["gate"], tuple(argv)
+
+
+def matching_gate(environ, project, command, root):
+    if project == REMOTE_PROJECT and tuple(command) in REMOTE_GATES:
+        gate, files = REMOTE_GATES[tuple(command)]
+        return gate if all(plain_file(root, name) for name in (CHECKOUT_FILE, *files)) else None
+    configured = configured_gate()
+    if configured is None or environ.get("GOWORK") != "off":
+        return None
+    wanted_project, gate, argv = configured
+    return gate if (project, tuple(command)) == (wanted_project, argv) else None
+
+
 def remote_gate(environ, project, phase, command):
     if (
         environ.get(ENABLE_VARIABLE) != "on"
@@ -420,18 +456,18 @@ def remote_gate(environ, project, phase, command):
         or environ.get(SCHEDULE_VARIABLE, "").lower() in OFF_VALUES
         or environ.get(CPUS_VARIABLE)
         or environ.get(MEMORY_VARIABLE)
-        or project != REMOTE_PROJECT
         or phase != REMOTE_PHASE
-        or tuple(command) not in REMOTE_GATES
         or under_heavy_gate()
     ):
         return None
-    gate, files = REMOTE_GATES[tuple(command)]
     try:
         root = os.path.realpath(os.getcwd())
     except OSError:
         return None
-    if not os.path.exists(os.path.join(root, ".git")) or not all(plain_file(root, name) for name in (CHECKOUT_FILE, *files)):
+    if not os.path.exists(os.path.join(root, ".git")):
+        return None
+    gate = matching_gate(environ, project, command, root)
+    if gate is None:
         return None
     client = trusted(REMOTE_CLIENT)
     if client is None or not os.access(client, os.X_OK):
