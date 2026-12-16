@@ -69,12 +69,12 @@ then `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"
 Use the latest enabled Claude models. Set `target.providerInstanceId`,
 `target.model` and `target.options.effort` explicitly from capabilities.
 
-- Opus high for dependency bottlenecks, integration, shared contracts,
+- Opus medium for dependency bottlenecks, integration, shared contracts,
   migrations, auth, billing, concurrency, data integrity or uncertain design.
 - Sonnet high for other implementation and tests. Haiku for read-only scouts.
 - Check the returned provider, model and options against the ledger before
   approving edits. Pause a mismatch. If risk grows, stop edits and hand off
-  to Opus high with the current head, verified work and remaining plan.
+  to Opus medium with the current head, verified work and remaining plan.
 
 Honor user choices, required seats, fixed comparisons and provider limits.
 Report unavailable models or quota failures without retries or substitutions.

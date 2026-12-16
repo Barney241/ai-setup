@@ -42,7 +42,7 @@ Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (except
 ## Models, harnesses & asking
 
 Claude drives; other providers review only. Resolve model IDs via `orchestrator_capabilities` every time. Report missing/quota-failed seats; never substitute or retry in the same round.
-- **Main driver:** `claudeAgent` latest Opus (`high`; critical paths on Opus, other builds on Sonnet `high`)
+- **Main driver:** `claudeAgent` latest Opus (`medium`) for the lead and critical paths, Sonnet (`high`) for other builds
 - **Private work:** Use only destinations authorized for the material. When sharing private code, evidence or data with another host, provider or review service lacks authorization or is denied, skip that route across proof and review. Record missing coverage, continue locally and bundle any required decision at handoff. Never count local checks as independent approval.
 - **Sol reviewer:** `codex` latest GPT Sol (`reasoningEffort: high`)
 - **Council:** `claudeAgent` Opus (`low`), `codex` Sol (`high`), `antigravity` Neon (`high`)
