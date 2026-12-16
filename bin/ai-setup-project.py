@@ -3,6 +3,7 @@ import argparse
 import fnmatch
 import glob
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -45,6 +46,11 @@ VAULT_KEYS = {"refs": str, "token": str, "namespace": str}
 NAMESPACE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 BROKER_ENV = "AGENT_VAULT_BROKER"
 VAULT_STATUS_TIMEOUT = 15
+BROKER_CHECK_TIMEOUT = 50
+BROKER_PROXY_ROUTE_RE = re.compile(r"\(through the outer proxy ([^\s()]+)\)")
+HOSTNAME_RE = re.compile(r"(?=[A-Za-z0-9.-]{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+NUMERIC_HOST_RE = re.compile(r"[0-9.]+")
+PORT_RE = re.compile(r"[1-9][0-9]{0,4}")
 FLEET_KEYS = {"owners": list}
 HOST_KEYS = {"name": str, "os": str, "ssh": str, "projects": str}
 WALK_SKIP_NAMES = {"node_modules", "vendor", "target", "dist", "build", ".worktrees"}
@@ -950,30 +956,121 @@ def apply_broker_mapping(manifest, dest):
     say(f"  vault broker: agents launched in {directory} get namespace {namespace}")
 
 
-def broker_self_test():
+def valid_port(text):
+    return bool(PORT_RE.fullmatch(text)) and int(text) <= 65535
+
+
+def valid_proxy_host(host):
+    if host.startswith("[") and host.endswith("]"):
+        address = host[1:-1]
+        if "%" in address:
+            return False
+        try:
+            ipaddress.IPv6Address(address)
+        except ValueError:
+            return False
+        return True
+    if not HOSTNAME_RE.fullmatch(host):
+        return False
+    if NUMERIC_HOST_RE.fullmatch(host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return False
+    return True
+
+
+def valid_proxy_authority(authority):
+    host, separator, port = authority.rpartition(":")
+    return bool(separator) and valid_proxy_host(host) and valid_port(port)
+
+
+def broker_route(stdout, broker, namespace):
+    try:
+        text = stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    line = text[:-1] if text.endswith("\n") else text
+    if not line or any(char in line for char in "\r\n"):
+        return None
+    prefix = f"OK broker {broker} namespace {namespace} "
+    if not line.startswith(prefix):
+        return None
+    route = line[len(prefix):]
+    if route == "(directly)":
+        return "directly"
+    proxied = BROKER_PROXY_ROUTE_RE.fullmatch(route)
+    if proxied and valid_proxy_authority(proxied.group(1)):
+        return f"through the outer proxy {proxied.group(1)}"
+    return None
+
+
+def broker_check(manifest):
+    name, namespace = manifest["name"], vault_namespace(manifest)
+    failed = f"broker check for {name} (namespace {namespace}) failed"
+    broker = os.environ.get(BROKER_ENV)
+    if not broker:
+        raise ProjectError(f"{failed}: {BROKER_ENV} is not set; run the check from an agent session")
     binary = shutil.which("agent-vault")
-    if not binary or not os.environ.get(BROKER_ENV):
+    if not binary:
+        raise ProjectError(f"{failed}: agent-vault is not installed")
+    command = [binary, "agent", "broker", "--self-test", f"--expect-namespace={namespace}"]
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=BROKER_CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ProjectError(f"{failed}: no answer within {BROKER_CHECK_TIMEOUT}s") from None
+    except OSError:
+        raise ProjectError(f"{failed}: agent-vault could not be run") from None
+    if result.returncode != 0:
+        raise ProjectError(f"{failed}: agent-vault exited {result.returncode} (output withheld)")
+    if result.stderr:
+        raise ProjectError(f"{failed}: agent-vault wrote to stderr (output withheld)")
+    route = broker_route(result.stdout, broker, namespace)
+    if not route:
+        raise ProjectError(f"{failed}: unexpected answer from agent-vault (output withheld)")
+    return f"{broker} serves namespace {namespace} {route}"
+
+
+def broker_auto_check(manifest):
+    if not shutil.which("agent-vault") or not os.environ.get(BROKER_ENV):
         return
+    name = manifest["name"]
     if not os.environ.get("CLAUDECODE"):
-        say("  vault broker: self-test runs from an agent session (agent-vault agent broker --self-test)")
+        say(f"  vault broker: check from an agent session with 'ai-setup project broker {name} --check'")
         return
     try:
-        result = subprocess.run([binary, "agent", "broker", "--self-test"], capture_output=True, text=True, timeout=VAULT_STATUS_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        warn("vault broker self-test: no answer")
-        return
-    line = (result.stdout.strip() or result.stderr.strip() or f"exit {result.returncode}").splitlines()[-1]
-    (say if result.returncode == 0 else warn)(f"  vault broker self-test: {line}")
+        say(f"  vault broker check: {broker_check(manifest)}")
+    except ProjectError as error:
+        warn(str(error))
+
+
+def vault_manifest(manifests, name):
+    if name not in manifests:
+        raise ProjectError(f"no manifest named '{name}'")
+    manifest = manifests[name]
+    if not manifest.get("vault"):
+        raise ProjectError(f"{name} has no [vault] table")
+    return manifest
+
+
+def cmd_broker_check(args):
+    if args.all:
+        raise ProjectError("--check takes one project name, not --all")
+    if not args.name:
+        raise ProjectError("--check needs a project name")
+    manifest = vault_manifest(load_manifests(), args.name)
+    say(f"{manifest['name']}: vault broker {broker_check(manifest)}")
+    return 0
 
 
 def cmd_broker(args):
+    if args.check:
+        return cmd_broker_check(args)
     manifests = load_manifests()
     if args.all:
         chosen = [m for m in manifests.values() if m.get("vault") and (project_dest(m) / ".git").exists()]
     elif args.name in manifests:
-        chosen = [manifests[args.name]]
-        if not chosen[0].get("vault"):
-            raise ProjectError(f"{args.name} has no [vault] table")
+        chosen = [vault_manifest(manifests, args.name)]
     else:
         raise ProjectError("name a project or pass --all")
     for manifest in chosen:
@@ -982,7 +1079,11 @@ def cmd_broker(args):
             raise ProjectError(f"{manifest['name']} has no checkout at {dest}; run 'ai-setup project up {manifest['name']}'")
         say(f"{manifest['name']} -> {dest}")
         apply_broker_mapping(manifest, dest)
-    broker_self_test()
+    if args.all:
+        if chosen:
+            say("  vault broker: check each project with 'ai-setup project broker <name> --check'")
+    else:
+        broker_auto_check(chosen[0])
     return 0
 
 
@@ -2038,6 +2139,7 @@ def build_parser():
     broker = sub.add_parser("broker", allow_abbrev=False, help="map the checkout to its vault namespace in the agent-vault broker config")
     broker.add_argument("name", nargs="?")
     broker.add_argument("--all", action="store_true", help="every project with a [vault] table and a checkout here")
+    broker.add_argument("--check", action="store_true", help="read-only: ask the broker to prove it serves the named project's namespace")
     for remote_capable in (up, resume, status, park):
         remote_capable.add_argument("--host", help="run this on a fleet.toml host over ssh")
     return parser
