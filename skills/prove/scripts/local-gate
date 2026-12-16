@@ -8,11 +8,13 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 PHASES = ("setup", "build", "test", "lint", "package", "deploy", "other")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RUN_ID = re.compile(r"[0-9a-f]{32}")
+RECORD_NAME = re.compile(r"[0-9a-f]{32}\.json")
 USAGE = (
     "usage: local-gate [--cpus N] [--memory SIZE] [--exclusive] [--max-wait SECONDS] "
     "PROJECT JOB PHASE -- COMMAND [ARGS...]"
@@ -37,6 +39,24 @@ SIZE = re.compile(r"([1-9][0-9]{0,14})([KMG]?)")
 HEAVY_GATE_NAME = "heavy-gate.sh"
 ANCESTOR_DEPTH = 24
 SHELLS = ("bash", "sh", "dash", "zsh")
+WORKERS_VARIABLE = "AI_SETUP_CI_WORKERS"
+REMOTE_CLIENT = "/run/current-system/sw/bin/ci-worker-run"
+REMOTE_PROJECT = "ai-setup"
+REMOTE_PHASE = "test"
+CHECKOUT_FILE = "skills/prove/scripts/local-gate"
+PRESTART = b"prestart\n"
+DISPATCHED = b"dispatched\n"
+FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+REMOTE_GATES = {
+    ("python3", "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "test_ci.py"): (
+        "ai-setup-ci-unit",
+        ("bin/ai-setup-ci", "tests/test_ci.py", "tests/ci/runs.json", "telemetry/schema.sql", "telemetry/reports/ci.sql"),
+    ),
+    ("python3", "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "test_ci_admission.py"): (
+        "ai-setup-ci-admission",
+        ("bin/ai-setup-ci", "tests/test_ci_admission.py"),
+    ),
+}
 
 
 def say(message):
@@ -376,9 +396,165 @@ def schedules(tool, scheduling):
     return done.returncode == 0 and wanted <= advertised and "--max-wait" in advertised
 
 
+def unchanged(tool, probed):
+    try:
+        return identity(tool) == probed and trusted(tool) == tool
+    except OSError:
+        return False
+
+
 def refuse_unscheduled(reason):
     say(f"scheduling was requested but {reason}; the command was not started")
     sys.exit(SCHEDULER_EXIT)
+
+
+def plain_file(root, name):
+    path = os.path.join(root, name)
+    return os.path.realpath(path) == path and os.path.isfile(path)
+
+
+def remote_gate(environ, project, phase, command):
+    if (
+        environ.get(ENABLE_VARIABLE) != "on"
+        or not environ.get(WORKERS_VARIABLE, "").strip()
+        or environ.get(SCHEDULE_VARIABLE, "").lower() in OFF_VALUES
+        or environ.get(CPUS_VARIABLE)
+        or environ.get(MEMORY_VARIABLE)
+        or project != REMOTE_PROJECT
+        or phase != REMOTE_PHASE
+        or tuple(command) not in REMOTE_GATES
+        or under_heavy_gate()
+    ):
+        return None
+    gate, files = REMOTE_GATES[tuple(command)]
+    try:
+        root = os.path.realpath(os.getcwd())
+    except OSError:
+        return None
+    if not os.path.exists(os.path.join(root, ".git")) or not all(plain_file(root, name) for name in (CHECKOUT_FILE, *files)):
+        return None
+    client = trusted(REMOTE_CLIENT)
+    if client is None or not os.access(client, os.X_OK):
+        return None
+    return client, root, gate
+
+
+def read_marker(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(64)
+    except OSError:
+        return None
+
+
+def supervise_remote(argv, environ):
+    received = []
+    child = []
+
+    def forward(number, frame):
+        received.append(number)
+        if child:
+            child[0].send_signal(number)
+
+    previous = {
+        number: signal.signal(number, forward)
+        for number in FORWARDED_SIGNALS
+        if signal.getsignal(number) != signal.SIG_IGN
+    }
+    try:
+        process = subprocess.Popen(argv, env=environ, close_fds=False)
+        child.append(process)
+        for number in list(received):
+            process.send_signal(number)
+        status = process.wait()
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    return status, received[0] if received else None
+
+
+def exit_like(status):
+    if status >= 0:
+        sys.exit(status)
+    try:
+        if -status != signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
+        os.kill(os.getpid(), -status)
+    except (OSError, ValueError):
+        pass
+    sys.exit(128 - status)
+
+
+def spool_directory(environ):
+    explicit = environ.get("AI_SETUP_CI_DIR")
+    if explicit:
+        return explicit
+    state = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local/state")
+    return os.path.join(state, "ai-setup", "ci")
+
+
+def publish_record(source, target, name):
+    partial = os.path.join(target, f".{name}.publish")
+    with open(os.path.join(source, name), "rb") as handle:
+        data = handle.read()
+    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(partial, os.path.join(target, name))
+    finally:
+        if os.path.lexists(partial):
+            os.unlink(partial)
+
+
+def publish_records(source, environ):
+    try:
+        names = [name for name in os.listdir(source) if RECORD_NAME.fullmatch(name)]
+        if not names:
+            return
+        target = spool_directory(environ)
+        os.makedirs(target, mode=0o700, exist_ok=True)
+        for name in names:
+            publish_record(source, target, name)
+    except OSError:
+        say("the metrics record of the remote run could not be saved")
+
+
+def run_remote(tool, remote, project, job, phase, environ):
+    client, root, gate = remote
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="local-gate-")
+        marker = os.path.join(scratch.name, "status")
+        spool = os.path.join(scratch.name, "spool")
+        os.mkdir(spool, 0o700)
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return
+    with scratch:
+        argv = [
+            *interpreter(), tool, "run",
+            "--project", project, "--job", job, "--step", "remote", "--phase", phase,
+            "--", client, "--root", root, "--gate", gate, "--status-file", marker,
+        ]
+        restore_defaults()
+        try:
+            status, interrupted = supervise_remote(argv, dict(environ, AI_SETUP_CI_DIR=spool))
+        except OSError:
+            return
+        outcome = read_marker(marker)
+        if interrupted is not None or outcome != PRESTART:
+            publish_records(spool, environ)
+    if interrupted is not None:
+        exit_like(status or -interrupted)
+    if outcome == PRESTART:
+        say("no remote worker took the job, running it here")
+        return
+    if outcome != DISPATCHED and status == 0:
+        say("the remote client reported no dispatch, so the result is not trusted; not running it again")
+        sys.exit(SCHEDULER_EXIT)
+    exit_like(status)
 
 
 def not_opted_in_command(arguments, environ):
@@ -412,11 +588,14 @@ def main(arguments, own_path):
     if scheduling and not schedules(tool, scheduling):
         refuse_unscheduled("this ai-setup-ci cannot schedule")
     explicit = bool(scheduling)
-    if not explicit:
-        scheduling = automatic_reservation(environ, phase, tool)
     launch_environ = dict(environ)
     if GRACE_VARIABLE not in launch_environ:
         launch_environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
+    if not explicit:
+        remote = remote_gate(environ, project, phase, command)
+        if remote and unchanged(tool, probed) and trusted(remote[0]) == remote[0]:
+            run_remote(tool, remote, project, job, phase, launch_environ)
+        scheduling = automatic_reservation(environ, phase, tool)
     argv = [
         *interpreter(), tool, "run",
         "--project", project, "--job", job, "--step", job, "--phase", phase,
