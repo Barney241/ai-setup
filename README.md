@@ -22,7 +22,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `full-stop` | "full stop" | Same as `full-send`, but stops when the PR is ready for you to merge. |
 | `orch` | "orch", `/orch` | This session leads: it splits an epic into tasks, runs each in its own T3 child session and worktree, approves their plans, steers and verifies them, and stays small. |
 | `noop` | "noop", `/noop` | Opens the PR with no local gates, reviews, ticket or watching. Never merges. |
-| `sol-loop` | "sol loop" / "soul loop" | GPT Sol reviews the change in a loop until both agree. 3 rounds, 5 for security or data loss. |
+| `sol-loop` | "sol loop" / "soul loop" | GPT Sol reviews correctness, failure paths and final integration in three rounds. |
 | `council` | "council" | Claude Opus, GPT Sol and Gemini Neon review; loops until they agree; scores go in the PR. |
 | `review-pr` | "review pr", PR links | Council reviews PRs; findings shown first, then posted as one inline comment per finding on the affected lines. |
 | `review-inbox` | "review inbox", scheduled | Reviews every PR waiting on you that is new or changed, posts actionable findings, DMs xtad authors on Slack, and lists the clean PRs ready for you to approve. |

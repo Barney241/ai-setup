@@ -108,7 +108,7 @@ Fix or report it. Share absolute paths and attach images to the PR when possible
 Keep the proof in `/tmp/claude/<worktree>/proof/` (never committed), in the
 layout `proof-check` reads:
 
-- `request.md`: the user's request, verbatim.
+- `request.md`: the request and relevant ticket criteria, with sensitive data redacted.
 - `NN-<slug>.txt` per claim, first line `claim: <C-id> base: <sha> head: <sha>`
   (full SHAs; re-run after every new commit), then the command and its output
   on base (or with the fix reverted) and on head.

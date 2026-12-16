@@ -17,20 +17,12 @@ each PR ends at full-stop's gate.
 If a project rule keeps edits out of child sessions, show the user the rule and
 ask before the first dispatch. Without T3's `delegate_task`, say so and stop.
 
-## Stay small
+## Lead ownership
 
-You do not edit project files, run gates, read diffs or CI logs, or explore
-code; those are child tasks. You may read:
-
-- the ledger, the ticket or spec, and child reports
-- `pull_request_read`, and `git log --oneline` or `git diff --stat` of a child
-  branch
-- a child's recent messages: `t3_thread_read` with `limit: 5` and
-  `maxCharsPerItem: 500`
-
-If you need to know how the code works before you can plan, send a scout: one
-`delegate_task` with `role: "research"`, sized as in Dispatch, that answers
-your questions in under 40 lines. The same goes for a failure you cannot place.
+You own design, integration and code quality. Read the repo rules, relevant
+callers, implementations and tests yourself. Inspect focused diffs and failure
+logs as needed. Keep bulky output out of the ledger. Delegate edits and gate
+execution. Use a read-only scout for bounded questions when exploration is large.
 
 ## 1. Plan
 
@@ -41,6 +33,13 @@ files or `dir/`, no globs), and what it depends on. Two
 tasks that write the same paths, migrations or generated code run one after the
 other. Work that is one PR is one task: do not split it to look busy. If the
 whole request is one small task, say so and do it without children.
+
+Before dispatch, write the implementation plan for each task. Name files and
+symbols, ordered changes, contracts to preserve, edge cases, failure handling
+and integration order. Identify existing patterns to reuse and unnecessary
+abstractions to avoid. Map each criterion to a test or live check, command,
+expected result and required evidence. Identify the critical path and record
+the chosen model, effort and reason in the ledger.
 
 Show the user the plan with `send_to_user`. Continue unless a choice changes the
 result or a repo step needs approval (a new ticket): settle those in one
@@ -68,8 +67,16 @@ Use a command when it suffices. Otherwise call `orchestrator_capabilities` once,
 then `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"`
 (shared for scouts) and explicit target ID/options. Max three builds, two with heavy gates.
 
-Pick the smallest capable model. Use Haiku for scouts and simple tasks, Sonnet
-for builds, Opus only for demonstrated need at minimum sufficient effort.
+Use the latest enabled Claude models. Set `target.providerInstanceId`,
+`target.model` and `target.options.effort` explicitly from capabilities.
+
+- Opus medium for dependency bottlenecks, integration, shared contracts,
+  migrations, auth, billing, concurrency, data integrity or uncertain design.
+- Sonnet high for other implementation and tests. Haiku for read-only scouts.
+- Check the returned provider, model and options against the ledger before
+  approving edits. Pause a mismatch. If risk grows, stop edits and hand off
+  to Opus medium with the current head, verified work and remaining plan.
+
 Honor user choices, required seats, fixed comparisons and provider limits.
 Report unavailable models or quota failures without retries or substitutions.
 
@@ -80,11 +87,16 @@ and keep the exact first line below to activate child hooks.
 [ai-setup:orch-child v1]
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
-Goal of the epic: <one sentence>
+Goal of the epic: <one sentence>. Mode: <delivery and verification modes>.
+Review BDD and plans internally for full stop and full send. Route unresolved
+product decisions to the lead. Only the lead can approve gate 1.
 Your task: <task>. Done when: <C1.. criteria>. Base: <sha>. Proof: /tmp/claude/<slug>/proof/.
 Commit, then prove on that head: one file per C-id, `diff.patch` rewritten after
 every later commit. Your lead runs lead-check at DONE.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
+Implementation: <ordered changes by file and symbol, interfaces, invariants and patterns to reuse>.
+Handle: <edge cases, failures, integration constraints, quality requirements>.
+Verify: <per C-id commands, negatives, expected results and evidence>.
 Already decided: <decisions>. Ticket: <id or none>.
 Start: git fetch origin && git switch -c <branch> <Base sha or sibling branch>
 Follow AGENTS.md and .agents/ai-setup.md, including the checks, live
@@ -97,19 +109,21 @@ BLOCKED <task>; last good step; blocker; attempts; impact; recommended next step
 Continue unaffected work after the reply. Exclude red tests you are fixing.
 Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
-GATE 1: read the code, then end your turn with PLAN and a plan of 15 lines or
-fewer: approach, files, tests, how you will prove it, risks. Edit nothing yet.
-GATE 2: once approved, build it, prove it, get it reviewed, open the PR, tear
+GATE 1: check the lead plan against the code. End with PLAN, confirming the
+paths and checks and flagging conflicts, missing cases and risks. No edits yet.
+GATE 2: start immediately unless gate 1 is pending. Build, prove, review, open the PR, tear
 down what you started, and end your turn with:
 DONE or BLOCKED; what changed (3 lines); proof: command and observed result;
-review outcome; deviations from the plan; found.
+review rounds and heads, verdicts, open items and evidence path; deviations; found.
 Every turn ends with PLAN, DONE or BLOCKED, unless it only waits on your own
 delegates. Your lead sees nothing else.
 Last line, if there is a PR: PR <url>, head <sha>, checks and reviews <state>
 Every report: 30 lines or fewer, no diffs, no logs.
 ```
 
-Drop gate 1 only for mechanical tasks: it is where drift is cheapest to stop.
+Send the complete brief for every build. Include gate 1 only when design,
+interfaces or dependencies remain uncertain. With a settled plan, omit gate 1
+and start gate 2 immediately. Scouts get only a read-only question.
 After dispatch, end your turn.
 
 ## 3. Lead
@@ -118,8 +132,8 @@ T3 wakes you. Never poll, sleep or wait on a child.
 
 | Wake | Do |
 |---|---|
-| Plan from gate 1 | Check it against the goal, the criteria and the other tasks. Reply "approved", or say what to change. |
-| Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Otherwise ask the user first. Record the decision and send it to every child it affects. |
+| Plan from gate 1 | Check paths, interfaces, failure cases and tests against the plan and siblings. Resolve deviations and send corrections before approving edits. |
+| Child asks a question | Read and answer it with `t3_pending_request`, when the plan, the ledger or the repo's rules settle it. Resolve implementation choices yourself. Bundle only decisions requiring the user. Record the decision and send it to every child it affects. |
 | Child reports DONE | Verify, below. |
 | BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
 | BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
@@ -159,11 +173,16 @@ A report is a claim. Before a task counts as done:
    pull_request_read> --owns <ledger Owns> --ids <ledger C-ids> --proof <ledger Proof>`, base from the
    ledger. Never take input from the child's report. FAILs go
    back to the child. Facts only, not intent. Skip for research and `noop`.
-2. Unless the task is mechanical, a fresh read-only reviewer child checks the PR
-   against the criteria under the `precision-review` contract, without seeing
-   the builder's report. It returns APPROVE or numbered findings. Skip it if the
-   repo's pre-PR review, `sol-loop` or `council` already covered this head.
-3. Real findings go back to the builder. After three rounds, the user decides.
+2. Apply the global Review rounds policy to the PR head. Count the
+   builder's completed rounds once. For missing rounds use the corresponding
+   focus and the `precision-review` contract with an authorized reviewer,
+   or review locally for Light. Report unavailable independent coverage.
+3. Personally inspect the final diff and tests against the plan. Check
+   correctness, simplicity, error handling, compatibility and test strength.
+   Send concrete findings and required checks to the owner together. Inspect
+   fixes and refresh head evidence. Count existing review rounds toward the
+   same budget. Record your verdict, final head, checks inspected and unresolved
+   risks in the ledger. Never restart review at handoff or approve unresolved gaps.
 
 Then call `watch_pull_request` with the PR's `url` from this thread, because
 children cannot. Use `until: "merged"` only under full send. `babysit-pr`, or

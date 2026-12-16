@@ -17,7 +17,7 @@ assertions get deleted and gates get faked.
 
 `prove` leaves one folder, `/tmp/claude/<worktree>/proof/`:
 
-- `request.md`: the user's request, verbatim, with any ticket text.
+- `request.md`: the request and relevant ticket criteria, with sensitive data redacted.
 - One file per claim, `NN-<slug>.txt`, headed `claim: <C-id> base: <sha> head:
   <sha>` as in `prove`, then the command and its output on base (or with the fix
   reverted) and on head. A claim with no base run says why.
@@ -30,6 +30,12 @@ assertions get deleted and gates get faked.
   Do not edit the tree while the checker runs.
 
 ## 2. Start the checker
+
+Use the global review and test authorization. Keep evidence scoped to the
+task and remove secrets and customer records before sharing it. A denial,
+quota failure, timeout or setup error is not a verdict or a consumed attempt.
+Resolve setup issues locally. Report unavailable coverage and respect provider
+limits. Never count the builder's checks as independent proof.
 
 Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
 path) without `--final` (works on uncommitted work: scope and base only). In T3, call
@@ -70,11 +76,17 @@ Wait for the notice. Do not poll. A timeout or error is not a pass.
 ## 3. Act on the verdict
 
 - **PROVEN:** go to review.
-- **GAPS / FAIL:** fix the code or add the missing proof, then start a fresh
-  `delegate_task` with the same brief plus `Previous verdict:` and the open
-  ids. Two re-checks at most, then ask the user (2-3 lines per side).
-- Never argue a gap away in the PR. Accepted unproven items go under
-  **Not proven**, with the reason.
+- **GAPS / FAIL:** the lead reproduces findings, fixes real defects and adds
+  missing evidence together. Re-run affected tests before a fresh checker.
+  Send the brief, previous verdict, open ids and changed paths. Verify fixes
+  and affected claims. Retain unaffected evidence with its original revision.
+- Count the initial verdict and up to two re-checks per task across commits
+  and handoffs. Record the head, verdict and open claims after each. On
+  unchanged findings or exhaustion, the lead compares each claim with the
+  request and observed results. Resolve factual disagreements with evidence,
+  finish feasible fixes and report remaining gaps under **Not proven**.
+  Never ask for another proof attempt or promote a prior verdict to a new head.
+  Escalate only a genuine product decision or a required merge exception.
 
 Record the result as one line for the report:
 
