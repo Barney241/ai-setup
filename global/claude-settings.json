@@ -1,7 +1,10 @@
 {
   "model": "sonnet",
-  "effortLevel": "high",
+  "effortLevel": "medium",
   "modelSettings": {
+    "claude-sonnet-5-5": {
+      "effortLevel": "high"
+    },
     "claude-fable-5-1": {
       "effortLevel": "high"
     },

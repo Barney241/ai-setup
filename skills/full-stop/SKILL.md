@@ -19,6 +19,13 @@ plus commit, push, rebase/sync, and `--force-with-lease` on this task's branch
 the default branch, bypass branch protection, or delegate those actions.
 Disable existing auto-merge before starting and check again before each push.
 
+## Planning
+
+In a direct build or an Orch task, review the implementation plan and any
+BDD scenarios internally. Use focused review for risky changes, fix gaps and proceed
+without waiting for plan or BDD sign-off. Preserve an explicit Plan stop,
+material product decisions and permissions outside this task.
+
 ## Workflow
 
 Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
@@ -30,9 +37,9 @@ Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
    it) and keep its evidence folder.
 3. **Proof check** with `proof-check`: another provider re-runs the proof
    from the request alone. Fix its gaps before review.
-4. **Review** with the repo's review skill or `sol-loop` (`council` if requested
-   or touching risk paths). Skip only for trivial format/rename/doc diffs (<30L,
-   no risk paths).
+4. **Review** under the global Review rounds policy. Use local passes for
+   Light. Otherwise use the repo review skill or `sol-loop` (`council` if
+   requested or touching migrations, auth, billing or wire contracts).
 5. **Open the PR** with `open-pr` (else `file-pr`). The body follows the global
    PR description format, with the `prove` Report block. Do not re-run
    `prove`, `proof-check` or review if already green on this exact HEAD.

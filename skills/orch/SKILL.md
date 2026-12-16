@@ -36,7 +36,8 @@ whole request is one small task, say so and do it without children.
 
 Before dispatch, write the implementation plan for each task. Name files and
 symbols, ordered changes, contracts to preserve, edge cases, failure handling
-and integration order. Map each criterion to a test or live check, command,
+and integration order. Identify existing patterns to reuse and unnecessary
+abstractions to avoid. Map each criterion to a test or live check, command,
 expected result and required evidence. Identify the critical path and record
 the chosen model, effort and reason in the ledger.
 
@@ -86,12 +87,14 @@ and keep the exact first line below to activate child hooks.
 [ai-setup:orch-child v1]
 You are a child session led by the thread that started you. The user approved
 child sessions making edits: this worktree is yours, and you make its edits.
-Goal of the epic: <one sentence>
+Goal of the epic: <one sentence>. Mode: <delivery and verification modes>.
+Review BDD and plans internally for full stop and full send. Route unresolved
+product decisions to the lead. Only the lead can approve gate 1.
 Your task: <task>. Done when: <C1.. criteria>. Base: <sha>. Proof: /tmp/claude/<slug>/proof/.
 Commit, then prove on that head: one file per C-id, `diff.patch` rewritten after
 every later commit. Your lead runs lead-check at DONE.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
-Implementation: <ordered changes by file and symbol, interfaces and invariants>.
+Implementation: <ordered changes by file and symbol, interfaces, invariants and patterns to reuse>.
 Handle: <edge cases, failures, integration constraints, quality requirements>.
 Verify: <per C-id commands, negatives, expected results and evidence>.
 Already decided: <decisions>. Ticket: <id or none>.
@@ -108,17 +111,19 @@ Never merge, enable auto-merge or watch a PR. If a skill says to watch or
 babysit, stop there: your lead does it.
 GATE 1: check the lead plan against the code. End with PLAN, confirming the
 paths and checks and flagging conflicts, missing cases and risks. No edits yet.
-GATE 2: once approved, build it, prove it, get it reviewed, open the PR, tear
+GATE 2: start immediately unless gate 1 is pending. Build, prove, review, open the PR, tear
 down what you started, and end your turn with:
 DONE or BLOCKED; what changed (3 lines); proof: command and observed result;
-review outcome; deviations from the plan; found.
+review rounds and heads, verdicts, open items and evidence path; deviations; found.
 Every turn ends with PLAN, DONE or BLOCKED, unless it only waits on your own
 delegates. Your lead sees nothing else.
 Last line, if there is a PR: PR <url>, head <sha>, checks and reviews <state>
 Every report: 30 lines or fewer, no diffs, no logs.
 ```
 
-Keep gate 1 for every build. Scouts get a read-only question without the build brief.
+Send the complete brief for every build. Include gate 1 only when design,
+interfaces or dependencies remain uncertain. With a settled plan, omit gate 1
+and start gate 2 immediately. Scouts get only a read-only question.
 After dispatch, end your turn.
 
 ## 3. Lead
@@ -168,16 +173,16 @@ A report is a claim. Before a task counts as done:
    pull_request_read> --owns <ledger Owns> --ids <ledger C-ids> --proof <ledger Proof>`, base from the
    ledger. Never take input from the child's report. FAILs go
    back to the child. Facts only, not intent. Skip for research and `noop`.
-2. Unless the task is mechanical, an authorized read-only reviewer checks the PR
-   against the criteria under the `precision-review` contract, without seeing
-   the builder's report. It returns APPROVE or numbered findings. Skip it if the
-   repo's pre-PR review, `sol-loop` or `council` already covered this head, or
-   the review budget is spent. Record any missing coverage.
+2. Apply the global Review rounds policy to the PR head. Count the
+   builder's completed rounds once. For missing rounds use the corresponding
+   focus and the `precision-review` contract with an authorized reviewer,
+   or review locally for Light. Report unavailable independent coverage.
 3. Personally inspect the final diff and tests against the plan. Check
    correctness, simplicity, error handling, compatibility and test strength.
    Send concrete findings and required checks to the owner together. Inspect
    fixes and refresh head evidence. Count existing review rounds toward the
-   same budget. Never start another loop at handoff or approve unresolved gaps.
+   same budget. Record your verdict, final head, checks inspected and unresolved
+   risks in the ledger. Never restart review at handoff or approve unresolved gaps.
 
 Then call `watch_pull_request` with the PR's `url` from this thread, because
 children cannot. Use `until: "merged"` only under full send. `babysit-pr`, or
