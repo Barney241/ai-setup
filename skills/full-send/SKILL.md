@@ -51,8 +51,7 @@ Repo settings (base branch, checks, gating bots, merge method) come from
 1. **Finish the change.** Complete the goal with the smallest change that works.
    Create a branch first if on the default branch.
 2. **Prove it.** Load `prove` with the Skill tool (do not work from memory of
-   it) for every change you made, and keep its evidence folder. Ask if you
-   cannot prove it.
+   it) for every change you made, and keep its evidence folder. Record gaps for the merge gate.
 3. **Proof check** with `proof-check`: another provider re-runs the proof
    from the request alone. Fix its gaps before review.
 4. **Get feedback.** Skip review only for trivial format/rename/doc-only diffs
@@ -93,7 +92,8 @@ Full confidence means all of these are true on the latest commit:
 
 - Your proof covers every change in the diff, and the proof check is PROVEN,
   skipped under its own skip rule, or the user accepted the remaining gaps
-  (asked via `AskUserQuestion` once the re-checks ran out). A written reason
+  (bundle outstanding gaps in one decision before merge, never ask for
+  another attempt). A written reason
   alone does not pass this gate.
 - Required checks are green.
 - Review bots have finished, and each finding is fixed or dismissed with a

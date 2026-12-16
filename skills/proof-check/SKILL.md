@@ -31,6 +31,11 @@ assertions get deleted and gates get faked.
 
 ## 2. Start the checker
 
+Before dispatch, check authorization for the request, checkout and evidence.
+If the provider is unavailable, unauthorized, denied or out of quota, record
+`not run` with the reason and continue local verification. Do not retry
+through another route or ask per seat.
+
 Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
 path) without `--final` (works on uncommitted work: scope and base only). In T3, call
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
@@ -70,9 +75,14 @@ Wait for the notice. Do not poll. A timeout or error is not a pass.
 ## 3. Act on the verdict
 
 - **PROVEN:** go to review.
-- **GAPS / FAIL:** fix the code or add the missing proof, then start a fresh
-  `delegate_task` with the same brief plus `Previous verdict:` and the open
-  ids. Two re-checks at most, then ask the user (2-3 lines per side).
+- **GAPS / FAIL:** consolidate findings, fix and re-run locally. Send one fresh
+  checker the brief, previous verdict, open ids and changed paths. Focus on
+  those claims and regressions in the fixes. Preserve unaffected evidence.
+- Allow a second re-check only with new evidence or a material fix. Stop on
+  repeated unchanged gaps. After two re-checks, finish feasible fixes and
+  tests locally. Report the last independent verdict, head and any unverified
+  changes. Never ask for extra attempts or reset the count on each commit.
+  Ask once at handoff only if a real decision or merge gate remains.
 - Never argue a gap away in the PR. Accepted unproven items go under
   **Not proven**, with the reason.
 

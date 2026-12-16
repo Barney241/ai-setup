@@ -46,8 +46,9 @@ Read repo specifics from `.agents/ai-setup.md`. Repo skills (`open-pr`,
 ## Stop at the gate
 
 Readiness requires on the latest head: proof covers the final diff, proof
-check PROVEN, skipped under its own skip rule, or both re-checks spent and
-the remaining gaps listed under Not proven for the human, required CI
+check PROVEN or legitimately skipped. If independent coverage is missing,
+finish permitted PR work and hand back open with gaps under Not proven,
+without claiming readiness or asking for more attempts. Readiness also requires CI
 green, gating review bots settled, no human changes requested, branch mergeable
 and not behind conflicting base commits, PR open, non-draft, auto-merge off.
 

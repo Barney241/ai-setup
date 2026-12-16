@@ -14,7 +14,7 @@ of scope creep and don't be scared to push back.
 
 ## Budget
 
-- Default: 3 rounds total. Round 1 is full. Later rounds check only
+- Default: 2 rounds total. Round 1 is full. Later rounds check only
   changed code and open findings.
 - Extend to 5 only for security, permissions, auth, data loss, or
   state/concurrency, while a blocker or should stays open with evidence. Or when
@@ -116,7 +116,8 @@ Mark each old id `resolved` or `still open: <reason>`.
 
 Agreed: APPROVE on the current behavior diff, no blocker or should open,
 no concern of your own. Stuck: an item stays disputed after two replies,
-or budget ends. Show both sides in 2-3 lines each. The user decides.
+or budget ends. Verify fixes locally and report missing approval. Ask only
+for a substantive decision that remains, never for another round.
 Budget end is not approval.
 
 Do not push during the loop. Push after agreement only if the user asked

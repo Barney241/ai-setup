@@ -55,10 +55,11 @@ If a delegate gives no score, write `no score`. Do not invent one.
 If the PR is open, edit the description. Do not post a comment for this.
 If there is no PR, put the same results in the final reply only.
 
-If you agree with their recommendations, make the changes and request a fresh
-review after. **Cap at 2 rounds by default.** If blockers or `should` findings
-remain after round 2, summarize the remaining open items and ask the user via
-`AskUserQuestion` before starting round 3+.
+Fix supported findings together. Use a second round for behavior changes or
+open substantive findings, limited to affected seats, fixes and open items.
+Stop after two rounds by default. Verify final fixes locally and report open
+issues and any missing approval. Ask only for a substantive unresolved
+decision, never to extend the round count.
 
 Do not let repeated reviews result in scope creep. It is your job to fight to
 keep scope limited.

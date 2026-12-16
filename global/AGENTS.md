@@ -6,7 +6,7 @@ Repo files (`AGENTS.md`, `CLAUDE.md`, `.agents/ai-setup.md`) override wherever m
 
 For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`), size the task and ask one concise question (`AskUserQuestion` / `request_user_input`) across:
 - **Execution:** `Build` (here; default 1 service/PR) · `Orch` (delegate worktree children; default multi-service/parallel)
-- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, +2nd Sol (tests/failure-paths lens) when >~400L, fallback `Opus low` only, 2-round cap, ack R3+; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Sol+Sol(tests/failure-paths)+Neon`, `Opus low` if a Sol hits quota, + risk multi-pass + live check; migrations/auth/billing/contracts)
+- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, +2nd Sol (tests/failure-paths lens) when >~400L, fallback `Opus low` only, 2 review rounds by default; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Sol+Sol(tests/failure-paths)+Neon`, `Opus low` if a Sol hits quota, + risk multi-pass + live check; migrations/auth/billing/contracts)
 - **Stop point:** `Plan` (if ambiguous) · `Local` (exploratory) · `PR Open` · `Green PR` (`full stop`; default) · `Merged` (`full send`)
 
 Skip for pure Q&A, audits, or named shorthands.
@@ -42,7 +42,8 @@ Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (except
 ## Models, harnesses & asking
 
 Claude drives; other providers review only. Resolve model IDs via `orchestrator_capabilities` every time. Report missing/quota-failed seats; never substitute or retry in the same round.
-- **Main driver:** `claudeAgent` latest Opus (`high`; Sonnet workers `medium`)
+- **Main driver:** `claudeAgent` latest Opus (`high`; critical paths on Opus, other builds on Sonnet `high`)
+- **Private work:** Use only destinations authorized for the material. When sharing private code, evidence or data with another host, provider or review service lacks authorization or is denied, skip that route across proof and review. Record missing coverage, continue locally and bundle any required decision at handoff. Never count local checks as independent approval.
 - **Sol reviewer:** `codex` latest GPT Sol (`reasoningEffort: high`)
 - **Council:** `claudeAgent` Opus (`low`), `codex` Sol (`high`), `antigravity` Neon (`high`)
 - Unattended (`full send`/`full stop`/babysitting): ask via `AskUserQuestion`/`request_user_input` with PR link, blocker, and recommendation first.

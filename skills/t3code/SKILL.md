@@ -22,6 +22,7 @@ It pushes the thread's own branch (the thread worktree's HEAD), not the branch y
 
 - If you committed in another worktree or branch, pass `head: "<branch>"`.
 - Check first that `git log --oneline origin/<base>..<branch>` is not empty. A call without commits still pushes the branch, which leaves a stray remote branch.
+- If the push succeeded but recording upstream failed, fetch that branch and verify `origin/<branch>` matches the intended local head. With no existing upstream, run `git branch --set-upstream-to=origin/<branch> <branch>`, check for an existing PR and retry creation once if needed. Stop on a mismatch or denied write.
 
 ## Jobs that must survive a T3 restart
 
