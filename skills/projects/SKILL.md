@@ -41,6 +41,17 @@ write that file, so in a sandboxed session tell the user to run the printed
 command. If the broker refuses a session, stop and say so; never look for
 another route to the vault or its tokens.
 
+`ai-setup project broker <name> --check` is read-only and works from any
+agent session: it asks the broker (`agent-vault agent broker --self-test
+--expect-namespace=<namespace>`, 50 s cap) to prove it serves that project's
+namespace and passes only on `OK broker <AGENT_VAULT_BROKER> namespace
+<namespace>` followed by `(directly)` or `(through the outer proxy
+HOST:PORT)`. Anything else exits 2 with the broker's output withheld; report
+that as-is and never rerun agent-vault to see the raw output. It takes one
+named project with a `[vault]` table, refuses `--all`, and writes nothing.
+Mapping a single named project from a Claude session runs the same check as
+a warning only; `--all` never runs it.
+
 `up` also runs `host-config/<name>/install.sh` from the private repo. It
 writes `~/.config/<name>`, which agents cannot write, so in a sandboxed
 session it warns; tell the user to run the printed command themselves.

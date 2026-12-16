@@ -51,7 +51,7 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 | `secrets` | list | env var **names** the project needs; values are never stored or copied |
 | `t3` | bool | print the T3 registration hint |
 | `[stack]` | table | shared stack settings, owned by `ai-setup stack` |
-| `[vault]` | table | `namespace`: the project's vault namespace (default the manifest name); `refs`: repo file of `NAME=vault://...` lines; `token`: agent token file (default `~/.config/agent-vault/<namespace>.token`). Needs `namespace`, `refs` or both. `up` counts a name as present when `agent-vault agent status` lists its ref (through the broker when no token is readable), and maps the checkout to the namespace in `~/.config/agent-vault/broker.toml` (`ai-setup project broker` redoes just that) |
+| `[vault]` | table | `namespace`: the project's vault namespace (default the manifest name); `refs`: repo file of `NAME=vault://...` lines; `token`: agent token file (default `~/.config/agent-vault/<namespace>.token`). Needs `namespace`, `refs` or both. `up` counts a name as present when `agent-vault agent status` lists its ref (through the broker when no token is readable), and maps the checkout to the namespace in `~/.config/agent-vault/broker.toml` (`ai-setup project broker` redoes just that; `ai-setup project broker <name> --check` asks the broker, read-only, to prove it serves that namespace) |
 
 ## Archetypes
 

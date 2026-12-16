@@ -9,6 +9,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 TOOL = REPO / "bin" / "ai-setup-project.py"
@@ -599,6 +600,169 @@ class VaultTest(Fixture):
         finally:
             self.broker_config().parent.chmod(0o700)
         self.assertIn("run 'ai-setup project broker app' from your own shell", result.stderr)
+
+
+class BrokerCheckTest(Fixture):
+    BROKER = "127.0.0.1:14500"
+
+    def setUp(self):
+        super().setUp()
+        self.write_manifest(name="app", repo="https://github.com/acme/app.git", path="acme/app", vault={"namespace": "app-ns"})
+        self.write_manifest(name="plain", repo="https://github.com/acme/plain.git", path="acme/plain")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.config = self.tmp / "config"
+        self.argv_log = self.tmp / "argv"
+        self.check_env = {
+            **{key: value for key, value in self.env.items() if key not in ("CLAUDECODE", "XDG_CONFIG_HOME")},
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "XDG_CONFIG_HOME": str(self.config),
+            "AGENT_VAULT_BROKER": self.BROKER,
+        }
+
+    def answer(self, body):
+        script = self.bin / "agent-vault"
+        script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{self.argv_log}"\n{body}\n')
+        script.chmod(0o755)
+
+    def answer_line(self, route, broker=BROKER, namespace="app-ns"):
+        self.answer(f"printf '%s\\n' 'OK broker {broker} namespace {namespace} {route}'")
+
+    def check(self, *extra, code, env=None):
+        result = self.cli("broker", *extra, env=env or self.check_env)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def assert_no_writes(self):
+        self.assertFalse((self.config / "agent-vault").exists())
+        self.assertFalse((self.root / "acme").exists())
+
+    def test_direct_and_proxied_answers_pass_without_a_checkout_or_claude(self):
+        for route, shown in (
+            ("(directly)", "directly"),
+            ("(through the outer proxy proxy.internal:3128)", "through the outer proxy proxy.internal:3128"),
+            ("(through the outer proxy 10.0.0.1:8080)", "through the outer proxy 10.0.0.1:8080"),
+            ("(through the outer proxy [::1]:3128)", "through the outer proxy [::1]:3128"),
+            ("(through the outer proxy [2001:db8::1]:65535)", "through the outer proxy [2001:db8::1]:65535"),
+        ):
+            with self.subTest(route=route):
+                self.answer_line(route)
+                result = self.check("app", "--check", code=0)
+                self.assertIn(f"{self.BROKER} serves namespace app-ns {shown}", result.stdout)
+                self.assertEqual(self.argv_log.read_text().split(), ["agent", "broker", "--self-test", "--expect-namespace=app-ns"])
+        self.assert_no_writes()
+
+    def test_malformed_proxy_authorities_are_rejected(self):
+        for authority in (
+            "proxy.internal", "proxy.internal:", "proxy.internal:0", "proxy.internal:65536", "proxy.internal:08",
+            "proxy.internal:3128/path", "http://proxy.internal:3128", "user@proxy:3128", "-proxy:3128",
+            "::1:3128", "[::1]", "[::1]:3128/x", "[fe80::1%eth0]:3128", "[not-ip]:3128", "999.1.1.1:3128",
+            "1.2.3:3128", "proxy_host:3128", "proxy..internal:3128",
+        ):
+            with self.subTest(authority=authority):
+                self.answer_line(f"(through the outer proxy {authority})")
+                result = self.check("app", "--check", code=2)
+                self.assertIn("unexpected answer from agent-vault (output withheld)", result.stderr)
+                self.assertNotIn(authority, result.stdout + result.stderr)
+
+    def test_unexpected_output_is_rejected_and_never_relayed(self):
+        leak = SECRET_VALUE
+        cases = {
+            "wrong namespace": f"printf 'OK broker {self.BROKER} namespace other (directly)\\n'",
+            "wrong broker": "printf 'OK broker 127.0.0.1:1 namespace app-ns (directly)\\n'",
+            "two lines": f"printf 'OK broker {self.BROKER} namespace app-ns (directly)\\n{leak}\\n'",
+            "carriage return": f"printf 'OK broker {self.BROKER} namespace app-ns (directly)\\r\\n'",
+            "trailing text": f"printf 'OK broker {self.BROKER} namespace app-ns (directly) {leak}\\n'",
+            "empty": "true",
+            "not utf-8": "printf '\\377\\n'",
+            "unknown route": f"printf 'OK broker {self.BROKER} namespace app-ns (via {leak})\\n'",
+        }
+        for label, body in cases.items():
+            with self.subTest(label):
+                self.answer(body)
+                result = self.check("app", "--check", code=2)
+                self.assertIn("unexpected answer from agent-vault (output withheld)", result.stderr)
+                self.assertNotIn(leak, result.stdout + result.stderr)
+
+    def test_failures_and_stderr_are_sanitized(self):
+        ok = f"printf 'OK broker {self.BROKER} namespace app-ns (directly)\\n'"
+        for body, reason in (
+            (f"echo '{SECRET_VALUE}' >&2; exit 3", "exited 3 (output withheld)"),
+            (f"echo '{SECRET_VALUE}'; exit 1", "exited 1 (output withheld)"),
+            (f"{ok}; echo '{SECRET_VALUE}' >&2", "wrote to stderr (output withheld)"),
+        ):
+            with self.subTest(reason):
+                self.answer(body)
+                result = self.check("app", "--check", code=2)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn(SECRET_VALUE, result.stdout + result.stderr)
+
+    def test_missing_prerequisites_and_bad_selection_are_errors(self):
+        self.answer_line("(directly)")
+        no_broker = {key: value for key, value in self.check_env.items() if key != "AGENT_VAULT_BROKER"}
+        no_binary = {**self.check_env, "PATH": "/nonexistent"}
+        for extra, env, reason in (
+            (("app", "--check"), no_broker, "AGENT_VAULT_BROKER is not set"),
+            (("app", "--check"), no_binary, "agent-vault is not installed"),
+            (("--all", "--check"), None, "not --all"),
+            (("app", "--all", "--check"), None, "not --all"),
+            (("--check",), None, "needs a project name"),
+            (("ghost", "--check"), None, "no manifest named 'ghost'"),
+            (("plain", "--check"), None, "plain has no [vault] table"),
+        ):
+            with self.subTest(extra=extra, reason=reason):
+                result = self.check(*extra, code=2, env=env)
+                self.assertIn(reason, result.stderr)
+        self.assertFalse(self.argv_log.exists())
+        self.assert_no_writes()
+
+    def test_timeout_and_os_errors_are_sanitized_project_errors(self):
+        manifest = {"name": "app", "vault": {"namespace": "app-ns"}}
+        self.answer_line("(directly)")
+        os.environ.update({"PATH": self.check_env["PATH"], "AGENT_VAULT_BROKER": self.BROKER})
+        seen = []
+
+        def timeout(command, **kwargs):
+            seen.append(kwargs)
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output=SECRET_VALUE.encode())
+
+        def broken(command, **kwargs):
+            raise PermissionError(13, SECRET_VALUE)
+
+        for fake, reason in ((timeout, "no answer within 50s"), (broken, "could not be run")):
+            with self.subTest(reason), mock.patch.object(project.subprocess, "run", fake):
+                with self.assertRaises(project.ProjectError) as caught:
+                    project.broker_check(manifest)
+                self.assertIn(reason, str(caught.exception))
+                self.assertNotIn(SECRET_VALUE, str(caught.exception))
+                self.assertIsNone(caught.exception.__cause__)
+        self.assertEqual(seen, [{"capture_output": True, "timeout": 50}])
+
+    def test_named_mapping_runs_the_pinned_check_in_claude_and_only_warns(self):
+        (self.root / "acme/app/.git").mkdir(parents=True)
+        claude = {**self.check_env, "CLAUDECODE": "1"}
+        self.answer_line("(directly)")
+        result = self.check("app", code=0, env=claude)
+        self.assertIn("vault broker check:", result.stdout)
+        self.assertIn("--expect-namespace=app-ns", self.argv_log.read_text())
+        self.answer(f"echo '{SECRET_VALUE}' >&2; exit 4")
+        result = self.check("app", code=0, env=claude)
+        self.assertIn("exited 4 (output withheld)", result.stderr)
+        self.assertNotIn(SECRET_VALUE, result.stdout + result.stderr)
+
+    def test_mapping_all_never_runs_an_unpinned_check(self):
+        (self.root / "acme/app/.git").mkdir(parents=True)
+        self.answer_line("(directly)")
+        result = self.check("--all", code=0, env={**self.check_env, "CLAUDECODE": "1"})
+        self.assertIn("broker <name> --check", result.stdout)
+        self.assertFalse(self.argv_log.exists())
+
+    def test_named_mapping_outside_claude_points_at_the_check(self):
+        (self.root / "acme/app/.git").mkdir(parents=True)
+        self.answer_line("(directly)")
+        result = self.check("app", code=0)
+        self.assertIn("'ai-setup project broker app --check'", result.stdout)
+        self.assertFalse(self.argv_log.exists())
 
 
 class CaptureTest(Fixture):
