@@ -15,6 +15,11 @@ Skip the mode question for pure Q&A, audits or named shorthands.
 
 For code changes except `noop`, run three rounds, local for Light. Check correctness and scope, then failure paths and tests, then fixes and integration on the final diff. Count each pass across all seats once, including work before handoff. Record the reviewed revision, findings and missing coverage per round. Rounds 1–3 need no acknowledgment. Get user acknowledgment before round 4 or later. Request an extension only for a concrete unresolved risk. Proof attempts are separate.
 
+## Test evidence
+
+Prefer repo checks. Verify the intended path ran and assert the resulting state. Report missing or skipped required tests as unverified.
+For regressions, show the test fail before the fix and pass after. Turn recurring review findings into focused tests or lint rules where practical.
+
 ## Final messages & PR descriptions
 
 Write for a reader who scans. No narrative, no file inventory, no pasted tool output; detail goes in files or `<details>`.
