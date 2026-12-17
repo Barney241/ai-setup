@@ -95,6 +95,7 @@ Commit, then prove on that head: one file per C-id, `diff.patch` rewritten after
 every later commit. Your lead runs lead-check at DONE.
 Owns: <paths>. Out of scope: <list>. Needs: <interfaces from other tasks>.
 Implementation: <ordered changes by file and symbol, interfaces, invariants and patterns to reuse>.
+For new state, jobs or parallel workflows, cite the existing path and the unmet requirement. Flag any criterion that comes only from an agent proposal before building around it.
 Handle: <edge cases, failures, integration constraints, quality requirements>.
 Verify: <per C-id commands, negatives, expected results and evidence>.
 Already decided: <decisions>. Ticket: <id or none>.

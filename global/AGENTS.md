@@ -11,6 +11,11 @@ For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full 
 
 Skip the mode question for pure Q&A, audits or named shorthands.
 
+## Reuse and scope
+
+Keep agent proposals separate from requirements, including in tickets and handoffs. Before adding persistent state, a background job or a parallel workflow, trace the existing path and name the required behavior it cannot deliver. Prefer extending the shared path when it can meet the need.
+In the first review, check the change against the original request. If a finding comes from a new mechanism, check whether removing it would meet the same requirements before adding more machinery.
+
 ## Review rounds
 
 For code changes except `noop`, run three rounds, local for Light. Check correctness and scope, then failure paths and tests, then fixes and integration on the final diff. Count each pass across all seats once, including work before handoff. Record the reviewed revision, findings and missing coverage per round. Rounds 1–3 need no acknowledgment. Get user acknowledgment before round 4 or later. Request an extension only for a concrete unresolved risk. Proof attempts are separate.
