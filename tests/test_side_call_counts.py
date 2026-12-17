@@ -110,7 +110,7 @@ class SideCallCountTest(unittest.TestCase):
         cls.workdir = tempfile.mkdtemp(prefix="side-call-")
         cls.environment = {**os.environ, "TZ": "UTC"}
         cls.clickhouse(stdin=OTEL_TABLES + (TELEMETRY / "schema.sql").read_text(), multiquery=True)
-        base = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None) - timedelta(hours=3)
+        base = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0, tzinfo=None) - timedelta(days=1)
         codex = Codex(base)
         build(codex)
         cls.clickhouse("INSERT INTO otel.otel_logs FORMAT JSONEachRow", stdin="\n".join(json.dumps(row) for row in codex.rows))
@@ -203,6 +203,14 @@ class SideCallCountTest(unittest.TestCase):
         self.assertEqual(sum(int(row["sessions"]) for row in rows), 2)
         self.assertEqual({row["total_sessions"] for row in rows}, {"2"})
         self.assertEqual(sum(float(row["api_usd"]) for row in rows), 3.0)
+
+    def test_phases_report_counts_real_sessions_and_keeps_spend(self):
+        (row,) = self.report("phases")
+        self.assertEqual((row["sessions"], row["requests"], row["api_usd"]), ("2", "7", "7"))
+
+    def test_cost_phases_panel_counts_real_sessions_and_keeps_spend(self):
+        (row,) = self.panel("cost_phases")
+        self.assertEqual((row["sessions"], row["requests"], float(row["api_usd"])), ("2", "7", 7.0))
 
     def test_initial_context_panel_ignores_side_calls(self):
         (row,) = self.panel("initial_context")

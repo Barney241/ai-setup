@@ -11,7 +11,7 @@ SELECT
     sum(total_tokens) AS tokens,
     sum(s.api_usd) AS api_usd,
     sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0) AS cache_hit,
-    round(quantileIf(0.5)(init_tokens, init_tokens > 0)) AS init_ctx_p50,
+    round(quantileIf(0.5)(init_tokens, init_tokens > 0 AND project != 'side-call')) AS init_ctx_p50,
     sum(s.commits) AS commits,
     sum(s.pull_requests) AS pull_requests,
     sumIf(s.commits, NOT startsWith(s.session_id, 'history:')) AS live_commits,

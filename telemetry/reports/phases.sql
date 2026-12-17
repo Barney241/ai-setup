@@ -68,7 +68,7 @@ SELECT
     round(sum(cost_usd) * 100.0 / nullIf((SELECT sum(cost_usd) FROM classified), 0), 1) AS pct_spend,
     sum(tokens) AS tokens,
     count() AS requests,
-    uniqExact(session_id) AS sessions
+    uniqExactIf(session_id, session_id NOT IN (SELECT session_id FROM ai.tasks WHERE project = 'side-call')) AS sessions
 FROM classified
 GROUP BY phase
 ORDER BY api_usd DESC, tokens DESC

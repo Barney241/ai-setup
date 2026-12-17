@@ -12,7 +12,7 @@ SELECT
     sum(r.cost_usd) AS api_usd,
     sum(r.input_tokens + r.output_tokens + r.cached_tokens + r.cache_write_tokens) AS tokens,
     count() AS requests,
-    uniqExact(r.session_id) AS sessions
+    uniqExactIf(r.session_id, r.session_id NOT IN (SELECT session_id FROM ai.tasks WHERE project = 'side-call')) AS sessions
 FROM ai.requests AS r
 LEFT JOIN
 (
