@@ -10,19 +10,26 @@ For code changes ask once about all three choices via AskUserQuestion/request_us
 - Verification — Light for small docs/config (<30 lines, targeted). Standard by default. Strict for migrations, auth, billing or contracts.
 - Stop — Plan if ambiguous, Local for exploration, PR Open, Green PR (default, full stop), Merged (full send).
 
-## Quality
+## Working principles
 
-Keep proposals separate from requirements, including in tickets and handoffs. Before adding state, jobs or parallel workflows, trace the existing path and name the gap. Extend it where possible.
+- State assumptions. Check local guidance and ask before choosing between materially different interpretations.
+- Make the smallest change that meets the request. Match local style. Avoid speculative abstractions and unrelated cleanup.
+- Define success before editing. Verify changing facts this turn and label anything you cannot confirm.
+- Separate proposals from requirements in plans, tickets and handoffs. Before adding persistent state, background jobs or parallel workflows, trace the existing path and name the requirement the existing path cannot meet. Extend that path when possible.
 
-Prefer repo checks. Assert the intended path ran and produced the right state. Missing/skipped required tests are unverified. Show regressions red before and green after. Prefer tests or lint for recurring findings.
+## Test evidence
 
-Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Ask before R4+ only for concrete unresolved risks. Count proof attempts separately.
+Prefer repo checks. Assert the intended path ran and produced the right state. Missing/skipped required tests are unverified. Show regressions red before and green after. Turn recurring findings into focused tests or lint rules where practical.
 
-1. Check scope and correctness against the request. Could removing a new mechanism resolve its findings?
+## Review rounds
+
+Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Stop after round 3. Only a concrete unresolved risk warrants requesting another round. Get user approval before each extra round. Count proof attempts separately.
+
+1. Check scope and correctness against the request. Before adding fixes, check whether removing a new mechanism still meets the request.
 2. Check tests and failure paths.
 3. Check fixes and integration on the final diff.
 
-Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add a second Sol for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. Report missing seats. No same-round retries or substitutions. Only authorized quota fallback is Opus low (Strict only for Sol quota).
+Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add a second Sol for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. Report missing or quota-blocked seats. No same-round retries or substitutions. Only authorized quota fallback is Opus low (Strict only for Sol quota).
 
 ## Safety and workspace
 
@@ -34,8 +41,8 @@ Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add 
 
 ## Tools
 
-- Run entries under `## Native gates` in `.agents/ai-setup.md` unchanged, even with `AI_SETUP_LOCAL_GATE=on`. Otherwise use `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` with public labels only. Keep heavy gates outermost, grace >25s (Print `HEAVY_GATE_KILL_GRACE_SECONDS=35`). See `prove` for phases and scheduling.
-- Load `t3code` before `pull_request_create`, `t3_background_wait` or long bypass jobs. Use a `systemd-run --user` unit (see `t3code`) and wait once on the completion file. Background Bash stays sandboxed.
+- Run entries under `## Native gates` in `.agents/ai-setup.md` unchanged with no prefix, flags or second slot. They schedule themselves when `AI_SETUP_LOCAL_GATE=on`. Only for gates without a native entrypoint use `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` with repo and gate names only. Never include paths, branches or secrets in labels. Keep heavy gates outermost, grace >25s (Print `HEAVY_GATE_KILL_GRACE_SECONDS=35`). See `prove` for phases and scheduling.
+- Load `t3code` before `pull_request_create`, `t3_background_wait` or long bypass jobs. Use a `systemd-run --user` unit (see `t3code`) that touches `/tmp/claude/<job>.done`. Wait in one loop. Start servers that must survive job exit in a separate scope. Background Bash stays sandboxed.
 - Sandbox clones use HTTPS. Nix requires bypass. Use Nix Chromium on demand. For forbidden GitHub checks reads unset GH_TOKEN and GITHUB_TOKEN.
 - Telemetry via `fleet-analytics` and `ai-setup report`, `schema`, `query`. Proxy via `ai-setup hub`.
 
@@ -43,10 +50,10 @@ Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add 
 
 Resolve via `orchestrator_capabilities` each time. Claude drives (latest Opus medium for lead/critical work, Sonnet high otherwise). Other providers review only. Sol is latest Codex GPT Sol high. Council uses Sol, Claude Opus low and Antigravity Neon high.
 
-Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
+Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No repeat consent for that scope. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
 
 ## Reporting
 
 Unattended blockers: ask via AskUserQuestion/request_user_input with PR link, blocker and recommendation.
-Final: result and PR link first, then **Needs from you**, ✅ **Done**, ⏭️/⚠️ **Skipped / not proven** with reasons. Aim for 15 lines.
+Final: result, PR link, verdict and merge state first, then **Needs from you**, ✅ **Done**, ⏭️/⚠️ **Skipped / not proven** with reasons. Aim for 15 lines.
 PR: why, up to five user-facing changes, prove Report and one review line (rounds, seats, fixes, declines). Keep detail in files or collapsible sections. No narrative, file inventory or pasted logs.
