@@ -75,8 +75,11 @@ Raw data is in `otel.otel_logs`, `otel.otel_traces` and `otel.otel_metrics_*`.
   id, and `ai.tasks` tags them `project = 'side-call'`. Reports and dashboard
   panels leave them out of `sessions`, `tasks` and prompt counts and keep their
   tokens and spend. `overview` and `daily` show them as `side_call_sessions`.
-  `ai.sessions` and raw `uniqExact(session_id)` over `ai.requests` still count
-  them, so filter on `ai.tasks` when you count tasks yourself.
+  The Projects panel lists `side-call` as its own row, Collection coverage
+  counts every session, and the cost-spread panel ranks only real tasks, so
+  its spend leaves out helper spend. `ai.sessions` and raw
+  `uniqExact(session_id)` over `ai.requests` still count them, so filter on
+  `ai.tasks` when you count tasks yourself.
 - Skills are recorded for Claude only. `ai.prompts` catches Codex skill
   triggers by their words.
 - `phase` in `ai.timings` is `tool`, `model` or `permission_wait`. For the last,
