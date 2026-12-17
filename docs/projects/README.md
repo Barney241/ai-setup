@@ -123,3 +123,15 @@ Unknown keys are an error, except inside `[stack]`, which is passed through.
 - `adopt` refuses the same names and key-shaped content anywhere in the
   history of `HEAD`, before calling `gh`, and
   never creates anything but a private repository.
+
+### Launch a Vault provider session
+
+From a mapped checkout or its linked worktree, use a trusted host shell with a session-capable Agent Vault client and a configured Vault address.
+
+```sh
+ai-setup project session acme-api codex
+ai-setup project session acme-api agy --sandbox
+ai-setup project session acme-api agy acp --sandbox --process-per-session
+```
+
+The manifest checks the namespace selected by the launch directory. It cannot select another project's credentials. Launch one provider per project. Keep the token directory inaccessible to sandbox commands and allow the provider to reach the session's loopback broker. Run `ai-setup project broker acme-api --check` inside the provider before using `agent-vault agent run`. A shared home-directory app server cannot establish this binding.
