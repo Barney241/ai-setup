@@ -1053,6 +1053,18 @@ def vault_manifest(manifests, name):
     return manifest
 
 
+def cmd_session(args):
+    manifest = vault_manifest(load_manifests(), args.name)
+    if not args.provider_args or args.provider_args[0] not in ("codex", "agy"):
+        raise ProjectError("session needs codex or agy followed by provider arguments")
+    command = ["agent-vault", "agent", "session", "--expect-namespace", vault_namespace(manifest),
+               "--", *args.provider_args]
+    try:
+        os.execvp(command[0], command)
+    except OSError as error:
+        raise ProjectError(f"cannot start agent-vault: {error.strerror}") from error
+
+
 def cmd_broker_check(args):
     if args.all:
         raise ProjectError("--check takes one project name, not --all")
@@ -2136,6 +2148,9 @@ def build_parser():
     guard = sub.add_parser("guard", allow_abbrev=False, help="deny agents writes to the paths in host-config/<name>/claude-deny-write")
     guard.add_argument("name", nargs="?")
     guard.add_argument("--all", action="store_true", help="every project with a deny list and a checkout here")
+    session = sub.add_parser("session", allow_abbrev=False, help="start a provider from a mapped project directory")
+    session.add_argument("name")
+    session.add_argument("provider_args", nargs=argparse.REMAINDER)
     broker = sub.add_parser("broker", allow_abbrev=False, help="map the checkout to its vault namespace in the agent-vault broker config")
     broker.add_argument("name", nargs="?")
     broker.add_argument("--all", action="store_true", help="every project with a [vault] table and a checkout here")
@@ -2152,7 +2167,7 @@ def main(argv=None):
     handlers = {
         "scan": cmd_scan, "up": cmd_up, "status": cmd_status, "capture": cmd_capture,
         "park": cmd_park, "resume": cmd_resume, "adopt": cmd_adopt, "guard": cmd_guard,
-        "broker": cmd_broker,
+        "broker": cmd_broker, "session": cmd_session,
     }
     if not args.command:
         parser.print_help()

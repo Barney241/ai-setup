@@ -637,6 +637,18 @@ class BrokerCheckTest(Fixture):
         self.assertFalse((self.config / "agent-vault").exists())
         self.assertFalse((self.root / "acme").exists())
 
+    def test_session_requires_manifest_namespace_and_preserves_provider_arguments(self):
+        self.answer("exit 17")
+        for provider in ("codex", "agy"):
+            result = self.cli("session", "app", provider, "--", "a b", env=self.check_env)
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(self.argv_log.read_text().strip(),
+                             f"agent session --expect-namespace app-ns -- {provider} -- a b")
+        self.argv_log.unlink()
+        self.cli("session", "plain", "codex", check=2, env=self.check_env)
+        self.assertFalse(self.argv_log.exists())
+        self.assert_no_writes()
+
     def test_direct_and_proxied_answers_pass_without_a_checkout_or_claude(self):
         for route, shown in (
             ("(directly)", "directly"),
