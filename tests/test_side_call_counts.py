@@ -15,6 +15,7 @@ DAYS = 7
 PREDICTION = "Predict the next message the user will send in this conversation. Reply with only that message."
 APPROVAL = "The following is the Codex agent history whose request action you are assessing."
 MILLION = 1_000_000
+HELPER_TOKENS = 9 * MILLION
 
 PRICING = """
 INSERT INTO ai.model_pricing (model, input_per_m, cached_per_m, cache_write_per_m, output_per_m, source)
@@ -66,14 +67,14 @@ class Codex:
             "success": "true",
         })
 
-    def request(self, session, minutes, model="fixture-model"):
+    def request(self, session, minutes, model="fixture-model", tokens=MILLION):
         self.emit("codex_exec", minutes, {
             "event.name": "codex.sse_event",
             "event.kind": "response.completed",
             "conversation.id": session,
             "originator": "T3_Code",
             "model": model,
-            "input_token_count": str(MILLION),
+            "input_token_count": str(tokens),
             "cached_token_count": "0",
             "output_token_count": "0",
         })
@@ -94,13 +95,13 @@ def build(codex):
 
     codex.context("prediction-in-project", "ember")
     codex.prompt("prediction-in-project", 6, PREDICTION)
-    codex.request("prediction-in-project", 6)
+    codex.request("prediction-in-project", 6, tokens=HELPER_TOKENS)
     for session in ("prediction-loose-a", "prediction-loose-b"):
         codex.prompt(session, 7, PREDICTION)
-        codex.request(session, 7)
+        codex.request(session, 7, tokens=HELPER_TOKENS)
 
     codex.prompt("approval-review", 8, APPROVAL)
-    codex.request("approval-review", 8, model="codex-auto-review")
+    codex.request("approval-review", 8, model="codex-auto-review", tokens=HELPER_TOKENS)
 
 
 @unittest.skipUnless(clickhouse_local(), "clickhouse-local is not installed; the report SQL was not executed")
@@ -162,20 +163,20 @@ class SideCallCountTest(unittest.TestCase):
         self.assertEqual((work["sessions"], work["side_call_sessions"], work["requests"]), ("2", "3", "6"))
         review = by_model["codex-auto-review"]
         self.assertEqual((review["sessions"], review["side_call_sessions"], review["requests"]), ("0", "1", "1"))
-        self.assertEqual(work["api_equivalent_usd"], "6")
+        self.assertEqual(work["api_equivalent_usd"], "30")
 
     def test_daily_report_counts_real_sessions_and_keeps_tokens(self):
         (row,) = self.report("daily")
         self.assertEqual((row["sessions"], row["side_call_sessions"]), ("2", "4"))
-        self.assertEqual(row["total_tokens"], str(7 * MILLION))
+        self.assertEqual(row["total_tokens"], str(39 * MILLION))
 
     def test_hosts_report_counts_real_sessions(self):
         (row,) = self.report("hosts")
-        self.assertEqual((row["sessions"], row["total_tokens"]), ("2", str(7 * MILLION)))
+        self.assertEqual((row["sessions"], row["total_tokens"]), ("2", str(39 * MILLION)))
 
     def test_kpis_report_counts_real_sessions(self):
         current = next(row for row in self.report("kpis") if row["period"] == "current")
-        self.assertEqual((current["sessions"], current["total_tokens"]), ("2", str(7 * MILLION)))
+        self.assertEqual((current["sessions"], current["total_tokens"]), ("2", str(39 * MILLION)))
 
     def test_initial_context_report_leaves_out_side_calls(self):
         rows = {row["project"]: row for row in self.report("initial-context")}
@@ -184,19 +185,20 @@ class SideCallCountTest(unittest.TestCase):
 
     def test_daily_panel_counts_tasks_but_keeps_tokens(self):
         (row,) = self.panel("daily")
-        self.assertEqual((row["tasks"], row["tokens"]), ("2", str(7 * MILLION)))
+        self.assertEqual((row["tasks"], row["tokens"]), ("2", str(39 * MILLION)))
 
     def test_summary_panel_counts_tasks_and_human_prompts(self):
         current = next(row for row in self.panel("summary") if row["period"] == "current")
         self.assertEqual(current["tasks"], "2")
-        self.assertEqual(current["tokens"], str(7 * MILLION))
+        self.assertEqual(current["tokens"], str(39 * MILLION))
         self.assertEqual((current["prompts"], current["prompted_tasks"], current["one_prompt_tasks"]), ("3", "2", "1"))
 
     def test_trends_panel_counts_sessions_and_keeps_tokens(self):
         (row,) = self.panel("trends")
         self.assertEqual((row["sessions"], row["live_sessions"], row["prompted_sessions"], row["one_prompt_sessions"], row["prompts"]),
                          ("2", "2", "2", "1", "3"))
-        self.assertEqual(row["tokens"], str(7 * MILLION))
+        self.assertEqual(row["tokens"], str(39 * MILLION))
+        self.assertEqual(row["init_ctx_p50"], str(MILLION))
 
     def test_cost_spread_panel_ignores_side_calls(self):
         rows = self.panel("cost_spread")
@@ -206,15 +208,15 @@ class SideCallCountTest(unittest.TestCase):
 
     def test_phases_report_counts_real_sessions_and_keeps_spend(self):
         (row,) = self.report("phases")
-        self.assertEqual((row["sessions"], row["requests"], row["api_usd"]), ("2", "7", "7"))
+        self.assertEqual((row["sessions"], row["requests"], row["api_usd"]), ("2", "7", "39"))
 
     def test_cost_phases_panel_counts_real_sessions_and_keeps_spend(self):
         (row,) = self.panel("cost_phases")
-        self.assertEqual((row["sessions"], row["requests"], float(row["api_usd"])), ("2", "7", 7.0))
+        self.assertEqual((row["sessions"], row["requests"], float(row["api_usd"])), ("2", "7", 39.0))
 
     def test_initial_context_panel_ignores_side_calls(self):
         (row,) = self.panel("initial_context")
-        self.assertEqual(row["sessions"], "2")
+        self.assertEqual((row["sessions"], row["p50_tokens"]), ("2", str(MILLION)))
 
 
 if __name__ == "__main__":

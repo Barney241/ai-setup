@@ -286,7 +286,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <div class="columns" data-page="trends" hidden>
       <section class="card">
         <h2>Sessions per week</h2>
-        <p class="note">Every session with model usage, stacked by agent. Claude weeks before telemetry began are recovered from prompt history, T3 threads and git: they count sessions, prompts, tools, commits and pull requests, but have no tokens or spend, so per-session and per-PR costs use recorded sessions only.</p>
+        <p class="note">Every work session with model usage, helper sessions left out, stacked by agent. Claude weeks before telemetry began are recovered from prompt history, T3 threads and git: they count sessions, prompts, tools, commits and pull requests, but have no tokens or spend, so per-session and per-PR costs use recorded sessions only.</p>
         <div class="chart" id="trend-sessions-chart"></div>
         <div class="legend" id="trend-sessions-legend"></div>
       </section>
