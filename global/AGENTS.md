@@ -1,64 +1,52 @@
-# ai-setup: fleet-wide agent rules
+# Fleet rules
 
-Repo files (`AGENTS.md`, `CLAUDE.md`, `.agents/ai-setup.md`) override wherever more specific.
+Specific repo rules win. Read `.agents/ai-setup.md`, `AGENTS.md`/`CLAUDE.md`, then CI. Prefer repo skills.
 
 ## Session modes
 
-For code-change prompts without a shorthand (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`), size the task and ask one concise question (`AskUserQuestion` / `request_user_input`) across:
-- **Execution:** `Build` (here; default 1 service/PR) · `Orch` (delegate worktree children; default multi-service/parallel)
-- **Verification:** `Light` (targeted; <30L docs/config) · `Standard` (prove + `proof-check` + `Sol+Neon`, +2nd Sol (tests/failure-paths lens) when >~400L, fallback `Opus low` only; default features/bugs) · `Strict` (prove + `proof-check` + 3-seat `Sol+Sol(tests/failure-paths)+Neon`, `Opus low` if a Sol hits quota, + risk multi-pass + live check; migrations/auth/billing/contracts)
-- **Stop point:** `Plan` (if ambiguous) · `Local` (exploratory) · `PR Open` · `Green PR` (`full stop`; default) · `Merged` (`full send`)
+For code changes ask once about all three choices via AskUserQuestion/request_user_input. Skip for Q&A, audits and shorthands (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`).
 
-Skip the mode question for pure Q&A, audits or named shorthands.
+- Execution — Build here for one service/PR. Orch delegates parallel or multi-service work in separate worktrees.
+- Verification — Light for small docs/config (<30 lines, targeted). Standard by default. Strict for migrations, auth, billing or contracts.
+- Stop — Plan if ambiguous, Local for exploration, PR Open, Green PR (default, full stop), Merged (full send).
 
-## Reuse and scope
+## Quality
 
-Keep agent proposals separate from requirements, including in tickets and handoffs. Before adding persistent state, a background job or a parallel workflow, trace the existing path and name the required behavior it cannot deliver. Prefer extending the shared path when it can meet the need.
-In the first review, check the change against the original request. If a finding comes from a new mechanism, check whether removing it would meet the same requirements before adding more machinery.
+Keep proposals separate from requirements, including in tickets and handoffs. Before adding state, jobs or parallel workflows, trace the existing path and name the gap. Extend it where possible.
 
-## Review rounds
+Prefer repo checks. Assert the intended path ran and produced the right state. Missing/skipped required tests are unverified. Show regressions red before and green after. Prefer tests or lint for recurring findings.
 
-For code changes except `noop`, run three rounds, local for Light. Check correctness and scope, then failure paths and tests, then fixes and integration on the final diff. Count each pass across all seats once, including work before handoff. Record the reviewed revision, findings and missing coverage per round. Rounds 1–3 need no acknowledgment. Get user acknowledgment before round 4 or later. Request an extension only for a concrete unresolved risk. Proof attempts are separate.
+Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Ask before R4+ only for concrete unresolved risks. Count proof attempts separately.
 
-## Test evidence
+1. Check scope and correctness against the request. Could removing a new mechanism resolve its findings?
+2. Check tests and failure paths.
+3. Check fixes and integration on the final diff.
 
-Prefer repo checks. Verify the intended path ran and assert the resulting state. Report missing or skipped required tests as unverified.
-For regressions, show the test fail before the fix and pass after. Turn recurring review findings into focused tests or lint rules where practical.
+Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add a second Sol for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. Report missing seats. No same-round retries or substitutions. Only authorized quota fallback is Opus low (Strict only for Sol quota).
 
-## Final messages & PR descriptions
+## Safety and workspace
 
-Write for a reader who scans. No narrative, no file inventory, no pasted tool output; detail goes in files or `<details>`.
-- **Final message:** line 1 is the result (PR link, verdict, merged or not). Then `**Needs from you**` (or "nothing"), `**Done**` with ✅ per item, `**Skipped / not proven**` with ⏭️/⚠️ and the reason per item. One phrase per bullet, about 15 lines in all.
-- **PR description:** the why in 1-2 sentences, up to 5 bullets of what changed for the user, then the `prove` Report block, then one review line (`Review: <skill> <N> rounds · Sol ✅ · Neon ⏭️ quota · 5 fixed, 2 declined`).
+- No code comments. Rename/extract first. If impossible, ask with exact wording. No auto-memory. Use repo guides, skills or papercuts.
+- Create nothing under home unless asked, except papercuts. Use T3 worktrees under `~/.t3/worktrees/<repo>/<name>` only. Prune merged/abandoned trees. Scratch in `$TMPDIR` or `/tmp/claude/<job>`.
+- Keep default GOCACHE, GOMODCACHE and CARGO_TARGET_DIR. Never move them to tmp or wipe concurrently. Use repo stacks, Compose or testcontainers. Never hand-run `docker run`.
+- Prefer native file tools. Inspect ≤1024px JPEGs or delegate screenshot inspection.
+- Search and log friction in `~/Projects/papercuts/<repo>.md` (date · symptom · fix). Archive after two weeks. At three hits fix the cause and archive. Use `retro` and `ai-setup push` for shared fixes.
 
-## No code comments & no memory
+## Tools
 
-- **No comments:** Code reads like a book. Rename, extract, or restructure instead; only if impossible, propose the exact comment and ask first.
-- **No memory:** Auto-memory is off. Put durable knowledge in an `ai-setup` skill, repo `AGENTS.md`/`.agents/ai-setup.md`, or papercuts.
+- Run entries under `## Native gates` in `.agents/ai-setup.md` unchanged, even with `AI_SETUP_LOCAL_GATE=on`. Otherwise use `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` with public labels only. Keep heavy gates outermost, grace >25s (Print `HEAVY_GATE_KILL_GRACE_SECONDS=35`). See `prove` for phases and scheduling.
+- Load `t3code` before `pull_request_create`, `t3_background_wait` or long bypass jobs. Use a `systemd-run --user` unit (see `t3code`) and wait once on the completion file. Background Bash stays sandboxed.
+- Sandbox clones use HTTPS. Nix requires bypass. Use Nix Chromium on demand. For forbidden GitHub checks reads unset GH_TOKEN and GITHUB_TOKEN.
+- Telemetry via `fleet-analytics` and `ai-setup report`, `schema`, `query`. Proxy via `ai-setup hub`.
 
-## Files, hygiene & papercuts
+## Models and authorization
 
-Never create files/dirs in `~`, `~/Projects`, or subfolders unless asked (exception: `~/Projects/papercuts`).
-- Worktrees: `~/.t3/worktrees/<repo>/<name>` only; prune merged/abandoned ones. Use T3's worktree, `t3_worktree_handoff`, or `delegate_task(isolation:"worktree")`. Scratch: `$TMPDIR` or `/tmp/claude/<job>`.
-- Keep `GOCACHE`/`GOMODCACHE`/`CARGO_TARGET_DIR` at defaults; never point under `/tmp` or wipe concurrently.
-- Test DBs/services: use repo tooling (stack/compose/testcontainers), never hand-run `docker run`.
-- Prefer native `Read`/`Grep`/`Glob`/`Edit`/`Write` over Bash `cat`/`sed`/`grep`/heredocs. Downscale UI screenshots (`≤1024px` JPEG) or inspect in a subagent.
-- **Papercuts:** Log friction at `~/Projects/papercuts/<repo>.md` (`YYYY-MM-DD · symptom · fix`). Search via `grep -i`; archive >2w to `<repo>.archive.md`; 3 hits = fix at source & archive.
+Resolve via `orchestrator_capabilities` each time. Claude drives (latest Opus medium for lead/critical work, Sonnet high otherwise). Other providers review only. Sol is latest Codex GPT Sol high. Council uses Sol, Claude Opus low and Antigravity Neon high.
 
-## Machine quirks & fleet CLI
+Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
 
-- `run_in_background: true` Bash stays sandboxed even with bypass. For long bypass jobs, start a `systemd-run --user` unit that touches `/tmp/claude/<job>.done` (a T3 restart kills `setsid`/`nohup` jobs) and wait in one loop on `.done`. A unit kills its whole cgroup when it ends, so a server it starts dies with it unless started via `systemd-run --user --scope`. Under T3, load `t3code` before `t3_background_wait`, `pull_request_create`, or such jobs.
-- Fine-grained `GH_TOKEN` fails Checks reads (FORBIDDEN): use `env -u GH_TOKEN -u GITHUB_TOKEN` for `gh pr checks`/`pr-wait`, or Actions API.
-- Clone over HTTPS in sandbox; run Nix with sandbox bypass. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` points at Nix Chromium (run `playwright-mcp --headless` / Playwright CLI on demand, or T3 `preview_*`).
-- **Timing a gate:** run repo gates unchanged: entrypoints listed under `## Native gates` in `.agents/ai-setup.md` (e.g. `./verify`, heavy gate) already time and schedule themselves when `AI_SETUP_LOCAL_GATE=on` (set per machine; local gates run normally by default), so add no prefix, flags or second slot. Only for a gate with no native entrypoint, prefix `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` (repo name, gate name, phase `setup|build|test|lint|package|deploy|other`; never a path, branch or secret): it records timing, reserves CPUs by phase automatically and runs argv unchanged; CI, nested runs and a heavy gate take no extra slot. A heavy gate stays outermost, kill grace above 25 s (print: `HEAVY_GATE_KILL_GRACE_SECONDS=35`). Opt out and tuning: `prove`.
-- **Fleet telemetry (all projects):** `ai-setup report [name] [days]`, `ai-setup schema`, `ai-setup query "<sql>"` (pre-allowed, sandbox-excluded; `fleet-analytics` skill). Proxy hub: `ai-setup hub ...`.
+## Reporting
 
-## Models, harnesses & asking
-
-Claude drives; other providers review only. Resolve model IDs via `orchestrator_capabilities` every time. Report missing/quota-failed seats; never substitute or retry in the same round.
-- **Main driver:** `claudeAgent` latest Opus (`medium`) for the lead and critical paths, Sonnet (`high`) for other builds
-- **Review and test authorization:** The user authorizes sharing the necessary private project code, diffs, test fixtures and sanitized proof with their configured Claude, Codex/Sol and Antigravity/Neon reviewers for review and proof, and running tests with those inputs on their own linked hosts and configured fleet CI workers. Use the actual configured destination and existing worker limits. No repeat consent for that scope. This excludes credentials, raw customer data and unrelated external services. Respect narrower user instructions and platform denials. Report a blocked check and continue other authorized work.
-- **Sol reviewer:** `codex` latest GPT Sol (`reasoningEffort: high`)
-- **Council:** `claudeAgent` Opus (`low`), `codex` Sol (`high`), `antigravity` Neon (`high`)
-- Unattended (`full send`/`full stop`/babysitting): ask via `AskUserQuestion`/`request_user_input` with PR link, blocker, and recommendation first.
-- Repo config: `.agents/ai-setup.md` → `AGENTS.md`/`CLAUDE.md` → CI. Repo skills beat generic ones. Patch recurring issues via `retro` + `ai-setup push`.
+Unattended blockers: ask via AskUserQuestion/request_user_input with PR link, blocker and recommendation.
+Final: result and PR link first, then **Needs from you**, ✅ **Done**, ⏭️/⚠️ **Skipped / not proven** with reasons. Aim for 15 lines.
+PR: why, up to five user-facing changes, prove Report and one review line (rounds, seats, fixes, declines). Keep detail in files or collapsible sections. No narrative, file inventory or pasted logs.
