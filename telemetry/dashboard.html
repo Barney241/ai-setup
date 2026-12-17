@@ -1176,7 +1176,7 @@ function renderCostSpread(rows) {
   }
   const { total_sessions: totalSessions, median_usd: median, p90_usd: p90, max_usd: max, top10_share: top10Share } = rows[0];
   const totalSpend = sum(rows, "api_usd");
-  note.textContent = `Top 10% of sessions drove ${Math.round(top10Share * 100)}% of total spend.`;
+  note.textContent = `Top 10% of work sessions drove ${Math.round(top10Share * 100)}% of their spend. Helper sessions are left out.`;
 
   const buckets = SPEND_BUCKETS.map((label, index) => {
     const row = rows.find((candidate) => candidate.bucket === index);
