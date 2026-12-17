@@ -19,6 +19,7 @@ FROM
         FROM ai.request_daily AS d FINAL
         WHERE d.day > today() - {days:UInt32}
             AND d.api_usd IS NOT NULL
+            AND d.project != 'side-call'
             AND in_filter
         GROUP BY session_id
         HAVING usd > 0
@@ -42,6 +43,7 @@ CROSS JOIN
             FROM ai.request_daily AS d FINAL
             WHERE d.day > today() - {days:UInt32}
                 AND d.api_usd IS NOT NULL
+                AND d.project != 'side-call'
                 AND in_filter
             GROUP BY session_id
             HAVING usd > 0

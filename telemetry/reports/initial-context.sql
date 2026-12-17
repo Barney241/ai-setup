@@ -16,6 +16,7 @@ FROM
     FROM ai.requests
     WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)
         AND session_id != ''
+        AND session_id NOT IN (SELECT session_id FROM ai.tasks WHERE project = 'side-call')
         AND (
             source IN ('sdk', 'repl_main_thread', 'T3_Code', 'codex-tui', 'codex_exec', 'antigravity')
             OR source LIKE 'repl_main_thread:%'
