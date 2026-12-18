@@ -286,7 +286,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <div class="columns" data-page="trends" hidden>
       <section class="card">
         <h2>Sessions per week</h2>
-        <p class="note">Every session with model usage, stacked by agent. Claude weeks before telemetry began are recovered from prompt history, T3 threads and git: they count sessions, prompts, tools, commits and pull requests, but have no tokens or spend, so per-session and per-PR costs use recorded sessions only.</p>
+        <p class="note">Every work session with model usage, helper sessions left out, stacked by agent. Claude weeks before telemetry began are recovered from prompt history, T3 threads and git: they count sessions, prompts, tools, commits and pull requests, but have no tokens or spend, so per-session and per-PR costs use recorded sessions only.</p>
         <div class="chart" id="trend-sessions-chart"></div>
         <div class="legend" id="trend-sessions-legend"></div>
       </section>
@@ -314,7 +314,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     <div class="columns" data-page="trends" hidden>
       <section class="card">
         <h2>Spend per session</h2>
-        <p class="note">Average API-equivalent dollars per session each week.</p>
+        <p class="note">Total API-equivalent dollars, helper sessions included, divided by work sessions each week.</p>
         <div class="chart" id="trend-per-session-chart"></div>
         <div class="legend" id="trend-per-session-legend"></div>
       </section>
@@ -1176,7 +1176,7 @@ function renderCostSpread(rows) {
   }
   const { total_sessions: totalSessions, median_usd: median, p90_usd: p90, max_usd: max, top10_share: top10Share } = rows[0];
   const totalSpend = sum(rows, "api_usd");
-  note.textContent = `Top 10% of sessions drove ${Math.round(top10Share * 100)}% of total spend.`;
+  note.textContent = `Top 10% of work sessions drove ${Math.round(top10Share * 100)}% of their spend. Helper sessions are left out.`;
 
   const buckets = SPEND_BUCKETS.map((label, index) => {
     const row = rows.find((candidate) => candidate.bucket === index);
@@ -1240,7 +1240,7 @@ function weekTotals(rows) {
       tokens: cacheWeight,
       spend: mine.some((row) => row.api_usd != null) ? sum(mine, "api_usd") : null,
       cacheHit: cacheWeight ? mine.reduce((total, row) => total + (row.cache_hit ?? 0) * row.tokens, 0) / cacheWeight : null,
-      initContext: sum(mine, "live_sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.live_sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "live_sessions") : null,
+      initContext: sum(mine.filter((row) => row.init_ctx_p50), "live_sessions") ? mine.reduce((total, row) => total + (row.init_ctx_p50 ?? 0) * row.live_sessions, 0) / sum(mine.filter((row) => row.init_ctx_p50), "live_sessions") : null,
       commits: sum(mine, "commits"),
       pullRequests: sum(mine, "pull_requests"),
       liveCommits: sum(mine, "live_commits"),

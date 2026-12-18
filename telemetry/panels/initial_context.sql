@@ -6,6 +6,7 @@ SELECT
 FROM ai.session_rollup FINAL
 WHERE toDate(started) > today() - {days:UInt32} * 2
     AND init_tokens > 0
+    AND project != 'side-call'
     AND in_filter
 GROUP BY day
 ORDER BY day

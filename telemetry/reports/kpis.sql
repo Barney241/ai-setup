@@ -14,7 +14,7 @@ FROM
         if(ts >= now() - toIntervalDay({days:UInt32}), 'current', 'previous') AS period,
         sum(input_tokens + output_tokens + cached_tokens + cache_write_tokens) AS total_tokens,
         round(sum(cost_usd), 2) AS api_usd,
-        uniqExact(session_id) AS sessions,
+        uniqExactIf(session_id, session_id NOT IN (SELECT session_id FROM ai.tasks WHERE project = 'side-call')) AS sessions,
         round(sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0), 3) AS cache_hit_ratio
     FROM ai.requests
     WHERE ts >= now() - toIntervalDay({days:UInt32} * 2)

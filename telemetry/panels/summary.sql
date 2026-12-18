@@ -28,7 +28,7 @@ LEFT JOIN
         sum(requests) AS requests,
         sum(input_tokens + output_tokens + cached_tokens + cache_write_tokens) AS tokens,
         sum(api_usd) AS api_usd,
-        uniqExact(session_id) AS tasks,
+        uniqExactIf(session_id, project != 'side-call') AS tasks,
         sum(cached_tokens) / nullIf(sum(input_tokens + cached_tokens + cache_write_tokens), 0) AS cache_hit,
         quantileMerge(0.95)(ttft_p95) AS ttft_p95_ms,
         sum(duration_ms) / 60000 AS model_minutes
@@ -41,9 +41,9 @@ LEFT JOIN
     SELECT
         period,
         countIf(startsWith(session_id, 'history:')) AS history_tasks,
-        sum(session_prompts) AS prompts,
-        countIf(session_prompts > 0) AS prompted_tasks,
-        countIf(session_prompts = 1) AS one_prompt_tasks,
+        sumIf(session_prompts, session_project != 'side-call') AS prompts,
+        countIf(session_prompts > 0 AND session_project != 'side-call') AS prompted_tasks,
+        countIf(session_prompts = 1 AND session_project != 'side-call') AS one_prompt_tasks,
         sum(session_tool_calls) AS tool_calls,
         sum(session_tool_failures) AS tool_failures,
         sum(session_tool_minutes) AS tool_minutes,
@@ -58,6 +58,7 @@ LEFT JOIN
         SELECT
             if(day > today() - {days:UInt32}, 'current', 'previous') AS period,
             session_id,
+            any(project) AS session_project,
             sum(prompts) AS session_prompts,
             sum(tool_calls) AS session_tool_calls,
             sum(tool_failures) AS session_tool_failures,
