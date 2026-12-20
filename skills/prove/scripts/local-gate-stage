@@ -1,0 +1,14 @@
+#!/bin/sh
+self=$(readlink -f -- "$0" 2>/dev/null) || self=$0
+here=${self%/*}
+interpreter=${AI_SETUP_CI_STAGE_PYTHON:-python3}
+if command -v "$interpreter" >/dev/null 2>&1; then
+    exec "$interpreter" -IS "$here/local-gate" --stage "$@"
+fi
+[ "$1" = "--capability" ] && exit 127
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    shift
+done
+shift
+[ $# -gt 0 ] || exit 127
+exec "$@"
