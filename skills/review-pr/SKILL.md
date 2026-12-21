@@ -29,8 +29,8 @@ alone means the Sol seat only. One `delegate_task` per seat, `role: "review"`,
 async, each covering all the PRs. A very large PR may get its own delegate per
 seat.
 
-A seat that is unavailable or out of quota is reported as missing. Never
-substitute a model.
+Fill a seat that is unavailable or out of quota per the global Models
+fallback, and name the swap in the review body.
 
 Brief every delegate with: read-only (no edits, no PR comments, no
 checkout of a PR branch), the pinned SHAs, how to read, the
@@ -40,7 +40,7 @@ with the repo's rules (AGENTS.md,
 repo's no-comment rule and the other conventions it enforces), the risk paths
 to push on, and this output per PR: verdict, findings as
 `R<n> [blocker|should|nit] [trivial|real|costly] <file>:<line> "<quoted code>" <what breaks>. Evidence. Fix.`,
-a score out of 10, `Reviewed` / `Not reviewed`, and the `Impact` lines.
+the `WIN` / `RISK` line, a score out of 10, `Reviewed` / `Not reviewed`, and the `Impact` lines.
 
 Wait for the completion notices. Do not poll.
 

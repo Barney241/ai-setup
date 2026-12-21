@@ -95,11 +95,23 @@ tests and guards the intent does not need. Real defects in the intended case
 get fixed, or escalated with their cost. Nits get declined in one line and
 listed as follow-ups. Every dismissal carries evidence: "out of scope",
 "pre-existing" or "tracked separately" without a link or a reason is not one.
+Flag low-value new tests (delete, trim or fold). Ask for a test only by
+naming the regression existing checks miss.
+
+## Win and risk
+
+Grade separately; bug severity is not patch risk.
+
+- **Win**: how often users feel it, not size per use. Does it pay for its
+  complexity?
+- **Risk**: `low` only if you would ship this exact diff now, no tweaks,
+  tests or caveats. Green CI and bot approvals are not enough.
 
 ## Output
 
 ```
 VERDICT: APPROVE | CHANGES
+WIN: high|medium|low <why>. RISK: low|medium|high <why>
 R1 [blocker|should|nit] [trivial|real|costly] <file>:<line> "<quoted code>" <what breaks, when>. Evidence: <…>. Fix: <smallest fix>
 Reviewed: <files or groups> Not reviewed: <files, why>
 Impact: <what changed> → <users checked> → <ok | R<n>>, or what you could not check

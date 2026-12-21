@@ -96,6 +96,8 @@ the diff touches ([Go](lang/go.md), [PostgreSQL](lang/postgres.md)).
 - Secrets least-privilege: each process reads only its own. Third-party
   tools in the same uid or container can read every mounted secret.
 - Parity across environments and sibling workloads.
+- Risky user-facing changes ship behind the repo's feature flag, staged
+  rollout or pre-release channel when it has one.
 
 ## CI/CD and supply chain
 

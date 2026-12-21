@@ -6,7 +6,7 @@ Specific repo rules win. Read `.agents/ai-setup.md`, `AGENTS.md`/`CLAUDE.md`, th
 
 For code changes ask once about all three choices via AskUserQuestion/request_user_input. Skip for Q&A, audits and shorthands (`noop`, `plan`, `full stop`, `full send`, `orch`, `sol loop`, `council`).
 
-- Execution — Build here for one service/PR. Orch delegates parallel or multi-service work in separate worktrees.
+- Execution — Build here for one service/PR. Orch delegates parallel or multi-service work in separate worktrees, only when it splits into many independent pieces (not deep bugs, early greenfield or product direction).
 - Verification — Light for small docs/config (<30 lines, targeted). Standard by default. Strict for migrations, auth, billing or contracts.
 - Stop — Plan if ambiguous, Local for exploration, PR Open, Green PR (default, full stop), Merged (full send).
 
@@ -19,7 +19,7 @@ For code changes ask once about all three choices via AskUserQuestion/request_us
 
 ## Test evidence
 
-Prefer repo checks. Assert the intended path ran and produced the right state. Missing/skipped required tests are unverified. Show regressions red before and green after. Turn recurring findings into focused tests or lint rules where practical.
+Prefer repo checks. Assert the intended path ran and produced the right state. Missing/skipped required tests are unverified. Show regressions red before and green after. A throwaway repro is proof; keep only tests that clear the repo's bar, else note `Tests kept: none`. Turn recurring findings into focused tests or lint rules where practical.
 
 ## Review rounds
 
@@ -29,7 +29,7 @@ Except noop, review code in three rounds (local for Light). Each round includes 
 2. Check tests and failure paths.
 3. Check fixes and integration on the final diff.
 
-Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add a second Sol for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. Report missing or quota-blocked seats. No same-round retries or substitutions. Only authorized quota fallback is Opus low (Strict only for Sol quota).
+Standard and Strict require `prove`, independent `proof-check` and both review seats. Add a second reviewer from the first seat's family for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. No same-round retries.
 
 ## Safety and workspace
 
@@ -48,7 +48,9 @@ Standard and Strict require `prove`, independent `proof-check`, Sol + Neon. Add 
 
 ## Models and authorization
 
-Resolve via `orchestrator_capabilities` each time. Claude drives (latest Opus medium for lead/critical work, Sonnet high otherwise). Other providers review only. Sol is latest Codex GPT Sol high. Council uses Sol, Claude Opus low and Antigravity Neon high.
+Resolve via `orchestrator_capabilities` each time. The session's family drives: Claude (latest Opus medium for lead/critical work, Sonnet high otherwise) or GPT Astra (latest, high). Leads delegate builds only to their own family. Other families only review.
+
+Review seats are the two non-driver families: Sol (latest GPT Sol high) + Neon (Antigravity Neon high) for Claude builds, Claude Opus low + Neon for Astra builds. Council seats Sol, Opus low and Neon. Fill an unavailable seat yourself, in order: an unseated non-driver family, another model or effort of that family, a fresh driver-family reviewer. Report each swap (seat, wanted, used, why).
 
 Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No repeat consent for that scope. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
 
