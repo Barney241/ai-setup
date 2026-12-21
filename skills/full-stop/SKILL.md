@@ -64,3 +64,10 @@ and not behind conflicting base commits, PR open, non-draft, auto-merge off.
 - Report in the global final-message format. Line 1: PR link, `open, not
   merged`, verdict, final head. Done lists proof, proof check and review
   outcome. Skipped / not proven lists every gap and remaining risk.
+
+## WIP on pushback
+
+When the user pushes back on an open PR, before anything else: draft it
+(`gh pr ready --undo`), prefix the title `WIP:`, confirm auto-merge is off.
+Already merged or closed: stop and report. Once resolved and pushed, drop
+`WIP:`, mark it ready and return to the gate.

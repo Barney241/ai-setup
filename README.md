@@ -33,6 +33,7 @@ sentence: "modernize #123, sol loop, full stop".
 | `file-pr` | "file a PR" | Short PR that leads with the problem. Repo preflight from `.agents/ai-setup.md`. |
 | `babysit-pr` | "babysit" | Watches a PR through CI and review bots and fixes the real findings. |
 | `modernize` | "modernize" | Rebases an old PR and decides whether it should still exist. |
+| `catch-up` | "catch up", "catch me up" | Checks whether an old thread's work is still needed: closes and cleans up if not, else modernizes it and gives a 15-second summary. |
 | `cut-release` | "cut a release" | Version, gates that mirror prod, tag, notes, deploy, health checks. |
 | `retro` | "retro" | Why did the agent do that? A better next prompt, and a patch to the skill. |
 | `fleet-analytics` | "fleet analytics", "how much did I use" | Answers usage questions from the fleet telemetry store. |

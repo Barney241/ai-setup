@@ -32,7 +32,8 @@ acceptance criteria (C1, C2), what is out of scope, the paths it owns (exact
 files or `dir/`, no globs), and what it depends on. Two
 tasks that write the same paths, migrations or generated code run one after the
 other. Work that is one PR is one task: do not split it to look busy. If the
-whole request is one small task, say so and do it without children.
+whole request is one small task, say so and do it without children. Fix no
+worker count: discovery adds tasks as findings arrive.
 
 Before dispatch, write the implementation plan for each task. Name files and
 symbols, ordered changes, contracts to preserve, edge cases, failure handling
@@ -65,20 +66,24 @@ restart, read it first. It is the truth, not your memory.
 
 Use a command when it suffices. Otherwise call `orchestrator_capabilities` once,
 then `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"`
-(shared for scouts) and explicit target ID/options. Max three builds, two with heavy gates.
+(shared for scouts) and explicit target ID/options. Run as many builds as
+free CPU, RAM and gate slots allow. Put overflow and other-OS validation on
+linked machines (`t3_environment_links`) rather than queueing.
 
-Use the latest enabled Claude models. Set `target.providerInstanceId`,
+Children use your family (global Models). Set `target.providerInstanceId`,
 `target.model` and `target.options.effort` explicitly from capabilities.
 
-- Opus medium for dependency bottlenecks, integration, shared contracts,
-  migrations, auth, billing, concurrency, data integrity or uncertain design.
-- Sonnet high for other implementation and tests. Haiku for read-only scouts.
+- Claude: Opus medium for dependency bottlenecks, integration, shared
+  contracts, migrations, auth, billing, concurrency, data integrity or
+  uncertain design. Sonnet high otherwise, Haiku for scouts. Astra: latest high.
+- When discovery stalls, add one read-only scout from another family.
 - Check the returned provider, model and options against the ledger before
   approving edits. Pause a mismatch. If risk grows, stop edits and hand off
-  to Opus medium with the current head, verified work and remaining plan.
+  to your family's strongest model with the current head, verified work and
+  remaining plan.
 
 Honor user choices, required seats, fixed comparisons and provider limits.
-Report unavailable models or quota failures without retries or substitutions.
+Fill unavailable review seats per global Models and record the swap.
 
 Children inherit committed HEAD only, without chat history. Name the base
 and keep the exact first line below to activate child hooks.
@@ -139,7 +144,7 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
 | BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
 | Missing status, interrupted or failed | Read recent messages once. Resend once or replace. |
-| Quota, auth, outage or unavailable model | Report the missing seat. Never retry or substitute. |
+| Quota, auth, outage or unavailable model | Reviewer: fill per global Models, record the swap. Builder: replace within your family, else report. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 

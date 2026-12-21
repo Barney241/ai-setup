@@ -42,7 +42,8 @@ missing or pre-failing checks in the brief.
 
 In T3, call `orchestrator_capabilities`. Use the Sol seat from the model
 roster in the global rules (the `codex` provider, latest GPT Sol, high
-effort) unless the user named a version. Do not hardcode an ID. Set the
+effort) unless the user named a version. For an Astra build, use the Opus
+low seat instead. Do not hardcode an ID. Set the
 effort in `target.options`. Record provider, model, and effort only if
 exposed. Use `delegate_task` every round (`role: "review"`,
 `mode: "async"`). Save `taskId`. New `clientRequestId` per round.
@@ -51,8 +52,8 @@ exposed. Use `delegate_task` every round (`role: "review"`,
 
 If T3 tools are not listed, try one direct capability call. Outside T3, use
 a native Sol subagent and keep its ID. In Claude Code, use a custom subagent
-only if it is set up to run Sol. If no route runs Sol, report the blocker. Do
-not substitute a model.
+only if it is set up to run Sol. If no route runs the seat, fill it per the
+global Models fallback and report the swap.
 
 Do not edit scoped files while review runs. Wait for the notice. Do not
 poll or start a second reviewer. Timeout, error, or no reply is not
@@ -70,11 +71,13 @@ Read surrounding code. Find bugs, broken callers, mismatch with intent.
 Look past the diff: check who uses what changed, and end with Impact lines.
 Skip style unless it hides a bug. Hold to the smallest change. Flag code,
 tests, or guards the intent does not need. Other paths, rare cases, small
-perf, extra compat: nits.
+perf, extra compat: nits. Ask for a test only when you name the regression
+existing checks miss.
 blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
 Reply:
 VERDICT: APPROVE or CHANGES
 SCORE: <0-10>, how ready this diff is to merge as is
+WIN: high|medium|low <why>. RISK: low|medium|high <why> (low = ship as is now)
 S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion> (stable ids)
 Impact: <what changed> → <users checked> → <ok | S<n>>, or what you could not check
 ```
@@ -88,8 +91,8 @@ Check each finding and severity yourself. Another path, rare case, or
 small cost is a nit, whatever label it came with.
 
 - Agree: smallest fix. Prefer delete or narrow over new lock, cache,
-  helper, or option. Fix the case that happened. Add one focused test
-  that fails without the fix, if intent needs it.
+  helper, or option. Fix the case that happened and prove it. Keep a test
+  only if it clears the repo's testing bar; never add one for a nit.
 - Disagree: say why, with evidence (file:line, test, output).
 - Out of scope or nit: decline in one line. List as follow-up.
 

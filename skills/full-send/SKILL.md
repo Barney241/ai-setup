@@ -104,6 +104,8 @@ Full confidence means all of these are true on the latest commit:
 - Review bots have finished, and each finding is fixed or dismissed with a
   written reason.
 - No human review still requests changes.
+- Every review seat (you, under Light) graded the final head `RISK: low`.
+  Otherwise stop at the `full-stop` gate and ask, with the risk reasons.
 - The branch is up to date with the default branch, and GitHub reports it as
   mergeable.
 
