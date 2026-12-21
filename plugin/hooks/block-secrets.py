@@ -115,6 +115,13 @@ def resolve(token, cwd):
     return path if os.path.isabs(path) else os.path.join(cwd, path)
 
 
+def matches(pattern):
+    try:
+        return glob.glob(pattern)
+    except (RecursionError, ValueError, OSError):
+        return []
+
+
 def lex(text):
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -226,7 +233,9 @@ def check_bash(command, cwd):
                 if reason:
                     block(reason)
                 continue
-            for candidate in glob.glob(path):
+            for candidate in matches(path):
+                if os.path.isdir(candidate):
+                    continue
                 reason = sensitivity(candidate)
                 if reason:
                     block(reason, f"`{token}` expanded onto {os.path.basename(candidate)}. List the directory, then name the files you want.")

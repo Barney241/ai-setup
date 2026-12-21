@@ -147,6 +147,15 @@ class KubeconfigPathTest(GuardCase):
         self.assertBlocked("cat ./config")
         self.assertAllowed("cat config.example")
 
+    def test_glob_over_kube_dir_holding_only_cache_allows(self):
+        (Path(self.cwd) / ".kube" / "cache").mkdir(parents=True)
+        (Path(self.cwd) / ".kube" / "cache" / "a.json").write_text("x")
+        self.assertAllowed("cat .kube/*")
+
+    def test_pathological_globs_never_crash_the_hook(self):
+        self.assertAllowed("cat " + "*/" * 1200 + "leaf")
+        self.assertAllowed("cat ./\x00/*")
+
     def test_glob_over_kube_cache_dir_allows(self):
         cache = Path(self.cwd) / ".kube" / "cache"
         cache.mkdir(parents=True)
@@ -193,6 +202,9 @@ class KubectlDumpTest(GuardCase):
             "kubectl config view -o jsonpath='{.contexts[*].name}'",
             "kubectl config view --raw=false",
             "kubectl config view --raw=true --raw=false",
+            "kubectl config view --flatten=false",
+            "kubectl config view --raw=0",
+            "kubectl config view --raw=f",
             "kubectl config get-contexts",
             "kubectl --context x config get-contexts -o name",
             "kubectl config current-context",
@@ -231,6 +243,8 @@ class KubectlDumpTest(GuardCase):
             "kubecolor get secret foo -o yaml",
             "x=$(kubectl get secret foo -o json)",
             "kubectl get secrets -Aoyaml",
+            "kubectl get secret foo -o template='{{.data}}'",
+            "kubectl get secret foo -o go-template-file=/tmp/t",
             "kubectl get secrets -A -oyaml",
             "kubectl get -o go-template='{{.metadata.name | printf \"%s\"}}' secret foo",
             "kubectl get --as-uid u secrets -o yaml",
