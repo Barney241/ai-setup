@@ -1,9 +1,11 @@
+import ast
 import importlib.machinery
 import importlib.util
 import inspect
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import stat
@@ -107,8 +109,44 @@ SIGNAL_AFTER_HANDLERS = (
 )
 SPAWN_FAILURE = "preexec_fn=die_with_parent(os.getpid(), own_group=True),"
 SPAWN_FAILS_HERE = "cwd='/nonexistent-injected-directory',"
+def product_result_environment():
+    found = {}
+    for node in ast.parse(GATE.read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and getattr(node.targets[0], "id", None) in ("RESULT_ENV", "RESULT_ENV_PREFIXES"):
+            value = node.value
+            if isinstance(value, ast.Call):
+                value = value.args[0]
+            found[node.targets[0].id] = ast.literal_eval(value)
+    return tuple(found["RESULT_ENV"]), tuple(found["RESULT_ENV_PREFIXES"])
+
+
+PRODUCT_NAMES, PRODUCT_PREFIXES = product_result_environment()
+HOST_TOOLCHAIN = re.compile(
+    "|".join(
+        [re.escape(name) for name in PRODUCT_NAMES]
+        + [re.escape(prefix) + ".*" for prefix in PRODUCT_PREFIXES]
+        + [r"CPP|LD|AR|AS|NM|RANLIB|STRIP|GO[A-Z0-9_]*|RUST.*|NODE_.*|NIX_(CFLAGS|LDFLAGS|CC|BINTOOLS|HARDENING|ENFORCE|DONT_SET_RPATH|BUILD).*"]
+    )
+)
+COMPLETED_THEN_FAILURE ="exec(\"process.wait()\\nraise OSError(5, 'injected')\")"
+TERM_THEN_FAILURE = (
+    "exec(\"while not os.path.exists(os.environ['CLIENT_LOG'] + '.ready'):\\n    time.sleep(0.01)\\n"
+    "os.kill(os.getpid(), signal.SIGTERM)\\ntime.sleep(0.05)\\nraise OSError(5, 'injected')\")"
+)
+LOG_TERM_DELIVERIES_AFTER = 'ALTERNATE_ENV_KEY = "env_alt"\n'
+LOG_TERM_DELIVERIES = (
+    "_real_kill = os.kill\n\n\n"
+    "def _logged_kill(pid, number):\n"
+    "    if number == signal.SIGTERM and pid != os.getpid():\n"
+    "        with open(os.environ['CLIENT_LOG'] + '.kills', 'a') as handle:\n"
+    "            handle.write('x')\n"
+    "    _real_kill(pid, number)\n\n\n"
+    "os.kill = _logged_kill\n"
+)
 TERM_BURST = 40
 TERM_BURST_PAUSE = 0.005
+LONG_PATH = "/" + "p" * 2047
+ALTERNATE_LONG_PATH = "/" + "q" * 2047
 
 REFUSAL_WITHOUT_AFFIRMATION = (
     ({"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "0"}, (70,)),
@@ -174,6 +212,8 @@ class RemoteCase(Case):
             LOCAL_LOG=str(self.local_log),
             TMPDIR=str(self.out),
         )
+        for name in [name for name in self.env if HOST_TOOLCHAIN.fullmatch(name)]:
+            del self.env[name]
 
     def inject(self, anchor, addition, occurrence=0, replace=False):
         helper = self.gate_path()
@@ -196,6 +236,13 @@ class RemoteCase(Case):
 
     def fail_after_the_spawn(self):
         self.inject(WAIT_FOR_CLIENT, AFTER_SPAWN_FAILURE, replace=True)
+
+    def log_term_deliveries(self):
+        self.inject(LOG_TERM_DELIVERIES_AFTER, LOG_TERM_DELIVERIES)
+
+    def term_deliveries(self):
+        path = pathlib.Path(f"{self.client_log}.kills")
+        return len(path.read_text()) if path.exists() else 0
 
     def assert_client_stopped_once(self):
         wait_for(lambda: self.is_gone(self.client_pid()), seconds=12)
@@ -580,6 +627,8 @@ LISTED = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-
 SECOND = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-beta", "argv": [*LINT[:-1], "beta"], "cwd": "ci", "env": {"GOWORK": "off"}}
 
 
+UNGUARDED_ALTERNATE = {**{"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}, "NIX_CFLAGS_COMPILE": "-O2"}
+UNGUARDED_ALTERNATE_VALUES = dict(UNGUARDED_ALTERNATE)
 ALTERNATE_VALUES = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
 ALTERNATE_PROFILE = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
 
@@ -841,9 +890,139 @@ class ListedGateTests(RemoteCase):
         done = self.run_listed(command=(*LINT[:-1], "beta"), env=ALTERNATE_VALUES)
         self.assertEqual((done.returncode, [call["argv"][3] for call in self.dispatches()], self.local_runs()), (0, ["demo-lint-beta"], 0), done.stderr)
 
-    def test_the_alternate_does_not_widen_a_true_conflict(self):
-        self.configure([{**LISTED, "env_alt": ALTERNATE_PROFILE}, {**LISTED, "gate": "demo-lint-twin"}])
-        self.assert_stays(env=ALTERNATE_VALUES)
+    def test_an_alternate_only_unguarded_variable_never_blends_into_the_primary_profile(self):
+        self.configure([{**LISTED, "env_alt": UNGUARDED_ALTERNATE}])
+        for env, expected in (
+            ({}, 1),
+            (UNGUARDED_ALTERNATE_VALUES, 1),
+            ({"NIX_CFLAGS_COMPILE": "-O2"}, 0),
+            ({"NIX_CFLAGS_COMPILE": ""}, 0),
+            ({**UNGUARDED_ALTERNATE_VALUES, "GOWORK": "off"}, 0),
+            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": ""}, 0),
+            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": None}, 0),
+            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": "-O3"}, 0),
+        ):
+            with self.subTest(env=str(env)):
+                self.client_log.unlink(missing_ok=True)
+                self.local_log.unlink(missing_ok=True)
+                done = self.run_listed(env=env)
+                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
+
+    def test_an_alternate_that_requires_an_unguarded_variable_unset_distinguishes_the_empty_string(self):
+        self.configure([{**LISTED, "env_alt": {"GOWORK": "off", "NIX_CFLAGS_COMPILE": None}}])
+        for env, expected in (({}, 1), ({"NIX_CFLAGS_COMPILE": ""}, 0), ({"NIX_CFLAGS_COMPILE": "x"}, 0)):
+            with self.subTest(env=str(env)):
+                self.client_log.unlink(missing_ok=True)
+                self.local_log.unlink(missing_ok=True)
+                done = self.run_listed(env=env)
+                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
+
+    def test_an_inherited_host_toolchain_never_reaches_the_gate_under_test(self):
+        for name in ("CC", "CXX", "PKG_CONFIG", "PKG_CONFIG_PATH", "NIX_CFLAGS_COMPILE", "LD_LIBRARY_PATH", "CGO_ENABLED", "GOFLAGS", "RUSTFLAGS"):
+            self.assertTrue(HOST_TOOLCHAIN.fullmatch(name), name)
+        for name in ("PATH", "HOME", "TMPDIR", "AI_SETUP_LOCAL_GATE", "LOCAL_LOG"):
+            self.assertFalse(HOST_TOOLCHAIN.fullmatch(name), name)
+        for name in PRODUCT_NAMES:
+            self.assertTrue(HOST_TOOLCHAIN.fullmatch(name), name)
+        for prefix in PRODUCT_PREFIXES:
+            self.assertTrue(HOST_TOOLCHAIN.fullmatch(prefix + "SAMPLE"), prefix)
+        self.assertEqual([name for name in self.env if HOST_TOOLCHAIN.fullmatch(name)], ["GOWORK"])
+        self.assertEqual(self.env["GOWORK"], "off")
+
+    def test_a_listed_alternate_and_a_legacy_entry_with_different_ids_route_alone_and_stay_local_together(self):
+        listed = {
+            "project": "example", "job": "unit", "phase": "test", "gate": "example-listed", "argv": list(EXAMPLE),
+            "cwd": "", "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"},
+        }
+        profiles = ({}, {"CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"})
+
+        def outcome(env):
+            self.client_log.unlink(missing_ok=True)
+            self.local_log.unlink(missing_ok=True)
+            done = self.run_gate(EXAMPLE, labels=("example", "unit", "test"), env=env, cwd=self.checkout)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return [call["argv"][3] for call in self.dispatches()], self.local_runs()
+
+        self.configure([listed])
+        for profile in profiles:
+            with self.subTest(listed_alone=str(profile)):
+                self.assertEqual(outcome(profile), (["example-listed"], 0))
+        self.gates_config.unlink()
+        self.gate_config.write_text(json.dumps(EXAMPLE_GATE))
+        self.gate_config.chmod(0o644)
+        self.assertEqual(outcome({}), (["example-unit"], 0))
+        self.configure([listed])
+        for profile in profiles:
+            with self.subTest(together=str(profile)):
+                self.assertEqual(outcome(profile), ([], 1))
+
+    def test_pkg_config_variables_keep_either_profile_here_unless_listed(self):
+        self.configure_alternate()
+        for name in ("PKG_CONFIG", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_ALLOW_SYSTEM_LIBS", "PKG_CONFIG_X86_64_UNKNOWN_LINUX_GNU_PATH"):
+            for profile in ({}, ALTERNATE_VALUES):
+                with self.subTest(name=name, profile=bool(profile)):
+                    self.assert_stays(env={**profile, name: "x"})
+
+    def test_a_listed_long_pkg_config_path_routes_exactly_and_nothing_else_widens(self):
+        both = {"PKG_CONFIG_PATH": LONG_PATH}
+        self.configure([{**LISTED, "env": {**LISTED["env"], **both}, "env_alt": {**ALTERNATE_PROFILE, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}}])
+        for env, expected in (
+            ({"PKG_CONFIG_PATH": LONG_PATH}, 1),
+            ({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}, 1),
+            ({"PKG_CONFIG_PATH": LONG_PATH[:-1]}, 0),
+            ({"PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}, 0),
+            ({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": LONG_PATH}, 0),
+            ({}, 0),
+        ):
+            with self.subTest(env=str(env)[:60]):
+                self.client_log.unlink(missing_ok=True)
+                self.local_log.unlink(missing_ok=True)
+                done = self.run_listed(env=env)
+                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
+
+    def test_the_value_bounds_stay_except_for_the_exact_pkg_config_path(self):
+        accepted = {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2047}}
+        self.configure([accepted])
+        done = self.run_listed(env={"PKG_CONFIG_PATH": accepted["env"]["PKG_CONFIG_PATH"]})
+        self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
+        for entry in (
+            {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2048}},
+            {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_LIBDIR": "/" + "p" * 512}},
+            {**LISTED, "env": {"GOWORK": "off", "CC": "c" * 513}},
+            {**LISTED, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2048}},
+            {**LISTED, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "PKG_CONFIG_SYSROOT_DIR": "/" + "p" * 512}},
+        ):
+            with self.subTest(entry=str(entry["env"])[:40] + str(entry.get("env_alt", ""))[:40]):
+                self.configure([entry])
+                self.assert_stays()
+
+    def test_a_scheduler_record_completed_before_a_supervision_failure_is_published_once_as_failure(self):
+        self.inject(WAIT_FOR_CLIENT, COMPLETED_THEN_FAILURE, replace=True)
+        done = self.run_listed()
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+        self.assertIn("not running it again", done.stderr)
+        (record,) = self.records()
+        self.assertEqual((record["step"], record["outcome"], record["exit_code"]), ("remote", "failure", 70))
+        self.assertEqual(list(self.store.glob(".*.publish")), [])
+
+    def test_a_term_followed_by_a_supervision_failure_is_delivered_once_with_one_cancelled_record(self):
+        self.log_term_deliveries()
+        self.inject(WAIT_FOR_CLIENT, TERM_THEN_FAILURE, replace=True)
+        done = self.run_listed(env={"CLIENT_COUNT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 1, 0), done.stderr)
+        self.assertEqual(self.term_deliveries(), 1, done.stderr)
+        self.assertEqual(pathlib.Path(f"{self.client_log}.signals").read_text(), f"{int(signal.SIGTERM)}\n")
+        (record,) = self.records()
+        self.assertEqual((record["step"], record["outcome"], record["cancel_signal"]), ("remote", "cancelled", signal.SIGTERM))
+
+    def test_a_failure_alone_stops_the_client_with_one_term(self):
+        self.log_term_deliveries()
+        self.fail_after_the_spawn()
+        done = self.run_listed(env={"CLIENT_WAIT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertEqual(self.term_deliveries(), 1, done.stderr)
+        self.assert_client_stopped_once()
 
     def test_a_nested_checkout_keeps_the_gate_here(self):
         (self.service / ".git").write_text("gitdir: elsewhere\n")
@@ -2047,6 +2226,43 @@ class StageAlternateTests(StageBase):
         ):
             with self.subTest(extra=str(extra)):
                 self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, **extra}), (0, 1))
+
+    def test_pkg_config_variables_keep_either_profile_here_unless_listed(self):
+        for name in ("PKG_CONFIG", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_ALLOW_SYSTEM_LIBS"):
+            for profile in ({"GOWORK": "off"}, ALTERNATE_VALUES):
+                with self.subTest(name=name, profile=str(profile)):
+                    self.assertEqual(self.stage_outcome({**profile, name: "x"}), (0, 1))
+        self.write_gates([{**ENTRY, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": LONG_PATH}, "env_alt": {**ALTERNATE_PROFILE, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}}])
+        self.assertEqual(self.stage_outcome({"GOWORK": "off", "PKG_CONFIG_PATH": LONG_PATH}), (1, 0))
+        self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}), (1, 0))
+        self.assertEqual(self.stage_outcome({"GOWORK": "off", "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}), (0, 1))
+        self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": LONG_PATH}), (0, 1))
+        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (0, 1))
+
+    def test_an_alternate_only_unguarded_variable_never_blends_into_the_primary_profile(self):
+        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": UNGUARDED_ALTERNATE}])
+        for env, expected in (
+            ({"GOWORK": "off"}, (1, 0)),
+            (UNGUARDED_ALTERNATE_VALUES, (1, 0)),
+            ({"GOWORK": "off", "NIX_CFLAGS_COMPILE": "-O2"}, (0, 1)),
+            ({"GOWORK": "off", "NIX_CFLAGS_COMPILE": ""}, (0, 1)),
+            ({**UNGUARDED_ALTERNATE_VALUES, "GOWORK": "off"}, (0, 1)),
+            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": ""}, (0, 1)),
+        ):
+            with self.subTest(env=str(env)):
+                self.assertEqual(self.stage_outcome(env), expected)
+        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "NIX_CFLAGS_COMPILE": None}}])
+        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (1, 0))
+        self.assertEqual(self.stage_outcome({"GOWORK": "off", "NIX_CFLAGS_COMPILE": ""}), (0, 1))
+
+    def test_a_term_followed_by_a_supervision_failure_is_delivered_once(self):
+        self.log_term_deliveries()
+        self.inject(WAIT_FOR_CLIENT, TERM_THEN_FAILURE, replace=True)
+        done = self.run_outer(env={"CLIENT_COUNT": "1", "GOWORK": "off"})
+        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
+        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
+        self.assertEqual(self.term_deliveries(), 1, done.stderr)
+        self.assertEqual(pathlib.Path(f"{self.client_log}.signals").read_text(), f"{int(signal.SIGTERM)}\n")
 
     def test_a_malformed_alternate_disables_the_whole_list(self):
         for alternate in (None, [], {}, {"CC": "alt-cc"}, {"GOWORK": "off", "CC": 1}, {"GOWORK": "off", "bad name": "x"}):

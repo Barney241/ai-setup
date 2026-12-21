@@ -73,6 +73,7 @@ CWD_PART = re.compile(r"[A-Za-z0-9._-]{1,128}")
 CWD_LIMIT = 256
 GATE_KEYS = {"project", "job", "phase", "gate", "argv", "cwd", "env"}
 ALTERNATE_ENV_KEY = "env_alt"
+ENV_VALUE_LIMITS = {"PKG_CONFIG_PATH": 2048}
 RESULT_ENV = frozenset((
     "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE",
     "GOSUMDB", "GOFIPS140", "GOEXPERIMENT", "GODEBUG", "GOOS", "GOARCH", "GOAMD64", "GOARM", "GO386", "GOWORK",
@@ -80,7 +81,7 @@ RESULT_ENV = frozenset((
     "CXX", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "NODE_OPTIONS", "NODE_ENV", "NODE_PATH", "PYTHONPATH",
     "PYTHONHOME", "PYTHONSTARTUP", "PYTHONOPTIMIZE",
 ))
-RESULT_ENV_PREFIXES = ("LD_", "CGO_", "GOTEST", "GOLANGCI", "JEST_", "CARGO_BUILD", "CARGO_TARGET_", "CARGO_ENCODED_")
+RESULT_ENV_PREFIXES = ("LD_", "CGO_", "PKG_CONFIG", "GOTEST", "GOLANGCI", "JEST_", "CARGO_BUILD", "CARGO_TARGET_", "CARGO_ENCODED_")
 ROOT_UIDS = (0, os.stat(os.sep).st_uid)
 PRESTART = b"prestart\n"
 DISPATCHED = b"dispatched\n"
@@ -548,7 +549,7 @@ def safe_env(value):
     for name, required in value.items():
         if not ENV_NAME.fullmatch(name):
             return False
-        if required is not None and not (isinstance(required, str) and len(required) <= TEXT_LIMIT and "\0" not in required):
+        if required is not None and not (isinstance(required, str) and len(required) <= ENV_VALUE_LIMITS.get(name, TEXT_LIMIT) and "\0" not in required):
             return False
     return True
 
@@ -597,9 +598,12 @@ def configured_gates():
     return parsed
 
 
-def environment_matches(environ, required):
+def environment_matches(environ, required, declared=()):
     for name, value in required.items():
         if environ.get(name) != value:
+            return False
+    for name in declared:
+        if name not in required and name in environ:
             return False
     for name in environ:
         if (name in RESULT_ENV or name.startswith(RESULT_ENV_PREFIXES)) and name not in required:
@@ -607,10 +611,10 @@ def environment_matches(environ, required):
     return True
 
 
-def environment_profiles(entry):
-    if ALTERNATE_ENV_KEY in entry:
-        return (entry["env"], entry[ALTERNATE_ENV_KEY])
-    return (entry["env"],)
+def entry_environment_matches(environ, entry):
+    profiles = (entry["env"], entry[ALTERNATE_ENV_KEY]) if ALTERNATE_ENV_KEY in entry else (entry["env"],)
+    declared = set().union(*profiles) if len(profiles) > 1 else ()
+    return any(environment_matches(environ, profile, declared) for profile in profiles)
 
 
 def listed_candidates(environ, project, job, phase, command):
@@ -619,7 +623,7 @@ def listed_candidates(environ, project, job, phase, command):
         (entry["gate"], entry["cwd"])
         for entry in configured_gates()
         if (entry["project"], entry["job"], entry["phase"], entry["argv"]) == (project, job, phase, wanted)
-        and any(environment_matches(environ, profile) for profile in environment_profiles(entry))
+        and entry_environment_matches(environ, entry)
     }
 
 
@@ -803,10 +807,12 @@ def supervise_remote(argv, environ, relay=True, grace=None):
                 deliver(number)
             status = wait_bounded(process, started, grace)
         except BaseException as error:
-            stop_child(process, grace)
+            stop_child(process, grace, deliver)
             if isinstance(error, OSError):
-                raise SupervisionFailure(received) from error
+                raise SupervisionFailure(received, previous) from error
             raise
+    except SupervisionFailure:
+        raise
     except BaseException:
         release_signals(previous)
         raise
@@ -820,16 +826,17 @@ class SpawnFailure(Exception):
 
 
 class SupervisionFailure(SpawnFailure):
-    def __init__(self, received):
+    def __init__(self, received, previous):
         super().__init__(received)
         self.args = ("the remote run could not be supervised",)
+        self.previous = previous
 
 
-def stop_child(process, grace):
+def stop_child(process, grace, deliver):
     bound = float(DEFAULT_GRACE_SECONDS) if grace is None else grace
     try:
         if process.poll() is None:
-            os.kill(process.pid, signal.SIGTERM)
+            deliver(signal.SIGTERM)
             try:
                 process.wait(timeout=bound)
             except subprocess.TimeoutExpired:
@@ -842,6 +849,8 @@ def stop_child(process, grace):
 
 
 def fail_closed(failure):
+    if isinstance(failure, SupervisionFailure):
+        release_signals(failure.previous)
     if failure.received:
         exit_like(-failure.received[0])
     if isinstance(failure, SupervisionFailure):
@@ -1001,14 +1010,18 @@ def run_remote(tool, remote, project, job, phase, environ, own_path):
             "--", client, "--root", root, "--gate", gate, "--status-file", marker,
         ]
         restore_defaults()
+        unsupervised = False
         try:
             status, received, previous = supervise_remote(argv, dict(environ, AI_SETUP_CI_DIR=spool))
+        except SupervisionFailure as failure:
+            unsupervised = True
+            status, received, previous = SCHEDULER_EXIT, failure.received, failure.previous
         except SpawnFailure as failure:
             fail_closed(failure)
             return
         outcome = read_marker(marker)
         records = load_records(spool)
-    untrusted = status == 0 and outcome != DISPATCHED
+    untrusted = unsupervised or (status == 0 and outcome != DISPATCHED)
     if untrusted:
         records = {name: as_failed(data, SCHEDULER_EXIT) for name, data in records.items()}
     if outcome == PRESTART:
@@ -1024,6 +1037,9 @@ def run_remote(tool, remote, project, job, phase, environ, own_path):
     if cancelled is not None:
         exit_like(cancelled)
     release_signals(previous)
+    if unsupervised:
+        say("the remote run could not be supervised, so its result is not known; not running it again")
+        sys.exit(SCHEDULER_EXIT)
     if untrusted:
         say("the remote client reported no dispatch, so the result is not trusted; not running it again")
         sys.exit(SCHEDULER_EXIT)
