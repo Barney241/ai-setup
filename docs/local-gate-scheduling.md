@@ -85,6 +85,9 @@ The helper calls `ci-worker-run --root ROOT --gate ID --status-file PATH` and no
 | Result | What happens |
 | --- | --- |
 | `prestart` receipt and status 69, no cancellation seen | the gate runs here once, with its normal reservation and record; after a fallback nothing is injected or dispatched again |
+| a signal that arrives while the fallback is being decided | the pending signals are delivered to the helper's handlers and counted first; a counted signal means no fallback and the normal cancelled record. Only then are default dispositions restored, so a later signal ends the helper before the local run starts |
+| the client could not be started | the gate runs here once, unless a signal was already seen; then it exits like that signal |
+| the client was started but supervising it failed | the client is stopped (TERM, then a group KILL after the grace), the gate exits 70 or like a seen signal, and nothing runs here |
 | `prestart` receipt with any other status, or a `cancelled` receipt | never run here; a status of 0 becomes 70, any other status is returned as it is |
 | `dispatched` | the client's status is returned: the remote code, `128+N` for a signal, `70` when the result is lost. It is never run again |
 | neither | never run again; a status of 0 becomes 70, any other status is returned as it is. A status such as 69 without the `prestart` receipt does not start a local run |

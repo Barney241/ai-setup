@@ -399,7 +399,7 @@ def source_directories_are_closed(path, owners, count):
         info = os.stat(current)
         if info.st_uid not in owners or not directory_is_safe(current, owners):
             return False
-        if index >= len(parts) - count and not os.path.islink(current) and info.st_mode & 0o022:
+        if index >= len(parts) - count and info.st_mode & 0o022:
             return False
     return True
 
@@ -771,18 +771,63 @@ def supervise_remote(argv, environ, relay=True, grace=None):
         if signal.getsignal(number) != signal.SIG_IGN
     }
     try:
-        process = subprocess.Popen(
-            argv, env=environ, close_fds=False, stdin=subprocess.DEVNULL,
-            preexec_fn=die_with_parent(os.getpid(), own_group=True),
-        )
+        try:
+            process = subprocess.Popen(
+                argv, env=environ, close_fds=False, stdin=subprocess.DEVNULL,
+                preexec_fn=die_with_parent(os.getpid(), own_group=True),
+            )
+        except OSError:
+            raise SpawnFailure(received) from None
         child.append(process)
-        for number in dict.fromkeys(received):
-            deliver(number)
-        status = wait_bounded(process, started, grace)
+        try:
+            for number in dict.fromkeys(received):
+                deliver(number)
+            status = wait_bounded(process, started, grace)
+        except BaseException as error:
+            stop_child(process, grace)
+            if isinstance(error, OSError):
+                raise SupervisionFailure(received) from error
+            raise
     except BaseException:
         release_signals(previous)
         raise
     return status, received, previous
+
+
+class SpawnFailure(Exception):
+    def __init__(self, received):
+        super().__init__("the remote client could not be started")
+        self.received = received
+
+
+class SupervisionFailure(SpawnFailure):
+    def __init__(self, received):
+        super().__init__(received)
+        self.args = ("the remote run could not be supervised",)
+
+
+def stop_child(process, grace):
+    bound = float(DEFAULT_GRACE_SECONDS) if grace is None else grace
+    try:
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=bound)
+            except subprocess.TimeoutExpired:
+                pass
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    except OSError:
+        pass
+
+
+def fail_closed(failure):
+    if failure.received:
+        exit_like(-failure.received[0])
+    if isinstance(failure, SupervisionFailure):
+        say("the remote run could not be supervised, so its result is not known; not running it again")
+        sys.exit(SCHEDULER_EXIT)
 
 
 def release_signals(previous):
@@ -795,6 +840,15 @@ def freeze_signals(received):
     waiting = signal.sigpending()
     if not received:
         received.extend(number for number in FORWARDED_SIGNALS if number in waiting)
+
+
+def commit_fallback(received, previous):
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, FORWARDED_SIGNALS)
+    freeze_signals(received)
+    if received:
+        return False
+    release_signals(previous)
+    return True
 
 
 def thaw_signals():
@@ -930,7 +984,8 @@ def run_remote(tool, remote, project, job, phase, environ, own_path):
         restore_defaults()
         try:
             status, received, previous = supervise_remote(argv, dict(environ, AI_SETUP_CI_DIR=spool))
-        except OSError:
+        except SpawnFailure as failure:
+            fail_closed(failure)
             return
         outcome = read_marker(marker)
         records = load_records(spool)
@@ -939,20 +994,17 @@ def run_remote(tool, remote, project, job, phase, environ, own_path):
         records = {name: as_failed(data, SCHEDULER_EXIT) for name, data in records.items()}
     if outcome == PRESTART:
         freeze_signals(received)
-    fallback = outcome == PRESTART and status == REFUSED_EXIT and not received
-    published = False
-    if not fallback:
-        published = publish_records(records, environ, status, received)
+    if outcome == PRESTART and status == REFUSED_EXIT and not received and commit_fallback(received, previous):
+        thaw_signals()
+        say("no remote worker took the job, running it here")
+        return
+    published = publish_records(records, environ, status, received)
     if not published:
         freeze_signals(received)
     cancelled = interrupted_status(status, received)
     if cancelled is not None:
         exit_like(cancelled)
     release_signals(previous)
-    if fallback:
-        thaw_signals()
-        say("no remote worker took the job, running it here")
-        return
     if untrusted:
         say("the remote client reported no dispatch, so the result is not trusted; not running it again")
         sys.exit(SCHEDULER_EXIT)
@@ -1101,20 +1153,20 @@ def run_stage(route, environ):
         own_the_children()
         try:
             status, received, previous = supervise_remote(argv, dict(environ), grace=grace_seconds(environ))
-        except OSError:
+        except SpawnFailure as failure:
+            fail_closed(failure)
             return
         outcome = read_marker(marker)
     if outcome == PRESTART:
         freeze_signals(received)
-    fallback = outcome == PRESTART and status == REFUSED_EXIT and not received
+    if outcome == PRESTART and status == REFUSED_EXIT and not received and commit_fallback(received, previous):
+        thaw_signals()
+        say("no remote worker took the job, running it here")
+        return
     cancelled = interrupted_status(status, received)
     if cancelled is not None:
         exit_like(cancelled)
     release_signals(previous)
-    if fallback:
-        thaw_signals()
-        say("no remote worker took the job, running it here")
-        return
     if status == 0 and outcome != DISPATCHED:
         say("the remote client reported no dispatch, so the result is not trusted; not running it again")
         sys.exit(SCHEDULER_EXIT)

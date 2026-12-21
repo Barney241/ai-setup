@@ -92,6 +92,21 @@ LOCAL_TEST = textwrap.dedent(
 )
 
 
+FIRST_FREEZE = "    if outcome == PRESTART:\n        freeze_signals(received)\n"
+KILL_SELF = "    os.kill(os.getpid(), signal.SIGTERM)\n"
+KILL_SELF_INDENTED = "        os.kill(os.getpid(), signal.SIGTERM)\n        thaw_signals()\n"
+FALLBACK_HANDOFF = "        thaw_signals()\n"
+WAIT_FOR_CLIENT = "status = wait_bounded(process, started, grace)"
+AFTER_SPAWN_FAILURE = (
+    "exec(\"while not os.path.exists(os.environ['CLIENT_LOG'] + '.ready'):\\n"
+    "    time.sleep(0.01)\\nraise OSError(5, 'injected')\")"
+)
+SIGNAL_AFTER_HANDLERS = (
+    "    previous = {\n        number: signal.signal(number, forward)\n        for number in FORWARDED_SIGNALS\n"
+    "        if signal.getsignal(number) != signal.SIG_IGN\n    }\n"
+)
+SPAWN_FAILURE = "preexec_fn=die_with_parent(os.getpid(), own_group=True),"
+SPAWN_FAILS_HERE = "cwd='/nonexistent-injected-directory',"
 TERM_BURST = 40
 TERM_BURST_PAUSE = 0.005
 
@@ -159,6 +174,32 @@ class RemoteCase(Case):
             LOCAL_LOG=str(self.local_log),
             TMPDIR=str(self.out),
         )
+
+    def inject(self, anchor, addition, occurrence=0, replace=False):
+        helper = self.gate_path()
+        source = helper.read_text()
+        position = -1
+        for _ in range(occurrence + 1):
+            position = source.find(anchor, position + 1)
+            self.assertNotEqual(position, -1, anchor)
+        if replace:
+            helper.write_text(source[:position] + addition + source[position + len(anchor):])
+        else:
+            cut = position + len(anchor)
+            helper.write_text(source[:cut] + addition + source[cut:])
+
+    def term_pending_after_the_first_freeze(self, occurrence):
+        self.inject(FIRST_FREEZE, KILL_SELF, occurrence)
+
+    def term_pending_at_the_fallback_handoff(self, occurrence):
+        self.inject(FALLBACK_HANDOFF, KILL_SELF_INDENTED, occurrence, replace=True)
+
+    def fail_after_the_spawn(self):
+        self.inject(WAIT_FOR_CLIENT, AFTER_SPAWN_FAILURE, replace=True)
+
+    def assert_client_stopped_once(self):
+        wait_for(lambda: self.is_gone(self.client_pid()), seconds=12)
+        self.assertEqual(pathlib.Path(f"{self.client_log}.signal").read_text(), str(int(signal.SIGTERM)))
 
     def run_gate(self, command=UNIT, labels=("ai-setup", "unit", "test"), flags=(), env=None, cwd=None):
         return self.gate(*flags, *labels, "--", *command, env=env, cwd=cwd or self.checkout)
@@ -625,6 +666,52 @@ class ListedGateTests(RemoteCase):
         self.assertEqual((done.returncode, self.local_runs()), (0, 1), done.stderr)
         (record,) = self.records()
         self.assertEqual((record["step"], record["exit_code"]), ("lint", 0))
+
+    def refused_before_dispatch_env(self):
+        return {"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69"}
+
+    def test_a_term_after_the_first_freeze_of_a_refused_prestart_is_one_cancelled_record(self):
+        done = self.run_listed(env=self.refused_before_dispatch_env())
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 1), done.stderr)
+        self.assertIn("running it here", done.stderr)
+        for path in self.store.glob("*.json"):
+            path.unlink()
+        self.client_log.unlink(missing_ok=True)
+        self.local_log.unlink(missing_ok=True)
+        self.term_pending_after_the_first_freeze(0)
+        done = self.run_listed(env=self.refused_before_dispatch_env())
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+        records = self.records()
+        self.assertEqual(len(records), 1, done.stderr)
+        self.assertEqual(
+            (records[0]["step"], records[0]["outcome"], records[0]["cancel_signal"], records[0]["signal"], records[0]["exit_code"]),
+            ("remote", "cancelled", signal.SIGTERM, signal.SIGTERM, None),
+        )
+        self.assertEqual(list(self.store.glob(".*.publish")), [])
+
+    def test_a_term_at_the_fallback_handoff_never_starts_the_local_run(self):
+        self.term_pending_at_the_fallback_handoff(0)
+        done = self.run_listed(env=self.refused_before_dispatch_env())
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 1, 0), done.stderr)
+        self.assertEqual(list(self.store.glob(".*.publish")), [])
+
+    def test_a_failure_after_the_client_started_never_runs_it_here(self):
+        self.fail_after_the_spawn()
+        done = self.run_listed(env={"CLIENT_WAIT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+        self.assertIn("not running it again", done.stderr)
+        self.assert_client_stopped_once()
+
+    def test_a_failure_to_start_the_client_runs_it_here_once_unless_a_signal_arrived(self):
+        self.inject(SPAWN_FAILURE, SPAWN_FAILS_HERE, replace=True)
+        done = self.run_listed()
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 0, 1), done.stderr)
+        self.local_log.unlink(missing_ok=True)
+        self.inject(SIGNAL_AFTER_HANDLERS, KILL_SELF)
+        done = self.run_listed()
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 0, 0), done.stderr)
 
     def test_a_root_level_entry_matches_only_at_the_root(self):
         self.configure([{**LISTED, "cwd": ""}])
@@ -1379,6 +1466,36 @@ class StageTests(StageBase):
         self.assertEqual(self.local_detail(), f"{self.checkout.resolve() / 'svc'}|run ./...\n")
         self.assertEqual([record["step"] for record in self.records()], ["lint-only"])
 
+    def test_a_term_after_the_first_freeze_of_a_refused_stage_never_runs_the_tool(self):
+        self.term_pending_after_the_first_freeze(1)
+        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "0"})
+        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
+        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+
+    def test_a_term_at_the_stage_fallback_handoff_never_runs_the_tool(self):
+        self.term_pending_at_the_fallback_handoff(1)
+        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "0"})
+        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
+        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
+
+    def test_a_failure_after_the_stage_client_started_never_runs_the_tool(self):
+        self.fail_after_the_spawn()
+        done = self.run_outer(env={"CLIENT_WAIT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+        self.assert_client_stopped_once()
+
+    def test_a_failure_to_start_the_stage_client_runs_the_tool_here_once_unless_a_signal_arrived(self):
+        self.inject(SPAWN_FAILURE, SPAWN_FAILS_HERE, replace=True)
+        done = self.run_outer(env={"TOOL_EXIT": "0"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 0, 1), done.stderr)
+        self.local_log.unlink(missing_ok=True)
+        self.inject(SIGNAL_AFTER_HANDLERS, KILL_SELF)
+        done = self.run_outer(env={"TOOL_EXIT": "0"})
+        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
+        self.assertEqual((len(self.dispatches()), self.local_runs()), (0, 0), done.stderr)
+
     def test_the_local_tools_exit_status_is_the_gates(self):
         done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "7"})
         self.assertEqual((done.returncode, self.local_runs()), (7, 1), done.stderr)
@@ -2093,7 +2210,7 @@ OWNER_SCRIPT = textwrap.dedent(
         print(json.dumps({"status": status, "pid": seen[0][0], "pgid": seen[0][1], "own": os.getpgrp()}))
     else:
         lines, first = inspect.getsourcelines(module.run_stage)
-        target = first + next(index for index, text in enumerate(lines) if text.strip() == "release_signals(previous)")
+        target = first + next(index for index, text in enumerate(lines) if text.strip() == "thaw_signals()")
         code = module.run_stage.__code__
         def tracer(frame, event, arg):
             if frame.f_code is not code:
@@ -2174,6 +2291,25 @@ class TrustedWalkTests(RemoteCase):
         self.walk.joinpath("mid").chmod(0o777)
         self.addCleanup(self.walk.joinpath("mid").chmod, 0o755)
         self.assert_trusted(expected=False)
+
+    def test_a_closed_immediate_parent_is_required_even_through_a_link_to_a_sticky_writable_directory(self):
+        sticky = self.walk / "sticky"
+        sticky.mkdir()
+        (sticky / "tool").write_text("x\n")
+        (sticky / "tool").chmod(0o755)
+        closed = self.walk / "closed"
+        closed.mkdir()
+        (closed / "tool").write_text("x\n")
+        (closed / "tool").chmod(0o755)
+        (self.walk / "via-sticky").symlink_to(sticky)
+        (self.walk / "via-closed").symlink_to(closed)
+        sticky.chmod(0o1777)
+        self.addCleanup(sticky.chmod, 0o755)
+        reached = self.walk / "via-sticky" / "tool"
+        self.assertEqual(self.module.trusted(str(reached)), str(sticky / "tool"))
+        self.assertIsNone(self.module.trusted(str(reached), 1))
+        self.assertIsNone(self.module.trusted(str(sticky / "tool"), 1))
+        self.assertEqual(self.module.trusted(str(self.walk / "via-closed" / "tool"), 1), str(closed / "tool"))
 
     def test_loops_missing_hops_and_missing_directories_fail_closed(self):
         (self.walk / "far" / "outer").unlink()
