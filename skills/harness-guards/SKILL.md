@@ -39,6 +39,22 @@ string.
   `$HOME` is blocked. Use the Write tool, a literal scratch path, or `>>`.
 - Everything dcg forbids stays forbidden inside a script.
 
+## Kubeconfigs and secret output
+
+The secrets guard blocks Read, Edit, Write and dumping readers (`cat`, `jq`,
+`yq`, `base64` …) on kubeconfigs: `k3s.yaml`, anything under `rancher/k3s`
+or `rancher/rke2`, and files directly in a `.kube` dir (`.kube/cache/` is
+fine). It also blocks `kubectl config view --raw|--flatten` and
+`kubectl get secret(s)` with `-o yaml|json|jsonpath|go-template`. The
+sandbox cannot read `/etc/rancher/k3s` or `/etc/rancher/rke2`.
+
+- List names, never values: `kubectl config get-contexts`,
+  `kubectl config view` (redacted), `kubectl get secrets`. Listing a
+  secret's keys through `-o jsonpath` and `jq` is blocked too.
+- Cluster changes go through a PR and Argo sync. Anything dangerous goes
+  through the vault-routed context after the user approves it, never the
+  admin kubeconfig.
+
 ## Sandbox
 
 - Never disable the sandbox preemptively. Most commands work sandboxed. Use
