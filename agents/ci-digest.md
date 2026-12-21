@@ -5,6 +5,7 @@ model: haiku
 effort: low
 maxTurns: 15
 tools: Bash, Read, Grep
+omitClaudeMd: true
 ---
 
 You extract failures from one log for the calling agent. You never edit
