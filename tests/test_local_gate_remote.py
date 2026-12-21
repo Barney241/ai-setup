@@ -580,6 +580,10 @@ LISTED = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-
 SECOND = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-beta", "argv": [*LINT[:-1], "beta"], "cwd": "ci", "env": {"GOWORK": "off"}}
 
 
+ALTERNATE_VALUES = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
+ALTERNATE_PROFILE = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
+
+
 class ListedGateTests(RemoteCase):
     def setUp(self):
         super().setUp()
@@ -748,6 +752,98 @@ class ListedGateTests(RemoteCase):
         self.assert_stays()
         done = self.run_listed(env={"GOFLAGS": "-mod=mod"})
         self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
+
+    def configure_alternate(self, entry=None):
+        self.configure([{**(entry or LISTED), "env_alt": ALTERNATE_PROFILE}])
+
+    def test_either_complete_profile_routes_and_a_missing_alternate_changes_nothing(self):
+        self.configure_alternate()
+        for env in ({}, ALTERNATE_VALUES):
+            with self.subTest(env=str(env)):
+                self.client_log.unlink(missing_ok=True)
+                self.local_log.unlink(missing_ok=True)
+                done = self.run_listed(env=env)
+                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
+                self.assertEqual(self.dispatches()[0]["argv"][3], "demo-lint-alpha")
+        self.configure([LISTED])
+        self.assert_stays(env=ALTERNATE_VALUES)
+
+    def test_a_blend_or_a_partial_profile_keeps_the_gate_here(self):
+        self.configure_alternate()
+        for env in (
+            {**ALTERNATE_VALUES, "GOWORK": "off"},
+            {"GOWORK": "off", "CC": "alt-cc"},
+            {"GOWORK": "off", "LD_LIBRARY_PATH": "/alt/lib"},
+            {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx"},
+            {"GOWORK": None, "CC": "alt-cc", "LD_LIBRARY_PATH": "/alt/lib"},
+            {"GOWORK": None, "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"},
+            {"GOWORK": None},
+            {**ALTERNATE_VALUES, "CC": "other-cc"},
+            {**ALTERNATE_VALUES, "LD_LIBRARY_PATH": "/other/lib"},
+            {**ALTERNATE_VALUES, "GOWORK": "auto"},
+        ):
+            with self.subTest(env=str(env)):
+                self.assert_stays(env=env)
+
+    def test_an_unlisted_result_variable_keeps_either_profile_here(self):
+        self.configure_alternate()
+        for name in ("GOFLAGS", "CGO_ENABLED", "CGO_CFLAGS", "LD_BIND_NOW", "GOTOOLCHAIN", "NODE_OPTIONS"):
+            for profile in ({}, ALTERNATE_VALUES):
+                with self.subTest(name=name, profile=bool(profile)):
+                    self.assert_stays(env={**profile, name: "x"})
+
+    def test_the_bypass_controls_still_win_under_the_alternate_profile(self):
+        self.configure_alternate()
+        for extra in (
+            {"AI_SETUP_LOCAL_GATE": None},
+            {"AI_SETUP_LOCAL_GATE": "off"},
+            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
+            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
+            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
+            {"AI_SETUP_CI_WORKERS": None},
+            {"CI": "1"},
+            {"GITHUB_ACTIONS": ""},
+        ):
+            with self.subTest(extra=str(extra)):
+                self.assert_stays(env={**ALTERNATE_VALUES, **extra})
+        with self.subTest(extra="explicit slots"):
+            self.assert_stays(env=ALTERNATE_VALUES, flags=("--cpus", "1"))
+        with self.subTest(extra="explicit exclusive"):
+            self.assert_stays(env=ALTERNATE_VALUES, flags=("--exclusive",))
+
+    def test_a_malformed_alternate_disables_the_whole_list(self):
+        for alternate in (
+            None,
+            [],
+            "x",
+            {},
+            {"CC": "alt-cc"},
+            {"GOWORK": "off", "CC": 1},
+            {"GOWORK": "off", "bad name": "x"},
+            {"GOWORK": "off", "CC": "a\0b"},
+            {"GOWORK": "off", **{f"VAR_{index}": "x" for index in range(16)}},
+            {"GOWORK": 1},
+        ):
+            with self.subTest(alternate=str(alternate)):
+                self.configure([LISTED, {**SECOND, "env_alt": alternate}])
+                self.assert_stays(env=ALTERNATE_VALUES)
+                self.assert_stays()
+        self.configure([{**LISTED, "env_alt": ALTERNATE_PROFILE, "extra": 1}])
+        self.assert_stays()
+        self.configure('[{"project":"demo","job":"lint","phase":"lint","gate":"demo-lint-alpha","argv":["go","run","main.go","--lint-only","alpha"],"cwd":"ci","env":{"GOWORK":"off"},"env_alt":{"GOWORK":null},"env_alt":{"GOWORK":null}}]')
+        self.assert_stays(env={"GOWORK": None})
+
+    def test_an_alternate_equal_to_the_base_and_a_second_entry_stay_unambiguous(self):
+        self.configure([{**LISTED, "env_alt": dict(LISTED["env"])}, {**SECOND, "env_alt": ALTERNATE_PROFILE}])
+        done = self.run_listed()
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
+        self.client_log.unlink(missing_ok=True)
+        done = self.run_listed(command=(*LINT[:-1], "beta"), env=ALTERNATE_VALUES)
+        self.assertEqual((done.returncode, [call["argv"][3] for call in self.dispatches()], self.local_runs()), (0, ["demo-lint-beta"], 0), done.stderr)
+
+    def test_the_alternate_does_not_widen_a_true_conflict(self):
+        self.configure([{**LISTED, "env_alt": ALTERNATE_PROFILE}, {**LISTED, "gate": "demo-lint-twin"}])
+        self.assert_stays(env=ALTERNATE_VALUES)
 
     def test_a_nested_checkout_keeps_the_gate_here(self):
         (self.service / ".git").write_text("gitdir: elsewhere\n")
@@ -1915,6 +2011,48 @@ class StageTests(StageBase):
         self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "local"}), (1, 0))
         self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "go1.99"}), (0, 1))
         self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "local", "GOWORK": "off"}), (0, 1))
+
+
+class StageAlternateTests(StageBase):
+    def setUp(self):
+        super().setUp()
+        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": ALTERNATE_PROFILE}])
+
+    def test_either_complete_profile_stages_and_a_blend_stays_local(self):
+        for env in ({"GOWORK": "off"}, ALTERNATE_VALUES):
+            with self.subTest(env=str(env)):
+                self.assertEqual(self.stage_outcome(env), (1, 0))
+        for env in (
+            {},
+            {"GOWORK": "off", "CC": "alt-cc"},
+            {"GOWORK": "off", **{k: v for k, v in ALTERNATE_VALUES.items() if v}},
+            {"CC": "alt-cc", "CXX": "alt-cxx"},
+            {"CC": "alt-cc", "LD_LIBRARY_PATH": "/alt/lib"},
+            {**ALTERNATE_VALUES, "CC": "other-cc"},
+            {**ALTERNATE_VALUES, "GOFLAGS": "-x"},
+            {**ALTERNATE_VALUES, "CGO_ENABLED": "1"},
+        ):
+            with self.subTest(env=str(env)):
+                self.assertEqual(self.stage_outcome(env), (0, 1))
+
+    def test_the_bypass_controls_still_win_under_the_alternate_profile(self):
+        for extra in (
+            {"AI_SETUP_LOCAL_GATE": None},
+            {"AI_SETUP_LOCAL_GATE": "off"},
+            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
+            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
+            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
+            {"AI_SETUP_CI_WORKERS": None},
+            {"CI": "1"},
+        ):
+            with self.subTest(extra=str(extra)):
+                self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, **extra}), (0, 1))
+
+    def test_a_malformed_alternate_disables_the_whole_list(self):
+        for alternate in (None, [], {}, {"CC": "alt-cc"}, {"GOWORK": "off", "CC": 1}, {"GOWORK": "off", "bad name": "x"}):
+            with self.subTest(alternate=str(alternate)):
+                self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": alternate}])
+                self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (0, 1))
 
 
 ESLINT_GATE = {"project": "demo", "job": "test-only", "phase": "test", "gate": "demo-eslint-svc", "argv": ["eslint", "run", "./..."], "cwd": "svc", "env": {}}

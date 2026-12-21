@@ -72,6 +72,7 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 CWD_PART = re.compile(r"[A-Za-z0-9._-]{1,128}")
 CWD_LIMIT = 256
 GATE_KEYS = {"project", "job", "phase", "gate", "argv", "cwd", "env"}
+ALTERNATE_ENV_KEY = "env_alt"
 RESULT_ENV = frozenset((
     "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE",
     "GOSUMDB", "GOFIPS140", "GOEXPERIMENT", "GODEBUG", "GOOS", "GOARCH", "GOAMD64", "GOARM", "GO386", "GOWORK",
@@ -552,17 +553,29 @@ def safe_env(value):
     return True
 
 
+def safe_alternate_env(entry):
+    if ALTERNATE_ENV_KEY not in entry:
+        return True
+    alternate = entry[ALTERNATE_ENV_KEY]
+    return safe_env(alternate) and set(entry["env"]) <= set(alternate)
+
+
 def gate_entry(entry):
-    if not isinstance(entry, dict) or set(entry) != GATE_KEYS:
+    if not isinstance(entry, dict) or set(entry) not in (GATE_KEYS, GATE_KEYS | {ALTERNATE_ENV_KEY}):
         return None
     if not all(isinstance(entry[name], str) and LABEL.fullmatch(entry[name]) for name in ("project", "job", "gate")):
         return None
     argv = entry["argv"]
     if entry["phase"] not in REMOTE_PHASES or not safe_cwd(entry["cwd"]) or not safe_env(entry["env"]):
         return None
+    if not safe_alternate_env(entry):
+        return None
     if not isinstance(argv, list) or not 0 < len(argv) <= ARGV_LIMIT or not all(bounded_text(part) for part in argv):
         return None
-    return {**entry, "argv": tuple(argv), "env": dict(entry["env"])}
+    parsed = {**entry, "argv": tuple(argv), "env": dict(entry["env"])}
+    if ALTERNATE_ENV_KEY in entry:
+        parsed[ALTERNATE_ENV_KEY] = dict(entry[ALTERNATE_ENV_KEY])
+    return parsed
 
 
 def configured_gates():
@@ -594,13 +607,19 @@ def environment_matches(environ, required):
     return True
 
 
+def environment_profiles(entry):
+    if ALTERNATE_ENV_KEY in entry:
+        return (entry["env"], entry[ALTERNATE_ENV_KEY])
+    return (entry["env"],)
+
+
 def listed_candidates(environ, project, job, phase, command):
     wanted = tuple(command)
     return {
         (entry["gate"], entry["cwd"])
         for entry in configured_gates()
         if (entry["project"], entry["job"], entry["phase"], entry["argv"]) == (project, job, phase, wanted)
-        and environment_matches(environ, entry["env"])
+        and any(environment_matches(environ, profile) for profile in environment_profiles(entry))
     }
 
 
