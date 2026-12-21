@@ -147,6 +147,44 @@ TERM_BURST = 40
 TERM_BURST_PAUSE = 0.005
 LONG_PATH = "/" + "p" * 2047
 ALTERNATE_LONG_PATH = "/" + "q" * 2047
+GATES_FILE_LIMIT = 32768
+STAGES_FILE_LIMIT = 16384
+LEGACY_FILE_LIMIT = 4096
+
+
+def exact_path(length, fill="s"):
+    entries, number = [], 0
+    while len(":".join(entries)) < length:
+        entries.append(f"/alt/store/{number:02d}-py-env/lib/python3/site-packages/{fill * 6}")
+        number += 1
+    joined = ":".join(entries)[:length]
+    return joined if not joined.endswith(":") else joined[:-1] + fill
+
+
+REALISTIC_PYTHONPATH = exact_path(1074)
+
+
+def padded_to(content, size):
+    text = json.dumps(content)
+    return text + " " * (size - len(text.encode()))
+
+
+def filler_entries(template, count=10):
+    entries = []
+    for number in range(count):
+        entries.append({
+            **template,
+            "job": f"filler-{number:02d}",
+            "gate": f"demo-filler-{number:02d}",
+            "argv": ["filler-tool", "run", *[f"--option-{index:02d}={'v' * 28}" for index in range(44)]],
+            "env": {"GOWORK": "off", **{f"FILLER_{index}": "z" * 40 for index in range(6)}},
+        })
+    return entries
+
+
+def realistic_manifest(target, template):
+    fillers = filler_entries(template)
+    return [*fillers[:5], target, *fillers[5:]]
 
 REFUSAL_WITHOUT_AFFIRMATION = (
     ({"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "0"}, (70,)),
@@ -528,6 +566,17 @@ class ConfiguredGateTests(RemoteCase):
             with self.subTest(content=str(content)[:60]):
                 self.configure(content)
                 self.assert_stays()
+
+    def test_the_legacy_file_keeps_its_4096_byte_bound(self):
+        for size, expected in ((LEGACY_FILE_LIMIT, 1), (LEGACY_FILE_LIMIT + 1, 0)):
+            with self.subTest(size=size):
+                self.configure(padded_to(EXAMPLE_GATE, size))
+                self.assertEqual(len(self.gate_config.read_bytes()), size)
+                self.client_log.unlink(missing_ok=True)
+                self.local_log.unlink(missing_ok=True)
+                done = self.run_example()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(len(self.dispatches()), expected, done.stderr)
 
     def test_a_writable_or_missing_config_is_ignored(self):
         self.gate_config.chmod(0o664)
@@ -980,6 +1029,79 @@ class ListedGateTests(RemoteCase):
                 done = self.run_listed(env=env)
                 self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
 
+    def routes(self, env):
+        self.client_log.unlink(missing_ok=True)
+        self.local_log.unlink(missing_ok=True)
+        done = self.run_listed(env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.dispatches()) + self.local_runs(), 1, done.stderr)
+        return len(self.dispatches())
+
+    def realistic_target(self):
+        return {**LISTED, "env": {"GOWORK": "off"}, "env_alt": {**ALTERNATE_PROFILE, "PYTHONPATH": REALISTIC_PYTHONPATH}}
+
+    def test_a_realistic_manifest_with_a_long_exact_pythonpath_routes_either_profile_and_nothing_else(self):
+        manifest = realistic_manifest(self.realistic_target(), LISTED)
+        self.assertEqual(len(REALISTIC_PYTHONPATH), 1074)
+        size = len(json.dumps(manifest).encode())
+        self.assertTrue(16384 < size < GATES_FILE_LIMIT, size)
+        self.assertGreater(len(manifest), 10)
+        self.configure(manifest)
+        drifted = REALISTIC_PYTHONPATH[:-1] + "!"
+        for name, env, expected in (
+            ("plain", {}, 1),
+            ("alternate", {**ALTERNATE_VALUES, "PYTHONPATH": REALISTIC_PYTHONPATH}, 1),
+            ("drift", {**ALTERNATE_VALUES, "PYTHONPATH": drifted}, 0),
+            ("truncated", {**ALTERNATE_VALUES, "PYTHONPATH": REALISTIC_PYTHONPATH[:-1]}, 0),
+            ("missing", dict(ALTERNATE_VALUES), 0),
+            ("empty", {**ALTERNATE_VALUES, "PYTHONPATH": ""}, 0),
+            ("blended-primary", {"PYTHONPATH": REALISTIC_PYTHONPATH}, 0),
+            ("blended-alternate", {**ALTERNATE_VALUES, "GOWORK": "off", "PYTHONPATH": REALISTIC_PYTHONPATH}, 0),
+            ("primary-with-other-path", {"PYTHONPATH": "/elsewhere"}, 0),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.routes(env), expected)
+
+    def test_the_exact_pythonpath_bound_is_2048_and_the_manifest_bound_is_32768_bytes(self):
+        for length, expected in ((2047, 1), (2048, 1), (2049, 0)):
+            with self.subTest(length=length):
+                path = exact_path(length)
+                self.configure([{**LISTED, "env": {"GOWORK": "off"}, "env_alt": {**ALTERNATE_PROFILE, "PYTHONPATH": path}}])
+                self.assertEqual(self.routes({**ALTERNATE_VALUES, "PYTHONPATH": path}), expected)
+        for size, expected in ((GATES_FILE_LIMIT - 1, 1), (GATES_FILE_LIMIT, 1), (GATES_FILE_LIMIT + 1, 0)):
+            with self.subTest(size=size):
+                self.configure(padded_to([LISTED], size))
+                self.assertEqual(len(self.gates_config.read_bytes()), size)
+                self.assertEqual(self.routes({}), expected)
+
+    def test_every_other_value_bound_and_name_stay_when_pythonpath_is_listed(self):
+        long_path = exact_path(2048)
+        self.configure([LISTED, SECOND])
+        self.assertEqual(self.routes({}), 1)
+        self.assertEqual(self.local_runs(), 0)
+        for invalid in (
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONHOME": "/" + "p" * 512}},
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONSTARTUP": "/" + "p" * 512}},
+            {**SECOND, "env": {"GOWORK": "off", "NODE_PATH": "/" + "p" * 512}},
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONPATH": long_path + "x"}},
+            {**SECOND, "env": {"GOWORK": "off"}, "env_alt": {**ALTERNATE_PROFILE, "PYTHONPATH": long_path + "x"}},
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONPATH": long_path, **{f"V{i}": "x" for i in range(16)}}},
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONPATH": 1}},
+            {**SECOND, "env": {"GOWORK": "off", "PYTHONPATH": "a\0b"}},
+        ):
+            with self.subTest(entry=str(invalid["env"])[:50] + str(invalid.get("env_alt", ""))[:30]):
+                self.assertNotEqual(invalid["gate"], LISTED["gate"])
+                self.assertNotEqual(invalid["argv"], LISTED["argv"])
+                self.configure([LISTED, invalid])
+                self.assert_stays()
+
+    def test_a_listed_pythonpath_in_the_primary_map_alone_routes_exactly(self):
+        path = exact_path(2048)
+        self.configure([{**LISTED, "env": {"GOWORK": "off", "PYTHONPATH": path}}])
+        self.assertEqual(self.routes({"PYTHONPATH": path}), 1)
+        self.assertEqual(self.routes({"PYTHONPATH": path[:-1]}), 0)
+        self.assertEqual(self.routes({}), 0)
+
     def test_the_value_bounds_stay_except_for_the_exact_pkg_config_path(self):
         accepted = {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2047}}
         self.configure([accepted])
@@ -1061,7 +1183,7 @@ class ListedGateTests(RemoteCase):
             [LISTED] * 33,
             '[{"project":"demo","project":"demo"}]',
             "[" * 4000,
-            json.dumps([LISTED]) + " " * 16384,
+            json.dumps([LISTED]) + " " * GATES_FILE_LIMIT,
         ):
             with self.subTest(content=str(content)[:60]):
                 self.configure(content)
@@ -1253,6 +1375,27 @@ class ListedGateTests(RemoteCase):
 
         wait_for(lambda: bool(children()))
         return int(children()[0])
+
+    @staticmethod
+    def is_exec_scheduler(cmdline, script):
+        argv = cmdline.rstrip(b"\0").split(b"\0")
+        wanted = os.fsencode(script)
+        return any(argument == wanted and following == b"run" for argument, following in zip(argv, argv[1:]))
+
+    def test_the_readiness_identity_rejects_the_pre_exec_helper_and_accepts_only_the_exec_d_scheduler(self):
+        script = str(self.tree / "bin" / "ai-setup-ci")
+        helper = ["python3", "-IS", str(self.tree / "skills/prove/scripts/local-gate"), "demo", "lint", "lint", "--", *LINT]
+        scheduler = ["python3", "-IS", script, "run", "--project", "demo", "--", *LINT]
+        misplaced = ["python3", "-IS", script, "--project", "demo", "run"]
+        other = ["python3", "-IS", "/elsewhere/bin/ai-setup-ci", "run"]
+
+        def encoded(argv):
+            return b"\0".join(os.fsencode(item) for item in argv) + b"\0"
+
+        self.assertEqual(
+            [self.is_exec_scheduler(encoded(argv), script) for argv in (helper, scheduler, misplaced, other)],
+            [False, True, False, False],
+        )
 
     @staticmethod
     def send_term(process, target):
@@ -1558,14 +1701,19 @@ class ListedGateTests(RemoteCase):
                 self.addCleanup(self.reap_tree, process, False)
                 scheduler = self.scheduler_of(process)
 
+                scheduler_script = str(self.tree / "bin" / "ai-setup-ci")
+
                 def handling():
                     try:
+                        before = pathlib.Path(f"/proc/{scheduler}/cmdline").read_bytes()
                         status = pathlib.Path(f"/proc/{scheduler}/status").read_text()
-                        command = pathlib.Path(f"/proc/{scheduler}/cmdline").read_bytes()
+                        after = pathlib.Path(f"/proc/{scheduler}/cmdline").read_bytes()
                     except OSError:
                         return True
+                    if not (self.is_exec_scheduler(before, scheduler_script) and before == after):
+                        return False
                     caught = next(int(line.split()[1], 16) for line in status.splitlines() if line.startswith("SigCgt:"))
-                    return b"run" in command.split(b"\0") and bool(caught >> (signal.SIGTERM - 1) & 1)
+                    return bool(caught >> (signal.SIGTERM - 1) & 1)
 
                 wait_for(handling, seconds=20)
                 os.kill(scheduler, signal.SIGSTOP)
@@ -2254,6 +2402,42 @@ class StageAlternateTests(StageBase):
         self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "NIX_CFLAGS_COMPILE": None}}])
         self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (1, 0))
         self.assertEqual(self.stage_outcome({"GOWORK": "off", "NIX_CFLAGS_COMPILE": ""}), (0, 1))
+
+    def realistic_stage_manifest(self):
+        target = {**ENTRY, "env": {"GOWORK": "off"}, "env_alt": {**ALTERNATE_PROFILE, "PYTHONPATH": REALISTIC_PYTHONPATH}}
+        return realistic_manifest(target, ENTRY)
+
+    def test_a_realistic_manifest_with_a_long_exact_pythonpath_stages_either_profile_and_nothing_else(self):
+        manifest = self.realistic_stage_manifest()
+        self.assertTrue(16384 < len(json.dumps(manifest).encode()) < GATES_FILE_LIMIT)
+        self.write_gates(manifest)
+        drifted = REALISTIC_PYTHONPATH[:-1] + "!"
+        for name, env, expected in (
+            ("plain", {"GOWORK": "off"}, (1, 0)),
+            ("alternate", {**ALTERNATE_VALUES, "PYTHONPATH": REALISTIC_PYTHONPATH}, (1, 0)),
+            ("drift", {**ALTERNATE_VALUES, "PYTHONPATH": drifted}, (0, 1)),
+            ("missing", dict(ALTERNATE_VALUES), (0, 1)),
+            ("blended-primary", {"GOWORK": "off", "PYTHONPATH": REALISTIC_PYTHONPATH}, (0, 1)),
+            ("blended-alternate", {**ALTERNATE_VALUES, "GOWORK": "off", "PYTHONPATH": REALISTIC_PYTHONPATH}, (0, 1)),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.stage_outcome(env), expected)
+
+    def test_the_stage_manifest_keeps_its_16384_byte_bound_beside_the_larger_gates_manifest(self):
+        listed = {**ENTRY, "env": {"GOWORK": "off"}}
+        self.write_gates(padded_to([listed], GATES_FILE_LIMIT))
+        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (1, 0))
+        self.write_gates(padded_to([listed], GATES_FILE_LIMIT + 1))
+        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (0, 1))
+        self.write_gates([listed])
+        for size, staged in ((STAGES_FILE_LIMIT, True), (STAGES_FILE_LIMIT + 1, False)):
+            with self.subTest(size=size):
+                self.write_stages(padded_to([STAGE_ENTRY], size))
+                self.assertEqual(len(self.stages_config.read_bytes()), size)
+                if staged:
+                    self.assertIsNotNone(self.child_view()[1])
+                else:
+                    self.assert_unstaged()
 
     def test_a_term_followed_by_a_supervision_failure_is_delivered_once(self):
         self.log_term_deliveries()

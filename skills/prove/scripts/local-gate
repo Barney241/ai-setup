@@ -51,7 +51,8 @@ CHECKOUT_FILE = "skills/prove/scripts/local-gate"
 GATE_CONFIG = "/etc/ai-setup/ci-gate.json"
 GATE_CONFIG_LIMIT = 4096
 GATES_CONFIG = "/etc/ai-setup/ci-gates.json"
-GATES_CONFIG_LIMIT = 16384
+GATES_CONFIG_LIMIT = 32768
+STAGES_CONFIG_LIMIT = 16384
 STAGES_CONFIG = "/etc/ai-setup/ci-stages.json"
 STAGE_BIN = "/etc/ai-setup/ci-stage-bin"
 STAGE_HELPER_NAME = "local-gate-stage"
@@ -73,7 +74,7 @@ CWD_PART = re.compile(r"[A-Za-z0-9._-]{1,128}")
 CWD_LIMIT = 256
 GATE_KEYS = {"project", "job", "phase", "gate", "argv", "cwd", "env"}
 ALTERNATE_ENV_KEY = "env_alt"
-ENV_VALUE_LIMITS = {"PKG_CONFIG_PATH": 2048}
+ENV_VALUE_LIMITS = {"PKG_CONFIG_PATH": 2048, "PYTHONPATH": 2048}
 RESULT_ENV = frozenset((
     "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE",
     "GOSUMDB", "GOFIPS140", "GOEXPERIMENT", "GODEBUG", "GOOS", "GOARCH", "GOAMD64", "GOARM", "GO386", "GOWORK",
@@ -1057,7 +1058,7 @@ def stage_entry(entry):
 
 
 def stage_entries():
-    text = trusted_config(STAGES_CONFIG, GATES_CONFIG_LIMIT)
+    text = trusted_config(STAGES_CONFIG, STAGES_CONFIG_LIMIT)
     if text is None:
         return []
     try:
