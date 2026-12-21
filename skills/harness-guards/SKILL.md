@@ -49,11 +49,9 @@ fine). It also blocks `kubectl config view --raw|--flatten` and
 sandbox cannot read `/etc/rancher/k3s` or `/etc/rancher/rke2`.
 
 - List names, never values: `kubectl config get-contexts`,
-  `kubectl config view` (redacted), `kubectl get secrets`. Listing a
-  secret's keys through `-o jsonpath` and `jq` is blocked too.
-- Cluster changes go through a PR and Argo sync. Anything dangerous goes
-  through the vault-routed context after the user approves it, never the
-  admin kubeconfig.
+  `kubectl config view` (redacted), `kubectl get secrets`. Printing secrets
+  with `-o yaml|json|jsonpath|go-template|template|custom-columns` is
+  blocked, including key listings through `jsonpath` and `jq`.
 
 ## Sandbox
 

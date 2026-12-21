@@ -213,6 +213,7 @@ def nested_shell_command(tokens):
 
 
 def check_bash(command, cwd):
+    command = command.replace("\\\n", "")
     for tokens in quote_aware_segments(command):
         dump = kubectl_secret_dump(tokens)
         if dump:
