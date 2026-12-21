@@ -1,6 +1,8 @@
 #!/usr/bin/env -S python3 -IS
+import ctypes
 import errno
 import json
+import math
 import os
 import pwd
 import re
@@ -21,6 +23,7 @@ USAGE = (
 )
 USAGE_EXIT = 2
 SCHEDULER_EXIT = 70
+REFUSED_EXIT = 69
 WAIT_EXIT = 75
 DEFAULT_GRACE_SECONDS = "25"
 GRACE_VARIABLE = "AI_SETUP_CI_GRACE_SECONDS"
@@ -43,13 +46,52 @@ WORKERS_VARIABLE = "AI_SETUP_CI_WORKERS"
 REMOTE_CLIENT = "/run/current-system/sw/bin/ci-worker-run"
 REMOTE_PROJECT = "ai-setup"
 REMOTE_PHASE = "test"
+REMOTE_PHASES = ("test", "lint", "build")
 CHECKOUT_FILE = "skills/prove/scripts/local-gate"
 GATE_CONFIG = "/etc/ai-setup/ci-gate.json"
 GATE_CONFIG_LIMIT = 4096
+GATES_CONFIG = "/etc/ai-setup/ci-gates.json"
+GATES_CONFIG_LIMIT = 16384
+STAGES_CONFIG = "/etc/ai-setup/ci-stages.json"
+STAGE_BIN = "/etc/ai-setup/ci-stage-bin"
+STAGE_HELPER_NAME = "local-gate-stage"
+STAGE_HELPER_VARIABLE = "AI_SETUP_CI_STAGE_HELPER"
+STAGE_ROOT_VARIABLE = "AI_SETUP_CI_STAGE_ROOT"
+STAGE_BINDING_VARIABLE = "AI_SETUP_CI_STAGE_BINDING"
+STAGE_PYTHON_VARIABLE = "AI_SETUP_CI_STAGE_PYTHON"
+STAGE_VARIABLES = (STAGE_HELPER_VARIABLE, STAGE_ROOT_VARIABLE, STAGE_BINDING_VARIABLE, STAGE_PYTHON_VARIABLE)
+STAGE_CAPABILITY_FLAG = "--capability"
+STAGE_CAPABILITY = "stage-v1\n"
+STAGE_KEYS = {"project", "job", "phase", "cwd", "tool"}
+STAGE_FLAG = "--stage"
+GATES_LIMIT = 32
+ARGV_LIMIT = 64
+TEXT_LIMIT = 512
+ENV_LIMIT = 16
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+CWD_PART = re.compile(r"[A-Za-z0-9._-]{1,128}")
+CWD_LIMIT = 256
+GATE_KEYS = {"project", "job", "phase", "gate", "argv", "cwd", "env"}
+ALTERNATE_ENV_KEY = "env_alt"
+ENV_VALUE_LIMITS = {"PKG_CONFIG_PATH": 2048}
+RESULT_ENV = frozenset((
+    "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE",
+    "GOSUMDB", "GOFIPS140", "GOEXPERIMENT", "GODEBUG", "GOOS", "GOARCH", "GOAMD64", "GOARM", "GO386", "GOWORK",
+    "GOCACHEPROG", "GOROOT", "GOENV", "GOVCS", "GOAUTH", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS", "CC",
+    "CXX", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "NODE_OPTIONS", "NODE_ENV", "NODE_PATH", "PYTHONPATH",
+    "PYTHONHOME", "PYTHONSTARTUP", "PYTHONOPTIMIZE",
+))
+RESULT_ENV_PREFIXES = ("LD_", "CGO_", "PKG_CONFIG", "GOTEST", "GOLANGCI", "JEST_", "CARGO_BUILD", "CARGO_TARGET_", "CARGO_ENCODED_")
 ROOT_UIDS = (0, os.stat(os.sep).st_uid)
 PRESTART = b"prestart\n"
 DISPATCHED = b"dispatched\n"
+PR_SET_PDEATHSIG = 1
+PR_SET_NAME = 15
+NESTED_WRAPPER_NAME = b"ai-setup-ci:run"
 FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+STAGE_POLL_SECONDS = 0.1
+MAX_LINK_HOPS = 40
+CALLER_MASK = {}
 REMOTE_GATES = {
     ("python3", "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "test_ci.py"): (
         "ai-setup-ci-unit",
@@ -317,11 +359,32 @@ def directory_is_safe(path, owners):
 
 
 def links_are_safe(path, owners):
+    if not directory_is_safe(os.sep, owners):
+        return False
+    pending = list(reversed(os.path.join(os.getcwd(), path).split(os.sep)))
     current = os.sep
-    for part in os.path.abspath(path).split(os.sep)[1:]:
-        current = os.path.join(current, part)
-        if os.path.islink(current) and os.lstat(current).st_uid not in owners:
+    hops = 0
+    while pending:
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(current)
+            continue
+        candidate = os.path.join(current, part)
+        info = os.lstat(candidate)
+        if stat.S_ISLNK(info.st_mode):
+            hops += 1
+            if hops > MAX_LINK_HOPS or info.st_uid not in owners:
+                return False
+            target = os.readlink(candidate)
+            if os.path.isabs(target):
+                current = os.sep
+            pending.extend(reversed(target.split(os.sep)))
+            continue
+        if pending and not directory_is_safe(candidate, owners):
             return False
+        current = candidate
     return True
 
 
@@ -330,10 +393,23 @@ def identity(path):
     return info.st_dev, info.st_ino
 
 
-def trusted(path):
+def source_directories_are_closed(path, owners, count):
+    parts = os.path.abspath(path).split(os.sep)[1:-1]
+    current = os.sep
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        info = os.stat(current)
+        if info.st_uid not in owners or not directory_is_safe(current, owners):
+            return False
+        if index >= len(parts) - count and info.st_mode & 0o022:
+            return False
+    return True
+
+
+def trusted(path, closed_parents=0):
     owners = {0, os.geteuid(), os.stat(os.sep).st_uid}
     try:
-        if not links_are_safe(path, owners):
+        if not links_are_safe(path, owners) or not source_directories_are_closed(path, owners, closed_parents):
             return None
         real = os.path.realpath(path)
         info = os.stat(real)
@@ -417,16 +493,12 @@ def plain_file(root, name):
 
 
 def configured_gate():
-    real = trusted(GATE_CONFIG)
-    if real is None:
+    text = trusted_config(GATE_CONFIG, GATE_CONFIG_LIMIT)
+    if text is None:
         return None
     try:
-        if os.stat(real).st_uid not in ROOT_UIDS:
-            return None
-        with open(real, "rb") as handle:
-            data = handle.read(GATE_CONFIG_LIMIT + 1)
-        config = json.loads(data.decode("utf-8")) if len(data) <= GATE_CONFIG_LIMIT else None
-    except (OSError, ValueError, RecursionError):
+        config = json.loads(text)
+    except (ValueError, RecursionError):
         return None
     if not isinstance(config, dict) or set(config) != {"project", "gate", "argv"}:
         return None
@@ -438,41 +510,203 @@ def configured_gate():
     return config["project"], config["gate"], tuple(argv)
 
 
-def matching_gate(environ, project, command, root):
-    if project == REMOTE_PROJECT and tuple(command) in REMOTE_GATES:
-        gate, files = REMOTE_GATES[tuple(command)]
-        return gate if all(plain_file(root, name) for name in (CHECKOUT_FILE, *files)) else None
-    configured = configured_gate()
-    if configured is None or environ.get("GOWORK") != "off":
+def reject_duplicate_keys(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def trusted_config(path, limit):
+    real = trusted(path, closed_parents=1)
+    if real is None:
         return None
-    wanted_project, gate, argv = configured
-    return gate if (project, tuple(command)) == (wanted_project, argv) else None
+    try:
+        if os.stat(real).st_uid not in ROOT_UIDS:
+            return None
+        with open(real, "rb") as handle:
+            data = handle.read(limit + 1)
+        return data.decode("utf-8") if len(data) <= limit else None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
-def remote_gate(environ, project, phase, command):
-    if (
-        environ.get(ENABLE_VARIABLE) != "on"
+def bounded_text(value):
+    return isinstance(value, str) and 0 < len(value) <= TEXT_LIMIT and "\0" not in value
+
+
+def safe_cwd(value):
+    if not isinstance(value, str) or len(value) > CWD_LIMIT:
+        return False
+    if value == "":
+        return True
+    return all(part not in (".", "..") and CWD_PART.fullmatch(part) for part in value.split("/"))
+
+
+def safe_env(value):
+    if not isinstance(value, dict) or len(value) > ENV_LIMIT:
+        return False
+    for name, required in value.items():
+        if not ENV_NAME.fullmatch(name):
+            return False
+        if required is not None and not (isinstance(required, str) and len(required) <= ENV_VALUE_LIMITS.get(name, TEXT_LIMIT) and "\0" not in required):
+            return False
+    return True
+
+
+def safe_alternate_env(entry):
+    if ALTERNATE_ENV_KEY not in entry:
+        return True
+    alternate = entry[ALTERNATE_ENV_KEY]
+    return safe_env(alternate) and set(entry["env"]) <= set(alternate)
+
+
+def gate_entry(entry):
+    if not isinstance(entry, dict) or set(entry) not in (GATE_KEYS, GATE_KEYS | {ALTERNATE_ENV_KEY}):
+        return None
+    if not all(isinstance(entry[name], str) and LABEL.fullmatch(entry[name]) for name in ("project", "job", "gate")):
+        return None
+    argv = entry["argv"]
+    if entry["phase"] not in REMOTE_PHASES or not safe_cwd(entry["cwd"]) or not safe_env(entry["env"]):
+        return None
+    if not safe_alternate_env(entry):
+        return None
+    if not isinstance(argv, list) or not 0 < len(argv) <= ARGV_LIMIT or not all(bounded_text(part) for part in argv):
+        return None
+    parsed = {**entry, "argv": tuple(argv), "env": dict(entry["env"])}
+    if ALTERNATE_ENV_KEY in entry:
+        parsed[ALTERNATE_ENV_KEY] = dict(entry[ALTERNATE_ENV_KEY])
+    return parsed
+
+
+def configured_gates():
+    text = trusted_config(GATES_CONFIG, GATES_CONFIG_LIMIT)
+    if text is None:
+        return []
+    try:
+        entries = json.loads(text, object_pairs_hook=reject_duplicate_keys)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(entries, list) or not 0 < len(entries) <= GATES_LIMIT:
+        return []
+    parsed = [gate_entry(entry) for entry in entries]
+    if not all(parsed):
+        return []
+    identities = [(entry["project"], entry["job"], entry["phase"], entry["cwd"], entry["argv"]) for entry in parsed]
+    if len(set(identities)) != len(parsed) or len({entry["gate"] for entry in parsed}) != len(parsed):
+        return []
+    return parsed
+
+
+def environment_matches(environ, required, declared=()):
+    for name, value in required.items():
+        if environ.get(name) != value:
+            return False
+    for name in declared:
+        if name not in required and name in environ:
+            return False
+    for name in environ:
+        if (name in RESULT_ENV or name.startswith(RESULT_ENV_PREFIXES)) and name not in required:
+            return False
+    return True
+
+
+def entry_environment_matches(environ, entry):
+    profiles = (entry["env"], entry[ALTERNATE_ENV_KEY]) if ALTERNATE_ENV_KEY in entry else (entry["env"],)
+    declared = set().union(*profiles) if len(profiles) > 1 else ()
+    return any(environment_matches(environ, profile, declared) for profile in profiles)
+
+
+def listed_candidates(environ, project, job, phase, command):
+    wanted = tuple(command)
+    return {
+        (entry["gate"], entry["cwd"])
+        for entry in configured_gates()
+        if (entry["project"], entry["job"], entry["phase"], entry["argv"]) == (project, job, phase, wanted)
+        and entry_environment_matches(environ, entry)
+    }
+
+
+def route_candidates(environ, project, job, phase, command):
+    found = listed_candidates(environ, project, job, phase, command)
+    wanted = tuple(command)
+    if phase == REMOTE_PHASE and project == REMOTE_PROJECT and wanted in REMOTE_GATES:
+        found.add((REMOTE_GATES[wanted][0], ""))
+    configured = configured_gate()
+    if phase == REMOTE_PHASE and configured is not None and environ.get("GOWORK") == "off":
+        wanted_project, gate, argv = configured
+        if (project, wanted) == (wanted_project, argv):
+            found.add((gate, ""))
+    return found
+
+
+def checkout_root(cwd):
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:
+        return None
+    root = here
+    parts = cwd.split("/") if cwd else []
+    for part in reversed(parts):
+        if os.path.basename(root) != part:
+            return None
+        root = os.path.dirname(root)
+    if not os.path.exists(os.path.join(root, ".git")):
+        return None
+    inner = root
+    for part in parts:
+        inner = os.path.join(inner, part)
+        if os.path.lexists(os.path.join(inner, ".git")):
+            return None
+    return root
+
+
+def reachable_candidates(environ, project, job, phase, command):
+    return {candidate for candidate in route_candidates(environ, project, job, phase, command) if checkout_root(candidate[1]) is not None}
+
+
+def routing_conflict(environ, project, job, phase, command):
+    return routing_enabled(environ, phase) and len(reachable_candidates(environ, project, job, phase, command)) > 1
+
+
+def matching_gate(environ, project, job, phase, command):
+    found = reachable_candidates(environ, project, job, phase, command)
+    if len(found) != 1:
+        return None
+    gate, cwd = next(iter(found))
+    root = checkout_root(cwd)
+    if root is None:
+        return None
+    builtin = REMOTE_GATES.get(tuple(command))
+    if project == REMOTE_PROJECT and builtin and builtin[0] == gate:
+        if not all(plain_file(root, name) for name in (CHECKOUT_FILE, *builtin[1])):
+            return None
+    return gate, root
+
+
+def routing_enabled(environ, phase):
+    return not (
+        switched_off(environ) is not None
+        or environ.get(ENABLE_VARIABLE) != "on"
         or not environ.get(WORKERS_VARIABLE, "").strip()
         or environ.get(SCHEDULE_VARIABLE, "").lower() in OFF_VALUES
         or environ.get(CPUS_VARIABLE)
         or environ.get(MEMORY_VARIABLE)
-        or phase != REMOTE_PHASE
+        or phase not in REMOTE_PHASES
         or under_heavy_gate()
-    ):
+    )
+
+
+def remote_gate(environ, project, job, phase, command):
+    if not routing_enabled(environ, phase):
         return None
-    try:
-        root = os.path.realpath(os.getcwd())
-    except OSError:
-        return None
-    if not os.path.exists(os.path.join(root, ".git")):
-        return None
-    gate = matching_gate(environ, project, command, root)
-    if gate is None:
+    matched = matching_gate(environ, project, job, phase, command)
+    if matched is None:
         return None
     client = trusted(REMOTE_CLIENT)
     if client is None or not os.access(client, os.X_OK):
         return None
-    return client, root, gate
+    return client, matched[1], matched[0]
 
 
 def read_marker(path):
@@ -483,14 +717,76 @@ def read_marker(path):
         return None
 
 
-def supervise_remote(argv, environ):
+def die_with_parent(parent, own_group=False):
+    def prepare():
+        if own_group:
+            os.setpgid(0, 0)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        try:
+            ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+        except (OSError, AttributeError):
+            pass
+        if os.getppid() != parent:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    return prepare
+
+
+def own_the_children():
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_NAME, NESTED_WRAPPER_NAME, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
+def grace_seconds(environ):
+    try:
+        grace = float(environ.get(GRACE_VARIABLE, DEFAULT_GRACE_SECONDS))
+    except ValueError:
+        return float(DEFAULT_GRACE_SECONDS)
+    return grace if 0 <= grace < math.inf else float(DEFAULT_GRACE_SECONDS)
+
+
+def wait_bounded(process, started, grace):
+    if grace is None:
+        return process.wait()
+    while True:
+        remaining = None if not started else started[0] + grace - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            return process.wait()
+        try:
+            return process.wait(timeout=STAGE_POLL_SECONDS if remaining is None else min(STAGE_POLL_SECONDS, remaining))
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def supervise_remote(argv, environ, relay=True, grace=None):
     received = []
     child = []
+    delivered = {}
+    started = []
+
+    def deliver(number):
+        token = object()
+        if delivered.setdefault(number, token) is not token or child[0].returncode is not None:
+            return
+        try:
+            os.kill(child[0].pid, number)
+        except ProcessLookupError:
+            pass
 
     def forward(number, frame):
+        first = number not in received
         received.append(number)
-        if child:
-            child[0].send_signal(number)
+        if not started:
+            started.append(time.monotonic())
+        if first and child and relay:
+            deliver(number)
 
     previous = {
         number: signal.signal(number, forward)
@@ -498,15 +794,103 @@ def supervise_remote(argv, environ):
         if signal.getsignal(number) != signal.SIG_IGN
     }
     try:
-        process = subprocess.Popen(argv, env=environ, close_fds=False)
+        try:
+            process = subprocess.Popen(
+                argv, env=environ, close_fds=False, stdin=subprocess.DEVNULL,
+                preexec_fn=die_with_parent(os.getpid(), own_group=True),
+            )
+        except OSError:
+            raise SpawnFailure(received) from None
         child.append(process)
-        for number in list(received):
-            process.send_signal(number)
-        status = process.wait()
-    finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
-    return status, received[0] if received else None
+        try:
+            for number in dict.fromkeys(received):
+                deliver(number)
+            status = wait_bounded(process, started, grace)
+        except BaseException as error:
+            stop_child(process, grace, deliver)
+            if isinstance(error, OSError):
+                raise SupervisionFailure(received, previous) from error
+            raise
+    except SupervisionFailure:
+        raise
+    except BaseException:
+        release_signals(previous)
+        raise
+    return status, received, previous
+
+
+class SpawnFailure(Exception):
+    def __init__(self, received):
+        super().__init__("the remote client could not be started")
+        self.received = received
+
+
+class SupervisionFailure(SpawnFailure):
+    def __init__(self, received, previous):
+        super().__init__(received)
+        self.args = ("the remote run could not be supervised",)
+        self.previous = previous
+
+
+def stop_child(process, grace, deliver):
+    bound = float(DEFAULT_GRACE_SECONDS) if grace is None else grace
+    try:
+        if process.poll() is None:
+            deliver(signal.SIGTERM)
+            try:
+                process.wait(timeout=bound)
+            except subprocess.TimeoutExpired:
+                pass
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    except OSError:
+        pass
+
+
+def fail_closed(failure):
+    if isinstance(failure, SupervisionFailure):
+        release_signals(failure.previous)
+    if failure.received:
+        exit_like(-failure.received[0])
+    if isinstance(failure, SupervisionFailure):
+        say("the remote run could not be supervised, so its result is not known; not running it again")
+        sys.exit(SCHEDULER_EXIT)
+
+
+def release_signals(previous):
+    for number, handler in previous.items():
+        signal.signal(number, handler)
+
+
+def freeze_signals(received):
+    CALLER_MASK.setdefault("mask", signal.pthread_sigmask(signal.SIG_BLOCK, FORWARDED_SIGNALS))
+    waiting = signal.sigpending()
+    if not received:
+        received.extend(number for number in FORWARDED_SIGNALS if number in waiting)
+
+
+def commit_fallback(received, previous):
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, FORWARDED_SIGNALS)
+    freeze_signals(received)
+    if received:
+        return False
+    release_signals(previous)
+    return True
+
+
+def thaw_signals():
+    caller = CALLER_MASK.pop("mask", None)
+    if caller is None:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, FORWARDED_SIGNALS)
+    else:
+        signal.pthread_sigmask(signal.SIG_SETMASK, caller)
+
+
+def interrupted_status(status, received):
+    if not received:
+        return None
+    return status if status < 0 else -effective_signal(status, received)
 
 
 def exit_like(status):
@@ -514,6 +898,7 @@ def exit_like(status):
         sys.exit(status)
     try:
         if -status != signal.SIGKILL:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {-status})
             signal.signal(-status, signal.SIG_DFL)
         os.kill(os.getpid(), -status)
     except (OSError, ValueError):
@@ -529,36 +914,84 @@ def spool_directory(environ):
     return os.path.join(state, "ai-setup", "ci")
 
 
-def publish_record(source, target, name):
+def load_records(source):
+    records = {}
+    try:
+        for name in sorted(os.listdir(source)):
+            if RECORD_NAME.fullmatch(name):
+                with open(os.path.join(source, name), "rb") as handle:
+                    records[name] = handle.read()
+    except OSError:
+        pass
+    return records
+
+
+def effective_signal(status, received):
+    return -status if status < 0 else received[0]
+
+
+def as_cancelled(data, number, effective):
+    try:
+        record = json.loads(data)
+    except ValueError:
+        return data
+    if not isinstance(record, dict):
+        return data
+    record.update(outcome="cancelled", cancel_signal=number, signal=effective, exit_code=None)
+    return json.dumps(record, sort_keys=True).encode()
+
+
+def as_failed(data, code):
+    try:
+        record = json.loads(data)
+    except ValueError:
+        return data
+    if not isinstance(record, dict):
+        return data
+    record.update(outcome="failure", exit_code=code, signal=None)
+    return json.dumps(record, sort_keys=True).encode()
+
+
+def publish_record(target, name, data, status, received, decided):
     partial = os.path.join(target, f".{name}.publish")
-    with open(os.path.join(source, name), "rb") as handle:
-        data = handle.read()
     descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+            written = object()
+            while True:
+                first = received[0] if received else None
+                if first != written:
+                    handle.seek(0)
+                    handle.truncate()
+                    handle.write(data if first is None else as_cancelled(data, first, effective_signal(status, received)))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    written = first
+                if not decided:
+                    freeze_signals(received)
+                if (received[0] if received else None) == written:
+                    break
         os.replace(partial, os.path.join(target, name))
     finally:
         if os.path.lexists(partial):
             os.unlink(partial)
 
 
-def publish_records(source, environ):
+def publish_records(records, environ, status, received):
     try:
-        names = [name for name in os.listdir(source) if RECORD_NAME.fullmatch(name)]
-        if not names:
-            return
+        if not records:
+            return False
         target = spool_directory(environ)
         os.makedirs(target, mode=0o700, exist_ok=True)
-        for name in names:
-            publish_record(source, target, name)
+        for index, (name, data) in enumerate(records.items()):
+            publish_record(target, name, data, status, received, decided=index > 0)
+        return True
     except OSError:
         say("the metrics record of the remote run could not be saved")
+        return False
 
 
-def run_remote(tool, remote, project, job, phase, environ):
+def run_remote(tool, remote, project, job, phase, environ, own_path):
     client, root, gate = remote
     try:
         scratch = tempfile.TemporaryDirectory(prefix="local-gate-")
@@ -568,6 +1001,8 @@ def run_remote(tool, remote, project, job, phase, environ):
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except OSError:
         return
+    if trusted(client) != client or not os.access(client, os.X_OK):
+        return
     with scratch:
         argv = [
             *interpreter(), tool, "run",
@@ -575,22 +1010,235 @@ def run_remote(tool, remote, project, job, phase, environ):
             "--", client, "--root", root, "--gate", gate, "--status-file", marker,
         ]
         restore_defaults()
+        unsupervised = False
         try:
-            status, interrupted = supervise_remote(argv, dict(environ, AI_SETUP_CI_DIR=spool))
-        except OSError:
+            status, received, previous = supervise_remote(argv, dict(environ, AI_SETUP_CI_DIR=spool))
+        except SupervisionFailure as failure:
+            unsupervised = True
+            status, received, previous = SCHEDULER_EXIT, failure.received, failure.previous
+        except SpawnFailure as failure:
+            fail_closed(failure)
             return
         outcome = read_marker(marker)
-        if interrupted is not None or outcome != PRESTART:
-            publish_records(spool, environ)
-    if interrupted is not None:
-        exit_like(status or -interrupted)
+        records = load_records(spool)
+    untrusted = unsupervised or (status == 0 and outcome != DISPATCHED)
+    if untrusted:
+        records = {name: as_failed(data, SCHEDULER_EXIT) for name, data in records.items()}
     if outcome == PRESTART:
+        freeze_signals(received)
+    if outcome == PRESTART and status == REFUSED_EXIT and not received and commit_fallback(received, previous):
+        thaw_signals()
         say("no remote worker took the job, running it here")
         return
-    if outcome != DISPATCHED and status == 0:
+    published = publish_records(records, environ, status, received)
+    if not published:
+        freeze_signals(received)
+    cancelled = interrupted_status(status, received)
+    if cancelled is not None:
+        exit_like(cancelled)
+    release_signals(previous)
+    if unsupervised:
+        say("the remote run could not be supervised, so its result is not known; not running it again")
+        sys.exit(SCHEDULER_EXIT)
+    if untrusted:
         say("the remote client reported no dispatch, so the result is not trusted; not running it again")
         sys.exit(SCHEDULER_EXIT)
     exit_like(status)
+
+
+def stage_entry(entry):
+    if not isinstance(entry, dict) or set(entry) != STAGE_KEYS:
+        return None
+    if not all(isinstance(entry[name], str) and LABEL.fullmatch(entry[name]) for name in ("project", "job", "tool")):
+        return None
+    if entry["phase"] not in REMOTE_PHASES or not safe_cwd(entry["cwd"]):
+        return None
+    return dict(entry)
+
+
+def stage_entries():
+    text = trusted_config(STAGES_CONFIG, GATES_CONFIG_LIMIT)
+    if text is None:
+        return []
+    try:
+        entries = json.loads(text, object_pairs_hook=reject_duplicate_keys)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(entries, list) or not 0 < len(entries) <= GATES_LIMIT:
+        return []
+    parsed = [stage_entry(entry) for entry in entries]
+    if not all(parsed):
+        return []
+    grouped = {}
+    for entry in parsed:
+        cwds, tools = grouped.setdefault((entry["project"], entry["job"], entry["phase"]), (set(), []))
+        cwds.add(entry["cwd"])
+        tools.append(entry["tool"])
+    sound = all(len(cwds) == 1 and len(set(tools)) == len(tools) for cwds, tools in grouped.values())
+    return parsed if sound else []
+
+
+def executable_file(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def tool_on_path(path_value, name, skipped):
+    for part in path_value.split(os.pathsep):
+        if part and os.path.isabs(part) and os.path.normpath(part) not in skipped and executable_file(os.path.join(part, name)):
+            return True
+    return False
+
+
+def usable(path, closed_parents=0):
+    real = trusted(path, closed_parents)
+    return real if real is not None and os.access(real, os.X_OK) else None
+
+
+def stage_python():
+    return os.path.realpath(sys.executable)
+
+
+def stage_capable(helper):
+    python = stage_python()
+    probe_environ = {"PATH": os.path.dirname(python), STAGE_PYTHON_VARIABLE: python}
+    try:
+        done = subprocess.run([helper, STAGE_CAPABILITY_FLAG], capture_output=True, text=True, timeout=10, check=False, env=probe_environ)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and done.stdout == STAGE_CAPABILITY
+
+
+def stage_environment(environ, own_path, project, job, phase):
+    path_value = environ.get("PATH", "")
+    if not path_value or not routing_enabled(environ, phase):
+        return None
+    entries = [entry for entry in stage_entries() if (entry["project"], entry["job"], entry["phase"]) == (project, job, phase)]
+    if not entries:
+        return None
+    root = checkout_root(entries[0]["cwd"])
+    helper = usable(os.path.join(os.path.dirname(os.path.realpath(own_path)), STAGE_HELPER_NAME))
+    if root is None or helper is None or usable(REMOTE_CLIENT) is None or not stage_capable(helper):
+        return None
+    scoped = {os.path.normpath(os.path.join(STAGE_BIN, entry["tool"])) for entry in entries}
+    tools = sorted(
+        entry["tool"] for entry in entries
+        if usable(os.path.join(STAGE_BIN, entry["tool"], entry["tool"]), closed_parents=2) is not None
+        and tool_on_path(path_value, entry["tool"], scoped)
+    )
+    if not tools:
+        return None
+    prefix = os.pathsep.join(os.path.join(STAGE_BIN, tool) for tool in tools)
+    return {
+        "PATH": prefix + os.pathsep + path_value,
+        STAGE_HELPER_VARIABLE: helper,
+        STAGE_ROOT_VARIABLE: root,
+        STAGE_BINDING_VARIABLE: " ".join((project, job, phase, *tools)),
+        STAGE_PYTHON_VARIABLE: stage_python(),
+    }
+
+
+def outer_binding(environ):
+    parts = environ.get(STAGE_BINDING_VARIABLE, "").split(" ")
+    tools = parts[3:]
+    if len(parts) < 4 or tools != sorted(set(tools)) or not all(LABEL.fullmatch(part) for part in parts):
+        return None
+    return tuple(parts[:3]), tools
+
+
+def outer_binding_holds(environ, tool):
+    outer = outer_binding(environ)
+    if outer is None or tool not in outer[1]:
+        return False
+    manifest = [entry["tool"] for entry in stage_entries() if (entry["project"], entry["job"], entry["phase"]) == outer[0]]
+    return bool(manifest) and set(outer[1]) <= set(manifest)
+
+
+def stage_route(environ, own_path, project, job, phase, command):
+    if not inside_parent(environ) or not routing_enabled(environ, phase):
+        return None
+    root = environ.get(STAGE_ROOT_VARIABLE, "")
+    helper = environ.get(STAGE_HELPER_VARIABLE, "")
+    sibling = usable(os.path.join(os.path.dirname(os.path.realpath(own_path)), STAGE_HELPER_NAME))
+    if not root or os.path.realpath(root) != root or sibling is None or helper != sibling:
+        return None
+    every = reachable_candidates(environ, project, job, phase, command)
+    found = {candidate for candidate in listed_candidates(environ, project, job, phase, command) if checkout_root(candidate[1]) == root}
+    if len(every) != 1 or found != every:
+        return None
+    gate, cwd = next(iter(found))
+    client = usable(REMOTE_CLIENT)
+    if client is None:
+        return None
+    if not outer_binding_holds(environ, command[0]):
+        return None
+    return client, root, gate
+
+
+def run_stage(route, environ):
+    client, root, gate = route
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="local-gate-stage-")
+        marker = os.path.join(scratch.name, "status")
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return
+    with scratch:
+        argv = [client, "--root", root, "--gate", gate, "--status-file", marker]
+        restore_defaults()
+        own_the_children()
+        try:
+            status, received, previous = supervise_remote(argv, dict(environ), grace=grace_seconds(environ))
+        except SpawnFailure as failure:
+            fail_closed(failure)
+            return
+        outcome = read_marker(marker)
+    if outcome == PRESTART:
+        freeze_signals(received)
+    if outcome == PRESTART and status == REFUSED_EXIT and not received and commit_fallback(received, previous):
+        thaw_signals()
+        say("no remote worker took the job, running it here")
+        return
+    cancelled = interrupted_status(status, received)
+    if cancelled is not None:
+        exit_like(cancelled)
+    release_signals(previous)
+    if status == 0 and outcome != DISPATCHED:
+        say("the remote client reported no dispatch, so the result is not trusted; not running it again")
+        sys.exit(SCHEDULER_EXIT)
+    exit_like(status)
+
+
+def without_wrapper(path_value, tools):
+    skipped = {os.path.normpath(os.path.join(STAGE_BIN, tool)) for tool in tools}
+    parts = [part for part in path_value.split(os.pathsep) if os.path.normpath(part) not in skipped]
+    return os.pathsep.join(parts)
+
+
+def run_tool(command, environ):
+    outer = outer_binding(environ)
+    path_value = without_wrapper(environ.get("PATH", ""), {command[0], *(outer[1] if outer else [])})
+    restore_defaults()
+    if not path_value:
+        say(f"cannot start {command[0]}: not found")
+        sys.exit(127)
+    try:
+        os.execvpe(command[0], command, dict(environ, PATH=path_value))
+    except OSError as error:
+        say(f"cannot start {command[0]}: {error.strerror}")
+        sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+
+
+def stage_main(arguments, own_path):
+    if arguments == [STAGE_CAPABILITY_FLAG]:
+        sys.stdout.write(STAGE_CAPABILITY)
+        sys.exit(0)
+    project, job, phase, scheduling, command = parse(arguments)
+    if scheduling:
+        usage_error("stage mode takes no scheduling options")
+    route = stage_route(os.environ, own_path, project, job, phase, command)
+    if route:
+        run_stage(route, os.environ)
+    run_tool(command, os.environ)
 
 
 def not_opted_in_command(arguments, environ):
@@ -604,6 +1252,8 @@ def not_opted_in_command(arguments, environ):
 
 
 def main(arguments, own_path):
+    if arguments[:1] == [STAGE_FLAG]:
+        stage_main(arguments[1:], own_path)
     plain = not_opted_in_command(arguments, os.environ)
     if plain:
         run_plainly(plain)
@@ -624,14 +1274,16 @@ def main(arguments, own_path):
     if scheduling and not schedules(tool, scheduling):
         refuse_unscheduled("this ai-setup-ci cannot schedule")
     explicit = bool(scheduling)
-    launch_environ = dict(environ)
+    launch_environ = {k: v for k, v in environ.items() if k not in STAGE_VARIABLES}
     if GRACE_VARIABLE not in launch_environ:
         launch_environ[GRACE_VARIABLE] = DEFAULT_GRACE_SECONDS
     if not explicit:
-        remote = remote_gate(environ, project, phase, command)
+        remote = remote_gate(environ, project, job, phase, command)
         if remote and unchanged(tool, probed) and trusted(remote[0]) == remote[0]:
-            run_remote(tool, remote, project, job, phase, launch_environ)
+            run_remote(tool, remote, project, job, phase, launch_environ, own_path)
         scheduling = automatic_reservation(environ, phase, tool)
+        if remote is None and not routing_conflict(environ, project, job, phase, command):
+            launch_environ.update(stage_environment(environ, own_path, project, job, phase) or {})
     argv = [
         *interpreter(), tool, "run",
         "--project", project, "--job", job, "--step", job, "--phase", phase,
