@@ -28,14 +28,21 @@ KUBERNETES_DISTRIBUTION_DIRS = {"k3s", "rke2"}
 
 KUBECTL_BINARIES = {"kubectl", "kubecolor", "oc"}
 
-KUBECTL_VALUE_FLAGS = {
-    "--context", "--kubeconfig", "-n", "--namespace", "--cluster", "--user", "-s", "--server",
-    "--token", "--as", "--as-group", "--request-timeout", "--certificate-authority",
-    "--client-certificate", "--client-key", "--tls-server-name", "--cache-dir", "-l",
-    "--selector", "--field-selector", "-L", "--label-columns", "-f", "--filename",
+KUBECTL_LONG_VALUE_FLAGS = {
+    "--as", "--as-group", "--as-uid", "--cache-dir", "--certificate-authority", "--client-certificate",
+    "--client-key", "--cluster", "--context", "--field-selector", "--filename", "--kubeconfig",
+    "--label-columns", "--log-flush-frequency", "--namespace", "--password", "--profile",
+    "--profile-output", "--request-timeout", "--selector", "--server", "--sort-by", "--tls-server-name",
+    "--token", "--user", "--username", "--chunk-size", "--template",
 }
 
-RAW_CONFIG_FLAG = re.compile(r"--(raw|flatten)(=(true|1|t))?", re.IGNORECASE)
+KUBECTL_SHORT_VALUE_FLAGS = {"n", "l", "f", "s", "L", "v"}
+
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+
+SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c")
+
+OPERATOR_TOKEN = re.compile(r"[;&|()<>]+")
 
 SECRET_RESOURCE = re.compile(r"(?:[\w.-]+,)*secrets?(?:\.[\w.-]+)?(?:[/,].*)?", re.IGNORECASE)
 
@@ -103,35 +110,74 @@ def tokens_of(segment):
         return segment.split()
 
 
-def expand(token, cwd):
-    if not any(c in token for c in "*?["):
-        return [token]
-    pattern = token if os.path.isabs(token) else os.path.join(cwd, token)
-    return glob.glob(pattern)
+def resolve(token, cwd):
+    path = os.path.expanduser(token)
+    return path if os.path.isabs(path) else os.path.join(cwd, path)
+
+
+def lex(text):
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def quote_aware_segments(command):
+    for texts in (command.split("\n"), [command]):
+        try:
+            segments = [[]]
+            for text in texts:
+                for token in lex(text):
+                    if OPERATOR_TOKEN.fullmatch(token):
+                        segments.append([])
+                    else:
+                        segments[-1].append(token)
+                segments.append([])
+            return [segment for segment in segments if segment]
+        except ValueError:
+            continue
+    return [tokens_of(segment.strip()) for segment in SPLIT_OPERATORS.split(command)]
 
 
 def kubectl_arguments(arguments):
     positionals = []
-    flags = set()
+    flags = []
     output = ""
     skip_next = False
     for index, argument in enumerate(arguments):
         if skip_next:
             skip_next = False
             continue
-        if argument in ("-o", "--output"):
-            output = arguments[index + 1] if index + 1 < len(arguments) else ""
-            skip_next = True
-        elif argument.startswith("--output="):
-            output = argument.split("=", 1)[1]
-        elif argument.startswith("-o") and not argument.startswith("--"):
-            output = argument[2:].lstrip("=")
-        elif argument.startswith("-"):
-            flags.add(argument)
-            skip_next = argument in KUBECTL_VALUE_FLAGS
+        following = arguments[index + 1] if index + 1 < len(arguments) else ""
+        if argument.startswith("--"):
+            name, _, value = argument.partition("=")
+            if name == "--output":
+                output = value or following
+                skip_next = not value
+            else:
+                flags.append((name, value if "=" in argument else None))
+                skip_next = "=" not in argument and name in KUBECTL_LONG_VALUE_FLAGS
+        elif argument.startswith("-") and len(argument) > 1:
+            for position, letter in enumerate(argument[1:], start=2):
+                rest = argument[position:]
+                if letter == "o":
+                    output = rest.lstrip("=") or following
+                    skip_next = not rest
+                    break
+                if letter in KUBECTL_SHORT_VALUE_FLAGS:
+                    skip_next = not rest
+                    break
         else:
             positionals.append(argument)
     return positionals, flags, output
+
+
+def raw_config_requested(flags):
+    latest = {}
+    for name, value in flags:
+        if name in ("--raw", "--flatten"):
+            latest[name] = (value or "true").lower() not in ("false", "0", "f")
+    return any(latest.values())
 
 
 def kubectl_secret_dump(tokens):
@@ -139,34 +185,51 @@ def kubectl_secret_dump(tokens):
     for index, token in enumerate(cleaned):
         if re.split(r"[(`]", token)[-1].rsplit("/", 1)[-1] not in KUBECTL_BINARIES:
             continue
-        positionals, flags, output = kubectl_arguments(cleaned[index + 1:])
-        if positionals[:2] == ["config", "view"] and any(RAW_CONFIG_FLAG.fullmatch(flag) for flag in flags):
+        rest = cleaned[index + 1:]
+        positionals, flags, output = kubectl_arguments(rest)
+        if "config" in rest and "view" in rest[rest.index("config") + 1:] and raw_config_requested(flags):
             return "kubectl config view --raw (admin credentials)", "`kubectl config get-contexts` lists contexts. `kubectl config view` without --raw redacts the credentials."
         if positionals[:1] == ["get"] and output.lower().startswith(VALUE_PRINTING_OUTPUTS):
-            if any(SECRET_RESOURCE.fullmatch(resource) for resource in positionals[1:]):
+            resources = positionals[1:2] + [name for name in positionals[2:] if "/" in name]
+            if any(SECRET_RESOURCE.fullmatch(resource) for resource in resources):
                 return "kubectl get secret output (secret values)", "List names with `kubectl get secrets`. Never print values."
     return None
 
 
+def nested_shell_command(tokens):
+    for index, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] in SHELLS:
+            for offset, flag in enumerate(tokens[index + 1:-1], start=index + 1):
+                if SHELL_COMMAND_FLAG.fullmatch(flag):
+                    return tokens[offset + 1]
+    return None
+
+
 def check_bash(command, cwd):
-    for segment in SPLIT_OPERATORS.split(command):
-        tokens = tokens_of(segment.strip())
-        if not tokens:
-            continue
+    for tokens in quote_aware_segments(command):
         dump = kubectl_secret_dump(tokens)
         if dump:
             block(*dump)
-        if tokens[0].rsplit("/", 1)[-1] not in DUMPING_READERS:
+        nested = nested_shell_command(tokens)
+        if nested:
+            check_bash(nested, cwd)
+    for segment in SPLIT_OPERATORS.split(command):
+        tokens = tokens_of(segment.strip())
+        if not tokens or tokens[0].rsplit("/", 1)[-1] not in DUMPING_READERS:
             continue
         for token in tokens[1:]:
             if token.startswith("-"):
                 continue
-            for candidate in expand(token, cwd):
-                reason = sensitivity(candidate)
-                if reason and candidate != token:
-                    block(reason, f"`{token}` expanded onto {os.path.basename(candidate)}. List the directory, then name the files you want.")
+            path = resolve(token, cwd)
+            if not any(c in token for c in "*?["):
+                reason = sensitivity(token) or sensitivity(path)
                 if reason:
                     block(reason)
+                continue
+            for candidate in glob.glob(path):
+                reason = sensitivity(candidate)
+                if reason:
+                    block(reason, f"`{token}` expanded onto {os.path.basename(candidate)}. List the directory, then name the files you want.")
 
 
 def main():

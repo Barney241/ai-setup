@@ -135,6 +135,18 @@ class KubeconfigPathTest(GuardCase):
         code, _ = self.bash_exit("cat .kube/*")
         self.assertEqual(code, 2)
 
+    def test_tilde_glob_and_relative_names_block(self):
+        home = Path(self.cwd) / "home"
+        (home / ".kube").mkdir(parents=True)
+        (home / ".kube" / "config").write_text("x")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertBlocked("cat ~/.kube/*")
+            self.assertBlocked("cat ~/.kube/config")
+        self.cwd = str(home / ".kube")
+        self.assertBlocked("cat config")
+        self.assertBlocked("cat ./config")
+        self.assertAllowed("cat config.example")
+
     def test_glob_over_kube_cache_dir_allows(self):
         cache = Path(self.cwd) / ".kube" / "cache"
         cache.mkdir(parents=True)
@@ -165,6 +177,12 @@ class KubectlDumpTest(GuardCase):
             "kubectl config view --raw | base64",
             "true && kubectl config view --raw",
             "kubectl config view --raw > /tmp/kc",
+            "kubectl --as-uid u config view --kubeconfig ./f.yaml --raw",
+            "kubectl config view --raw=false --raw",
+            "kubectl config view --raw=true --raw=true",
+            "sudo env FIXTURE=1 sh -c 'kubectl config view --kubeconfig ./f.yaml --raw'",
+            "bash -lc 'kubectl config view --flatten'",
+            "sh -c \"sh -c 'kubectl config view --raw'\"",
         ):
             self.assertBlocked(command)
 
@@ -173,6 +191,8 @@ class KubectlDumpTest(GuardCase):
             "kubectl config view",
             "kubectl config view --minify",
             "kubectl config view -o jsonpath='{.contexts[*].name}'",
+            "kubectl config view --raw=false",
+            "kubectl config view --raw=true --raw=false",
             "kubectl config get-contexts",
             "kubectl --context x config get-contexts -o name",
             "kubectl config current-context",
@@ -210,6 +230,12 @@ class KubectlDumpTest(GuardCase):
             "oc get secret foo -o yaml",
             "kubecolor get secret foo -o yaml",
             "x=$(kubectl get secret foo -o json)",
+            "kubectl get secrets -Aoyaml",
+            "kubectl get secrets -A -oyaml",
+            "kubectl get -o go-template='{{.metadata.name | printf \"%s\"}}' secret foo",
+            "kubectl get --as-uid u secrets -o yaml",
+            "kubectl get pods secret/foo -o yaml",
+            "bash -c 'kubectl get secret foo -o yaml'",
         ):
             self.assertBlocked(command)
 
@@ -226,6 +252,11 @@ class KubectlDumpTest(GuardCase):
             "kubectl get pods -o json | jq '.items[].metadata.name'",
             "kubectl -n x get deploy,svc -o yaml",
             "kubectl get cm secretish-config -o yaml",
+            "kubectl get pods secret -o yaml",
+            "kubectl get -o go-template='{{.metadata.name | printf \"%s\"}}' pods",
+            "kubectl get secrets -n x; kubectl get pods -o yaml",
+            "kubectl get secrets\nkubectl get pods -o yaml",
+            "bash -c 'kubectl get pods -o yaml'",
             "kubectl get pods -l app=secret -o yaml",
             "kubectl get pods -n secrets -o yaml",
             "kubectl get pods --selector secrets -o yaml",
