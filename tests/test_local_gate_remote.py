@@ -1,13 +1,15 @@
-import ast
 import importlib.machinery
 import importlib.util
 import inspect
 import json
 import os
 import pathlib
+import pty
 import re
+import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -16,27 +18,27 @@ import time
 import unittest
 from unittest import mock
 
-from test_local_gate import GATE, RUN_A, RUN_B, TOOL, Case, wait_for
-
-STAGE = GATE.parent / "local-gate-stage"
+from test_local_gate import GATE, RUN_A, RUN_B, Case, wait_for
 
 UNIT = ("python3", "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "test_ci.py")
-ADMISSION = ("python3", "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "test_ci_admission.py")
-FILES = (
-    "bin/ai-setup-ci",
-    "skills/prove/scripts/local-gate",
-    "tests/test_ci.py",
-    "tests/test_ci_admission.py",
-    "tests/ci/runs.json",
-    "telemetry/schema.sql",
-    "telemetry/reports/ci.sql",
-)
 CLIENT = textwrap.dedent(
     """
     import json, os, signal, sys, time
     out = os.environ["CLIENT_LOG"]
+    if sys.argv[1:] == ["vm-run", "--capability"]:
+        with open(out + ".probes", "a") as handle:
+            handle.write("x")
+        if os.environ.get("CLIENT_PROBE_SLOW"):
+            import subprocess
+            helper = subprocess.Popen(["sleep", os.environ["CLIENT_PROBE_SLOW"]])
+            with open(out + ".probing.new", "w") as handle:
+                handle.write(f"{os.getpid()} {helper.pid}")
+            os.rename(out + ".probing.new", out + ".probing")
+            time.sleep(float(os.environ["CLIENT_PROBE_SLOW"]))
+        sys.stdout.write(os.environ.get("CLIENT_CAPABILITY", "vm-run-v1\\n"))
+        sys.exit(int(os.environ.get("CLIENT_PROBE_EXIT", "0")))
     with open(out, "a") as handle:
-        handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "slot": "AI_SETUP_CI_SLOT" in os.environ}) + "\\n")
+        handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "slot": "AI_SETUP_CI_SLOT" in os.environ, "stdin": sys.stdin.read()}) + "\\n")
     marker = sys.argv[sys.argv.index("--status-file") + 1]
     def write(text):
         with open(marker, "w") as handle:
@@ -98,7 +100,7 @@ FIRST_FREEZE = "    if outcome == PRESTART:\n        freeze_signals(received)\n"
 KILL_SELF = "    os.kill(os.getpid(), signal.SIGTERM)\n"
 KILL_SELF_INDENTED = "        os.kill(os.getpid(), signal.SIGTERM)\n        thaw_signals()\n"
 FALLBACK_HANDOFF = "        thaw_signals()\n"
-WAIT_FOR_CLIENT = "status = wait_bounded(process, started, grace)"
+WAIT_FOR_CLIENT = "status = process.wait()"
 AFTER_SPAWN_FAILURE = (
     "exec(\"while not os.path.exists(os.environ['CLIENT_LOG'] + '.ready'):\\n"
     "    time.sleep(0.01)\\nraise OSError(5, 'injected')\")"
@@ -109,31 +111,14 @@ SIGNAL_AFTER_HANDLERS = (
 )
 SPAWN_FAILURE = "preexec_fn=die_with_parent(os.getpid(), own_group=True),"
 SPAWN_FAILS_HERE = "cwd='/nonexistent-injected-directory',"
-def product_result_environment():
-    found = {}
-    for node in ast.parse(GATE.read_text()).body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and getattr(node.targets[0], "id", None) in ("RESULT_ENV", "RESULT_ENV_PREFIXES"):
-            value = node.value
-            if isinstance(value, ast.Call):
-                value = value.args[0]
-            found[node.targets[0].id] = ast.literal_eval(value)
-    return tuple(found["RESULT_ENV"]), tuple(found["RESULT_ENV_PREFIXES"])
 
-
-PRODUCT_NAMES, PRODUCT_PREFIXES = product_result_environment()
-HOST_TOOLCHAIN = re.compile(
-    "|".join(
-        [re.escape(name) for name in PRODUCT_NAMES]
-        + [re.escape(prefix) + ".*" for prefix in PRODUCT_PREFIXES]
-        + [r"CPP|LD|AR|AS|NM|RANLIB|STRIP|GO[A-Z0-9_]*|RUST.*|NODE_.*|NIX_(CFLAGS|LDFLAGS|CC|BINTOOLS|HARDENING|ENFORCE|DONT_SET_RPATH|BUILD).*"]
-    )
-)
+HOST_TOOLCHAIN = re.compile(r"(CC|CXX|CPP|LD|AR|AS|NM|RANLIB|STRIP|[A-Z]*FLAGS|IN_NIX_SHELL|(LD_|CGO_|PKG_CONFIG|GO|RUST|CARGO_|NODE_|PYTHON|PYTEST_|JEST_|NIX_).*)")
 COMPLETED_THEN_FAILURE ="exec(\"process.wait()\\nraise OSError(5, 'injected')\")"
 TERM_THEN_FAILURE = (
     "exec(\"while not os.path.exists(os.environ['CLIENT_LOG'] + '.ready'):\\n    time.sleep(0.01)\\n"
     "os.kill(os.getpid(), signal.SIGTERM)\\ntime.sleep(0.05)\\nraise OSError(5, 'injected')\")"
 )
-LOG_TERM_DELIVERIES_AFTER = 'ALTERNATE_ENV_KEY = "env_alt"\n'
+LOG_TERM_DELIVERIES_AFTER = 'WORKERS_VARIABLE = "AI_SETUP_CI_WORKERS"\n'
 LOG_TERM_DELIVERIES = (
     "_real_kill = os.kill\n\n\n"
     "def _logged_kill(pid, number):\n"
@@ -145,8 +130,6 @@ LOG_TERM_DELIVERIES = (
 )
 TERM_BURST = 40
 TERM_BURST_PAUSE = 0.005
-LONG_PATH = "/" + "p" * 2047
-ALTERNATE_LONG_PATH = "/" + "q" * 2047
 
 REFUSAL_WITHOUT_AFFIRMATION = (
     ({"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "0"}, (70,)),
@@ -159,8 +142,8 @@ REFUSAL_WITHOUT_AFFIRMATION = (
     ({"CLIENT_MARKER": "cancelled\n", "CLIENT_EXIT": "0"}, (70,)),
 )
 
-EXAMPLE = ("go", "-C", "tools/example", "test", "-count=1", "./...")
-EXAMPLE_GATE = {"project": "example", "gate": "example-unit", "argv": list(EXAMPLE)}
+LINT = ("go", "run", "main.go", "--lint-only", "alpha")
+LABELS = ("demo", "lint", "lint")
 
 
 class RemoteCase(Case):
@@ -174,35 +157,15 @@ class RemoteCase(Case):
         source = helper.read_text()
         declared = 'REMOTE_CLIENT = "/run/current-system/sw/bin/ci-worker-run"'
         self.assertEqual(source.count(declared), 1)
-        self.gate_config = self.tmp / "etc" / "ci-gate.json"
-        self.gate_config.parent.mkdir()
-        source = source.replace(declared, f"REMOTE_CLIENT = {str(self.client)!r}")
-        configured = 'GATE_CONFIG = "/etc/ai-setup/ci-gate.json"'
-        self.assertEqual(source.count(configured), 1)
-        self.gates_config = self.tmp / "etc" / "ci-gates.json"
-        listed = 'GATES_CONFIG = "/etc/ai-setup/ci-gates.json"'
-        self.assertEqual(source.count(listed), 1)
-        source = source.replace(listed, f"GATES_CONFIG = {str(self.gates_config)!r}")
-        self.stages_config = self.tmp / "etc" / "ci-stages.json"
-        staged = 'STAGES_CONFIG = "/etc/ai-setup/ci-stages.json"'
-        self.assertEqual(source.count(staged), 1)
-        source = source.replace(staged, f"STAGES_CONFIG = {str(self.stages_config)!r}")
-        self.stage_bin = self.tmp / "etc" / "ci-stage-bin"
-        binned = 'STAGE_BIN = "/etc/ai-setup/ci-stage-bin"'
-        self.assertEqual(source.count(binned), 1)
-        source = source.replace(binned, f"STAGE_BIN = {str(self.stage_bin)!r}")
-        self.unowned = source.replace(configured, f"GATE_CONFIG = {str(self.gate_config)!r}")
-        owners = "ROOT_UIDS = (0, os.stat(os.sep).st_uid)"
-        self.assertEqual(source.count(owners), 1)
-        helper.write_text(self.unowned.replace(owners, f"ROOT_UIDS = ({os.getuid()},)"))
-        self.stage_helper = helper.parent / "local-gate-stage"
-        shutil.copy(STAGE, self.stage_helper)
-        self.stage_helper.chmod(0o755)
+        helper.write_text(source.replace(declared, f"REMOTE_CLIENT = {str(self.client)!r}"))
+        self.toolchain = self.tmp.resolve() / "toolchain" / "bin"
+        self.toolchain.mkdir(parents=True)
+        self.inject('SYSTEM_ROOTS = (*TOOLCHAIN_ROOTS, ', f'{str(self.toolchain.parent) + os.sep!r}, ')
         self.checkout = self.tmp / "checkout"
-        for name in FILES:
-            path = self.checkout / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(LOCAL_TEST if name.endswith(".py") else "x\n")
+        self.service = self.checkout / "ci"
+        self.service.mkdir(parents=True)
+        (self.checkout / "tests").mkdir()
+        (self.checkout / "tests" / "test_ci.py").write_text(LOCAL_TEST)
         (self.checkout / ".git").write_text("gitdir: elsewhere\n")
         self.client_log = self.tmp / "client.log"
         self.local_log = self.tmp / "local.log"
@@ -212,8 +175,26 @@ class RemoteCase(Case):
             LOCAL_LOG=str(self.local_log),
             TMPDIR=str(self.out),
         )
+        self.custom = self.tmp / "path"
+        self.custom.mkdir()
+        self.write_program(self.toolchain / "go")
+        self.write_program(self.toolchain / "python3", f'exec {shlex.quote(sys.executable)} "$@"')
+        self.host_path = self.env["PATH"]
+        self.env["PATH"] = os.pathsep.join((str(self.custom), str(self.toolchain), self.host_path))
         for name in [name for name in self.env if HOST_TOOLCHAIN.fullmatch(name)]:
             del self.env[name]
+
+    @staticmethod
+    def write_program(path, body='printf x >>"$LOCAL_LOG"'):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return path
+
+    def gate(self, *args, **kwargs):
+        return super().gate(*args, **{"stdin": subprocess.DEVNULL, **kwargs})
+
+    def spawn(self, *args, **kwargs):
+        return super().spawn(*args, **{"stdin": subprocess.DEVNULL, **kwargs})
 
     def inject(self, anchor, addition, occurrence=0, replace=False):
         helper = self.gate_path()
@@ -250,6 +231,35 @@ class RemoteCase(Case):
 
     def run_gate(self, command=UNIT, labels=("ai-setup", "unit", "test"), flags=(), env=None, cwd=None):
         return self.gate(*flags, *labels, "--", *command, env=env, cwd=cwd or self.checkout)
+
+    def run_listed(self, command=LINT, labels=LABELS, env=None, cwd=None, flags=(), **kwargs):
+        return self.gate(*flags, *labels, "--", *command, env=env, cwd=cwd or self.service, **kwargs)
+
+    def assert_stays(self, **kwargs):
+        self.local_log.unlink(missing_ok=True)
+        self.client_log.unlink(missing_ok=True)
+        done = self.run_listed(**kwargs)
+        self.assertEqual(done.returncode, 0, (kwargs, done.stderr))
+        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1), (kwargs, done.stderr))
+        self.assertEqual(done.stderr, "", kwargs)
+
+    def assert_routes(self, **kwargs):
+        self.local_log.unlink(missing_ok=True)
+        self.client_log.unlink(missing_ok=True)
+        done = self.run_listed(**kwargs)
+        self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), (kwargs, done.stderr))
+        (call,) = self.dispatches()
+        self.assertEqual(self.local_runs(), 0, kwargs)
+        return call
+
+    def probes(self):
+        path = pathlib.Path(f"{self.client_log}.probes")
+        return len(path.read_text()) if path.exists() else 0
+
+    def probing_pids(self):
+        path = pathlib.Path(f"{self.client_log}.probing")
+        wait_for(path.exists)
+        return [int(pid) for pid in path.read_text().split()]
 
     def dispatches(self):
         if not self.client_log.exists():
@@ -291,6 +301,13 @@ class RemoteCase(Case):
             pass
 
     @staticmethod
+    def kill_quietly(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    @staticmethod
     def signal_burst(process, target, count=50, pause=0.01):
         for _ in range(count):
             if process.poll() is not None:
@@ -310,10 +327,6 @@ class RemoteCase(Case):
             return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
         except (OSError, IndexError):
             return True
-
-    @staticmethod
-    def parent_of(pid):
-        return int(pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
 
     def clear_client_files(self):
         for suffix in ("", ".ready", ".signals", ".signal", ".pid"):
@@ -356,196 +369,485 @@ class RemoteCase(Case):
         self.assertEqual(pathlib.Path(f"{self.client_log}.signal").read_text(), str(int(signal.SIGTERM)))
         self.assertEqual(self.local_runs(), 0)
 
-
 class RoutingTests(RemoteCase):
-    def test_each_exact_gate_goes_to_the_client_once_and_never_runs_here(self):
-        for command, gate in ((UNIT, "ai-setup-ci-unit"), (ADMISSION, "ai-setup-ci-admission")):
-            self.client_log.unlink(missing_ok=True)
-            done = self.run_gate(command)
-            self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), done.stderr)
-            (call,) = self.dispatches()
-            self.assertEqual(call["argv"][:4], ["--root", str(self.checkout.resolve()), "--gate", gate])
-            self.assertEqual(call["argv"][4], "--status-file")
-            self.assertEqual((call["cwd"], call["slot"]), (str(self.checkout.resolve()), False))
-            self.assertFalse(pathlib.Path(call["argv"][5]).parent.exists())
-        self.assertEqual(self.local_runs(), 0)
-
-    def test_the_sender_record_is_one_unreserved_remote_step(self):
-        done = self.run_gate(env={"CLIENT_EXIT": "3"})
-        self.assertEqual(done.returncode, 3, done.stderr)
-        (record,) = self.records()
-        self.assertEqual(
-            (record["project"], record["job"], record["step"], record["phase"], record["exit_code"]),
-            ("ai-setup", "unit", "remote", "test", 3),
-        )
-        spool = b"".join(path.read_bytes() for path in self.store.glob("*.json"))
-        self.assertNotIn(str(self.checkout).encode(), spool)
-        self.assertNotIn(b"one,two", spool)
-
-    def test_a_spool_that_cannot_take_the_record_keeps_the_status(self):
-        self.store.write_text("not a directory")
-        done = self.run_gate(env={"CLIENT_EXIT": "3"})
-        self.assertEqual(done.returncode, 3, done.stderr)
-        self.assertIn("could not be saved", done.stderr)
-        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0))
-
-    def test_an_ambiguous_result_is_recorded_once(self):
-        done = self.run_gate(env={"CLIENT_MARKER": "", "CLIENT_EXIT": "0"})
-        self.assertEqual(done.returncode, 70, done.stderr)
-        (record,) = self.records()
-        self.assertEqual(record["step"], "remote")
-        self.assertEqual(stat.S_IMODE((self.store / f"{record['run_id']}.json").stat().st_mode), 0o600)
-
-    def assert_local(self, **kwargs):
-        self.local_log.unlink(missing_ok=True)
-        done = self.run_gate(**kwargs)
-        self.assertEqual(done.returncode, 0, (kwargs, done.stderr))
-        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1), (kwargs, done.stderr))
-
-    def test_anything_but_the_exact_private_opt_in_runs_here(self):
-        for env in (
-            {"AI_SETUP_LOCAL_GATE": None},
-            {"AI_SETUP_LOCAL_GATE": "ON"},
-            {"AI_SETUP_LOCAL_GATE": "off"},
-            {"AI_SETUP_CI_WORKERS": None},
-            {"AI_SETUP_CI_WORKERS": "  "},
-            {"CI": "true"},
-            {"GITHUB_ACTIONS": "true"},
-            {"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B},
-            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
-            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
-            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
+    def test_any_command_goes_to_the_client_once_with_its_exact_arguments_and_directory(self):
+        awkward = ("go", "test", "-run", "A|B $HOME", "", "--", "--status-file", "*.go", "caf\u00e9")
+        for command, labels, cwd in (
+            (LINT, LABELS, self.service),
+            (awkward, ("other", "never-listed", "test"), self.checkout),
+            (("/bin/sh", "-c", "make 'a b' && true"), LABELS, self.service),
+            (("env", "GOFLAGS=-mod=mod", "go", "test"), LABELS, self.service),
         ):
-            with self.subTest(env=env):
-                self.assert_local(env=env)
+            with self.subTest(command=command):
+                call = self.assert_routes(command=command, labels=labels, cwd=cwd)
+                self.assertEqual(call["argv"][:2], ["vm-run", "--status-file"])
+                self.assertEqual(call["argv"][3:], ["--", *command])
+                self.assertEqual((call["cwd"], call["slot"], call["stdin"]), (str(cwd.resolve()), False, ""))
+                self.assertFalse(pathlib.Path(call["argv"][2]).parent.exists())
 
-    def test_near_misses_run_here(self):
+    def test_the_exit_status_and_one_record_without_arguments_or_paths_come_back(self):
+        done = self.run_listed(command=("go", "private-argument"), env={"CLIENT_EXIT": "3"})
+        self.assertEqual((done.returncode, self.local_runs()), (3, 0), done.stderr)
+        (record,) = self.records()
+        self.assertEqual((record["step"], record["phase"], record["job"], record["exit_code"]), ("remote", "lint", "lint", 3))
+        for private in ("private-argument", str(self.checkout), "one,two"):
+            self.assertNotIn(private, json.dumps(record))
+
+    def test_every_off_control_keeps_the_gate_here_without_a_probe(self):
         for kwargs in (
-            {"command": (*UNIT, "-q")},
-            {"command": (sys.executable, *UNIT[1:])},
-            {"labels": ("other", "unit", "test")},
-            {"labels": ("ai-setup", "unit", "lint")},
+            {"env": {"AI_SETUP_LOCAL_GATE": None}},
+            {"env": {"AI_SETUP_LOCAL_GATE": "ON"}},
+            {"env": {"AI_SETUP_LOCAL_GATE": "off"}},
+            {"env": {"AI_SETUP_CI_WORKERS": None}},
+            {"env": {"AI_SETUP_CI_WORKERS": "  "}},
+            {"env": {"CI": ""}},
+            {"env": {"GITHUB_ACTIONS": "true"}},
+            {"env": {"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B}},
+            {"env": {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}},
+            {"env": {"AI_SETUP_LOCAL_GATE_CPUS": "1"}},
+            {"env": {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"}},
             {"flags": ("--cpus", "1")},
+            {"flags": ("--memory", "1M")},
             {"flags": ("--exclusive",)},
         ):
             with self.subTest(**kwargs):
-                self.assert_local(**kwargs)
+                self.assert_stays(**kwargs)
+        self.assertEqual(self.probes(), 0)
+
+    def test_only_the_test_and_lint_phases_are_routed(self):
+        for phase in ("test", "lint"):
+            with self.subTest(phase=phase):
+                self.assert_routes(labels=("demo", "job", phase))
+        for phase in ("setup", "build", "package", "deploy", "other"):
+            with self.subTest(phase=phase):
+                self.assert_stays(labels=("demo", "job", phase))
 
     def test_a_heavy_gate_keeps_the_job_here(self):
         heavy = self.tmp / "heavy-gate.sh"
         heavy.write_text('#!/bin/sh\n"$@"\nexit $?\n')
         heavy.chmod(0o755)
         done = subprocess.run(
-            [str(heavy), *self.gate_argv(self.tree, "ai-setup", "unit", "test", "--", *UNIT)],
-            env=self.env, cwd=self.checkout, capture_output=True, text=True, timeout=60,
+            [str(heavy), *self.gate_argv(self.tree, *LABELS, "--", *LINT)],
+            env=self.env, cwd=self.service, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1))
+        self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (0, [], 1), done.stderr)
 
-    def test_a_directory_that_is_not_the_checkout_runs_here(self):
+    def test_only_a_directory_inside_a_checkout_is_routed(self):
+        deep = self.service / "deep" / "er"
+        deep.mkdir(parents=True)
+        self.assertEqual(self.assert_routes(cwd=deep)["cwd"], str(deep.resolve()))
         (self.checkout / ".git").unlink()
-        self.assert_local()
         (self.checkout / ".git").mkdir()
-        identity = self.checkout / "skills" / "prove" / "scripts" / "local-gate"
-        identity.unlink()
-        self.assert_local()
-        identity.write_text("x\n")
-        fixture = self.checkout / "tests" / "ci" / "runs.json"
-        fixture.unlink()
-        self.assert_local()
-        fixture.symlink_to(self.client)
-        self.assert_local()
+        self.assert_routes(cwd=deep)
+        self.inject('os.path.join(root, ".git")', 'os.path.join(root, ".absent-marker")', replace=True)
+        self.assert_stays(cwd=deep)
+        (self.checkout / ".absent-marker").mkdir()
+        self.assert_routes(cwd=deep)
 
-    def test_an_untrusted_or_absent_client_is_not_used(self):
-        self.client.chmod(0o775)
-        self.assert_local()
-        self.client.chmod(0o644)
-        self.assert_local()
-        self.client.unlink()
-        self.assert_local()
+    def test_a_command_that_names_a_file_outside_the_checkout_runs_here(self):
+        outside = self.toolchain / "go"
+        (self.checkout / "tool").symlink_to(outside)
+        for command in (
+            (str(outside), "test"),
+            ("../tool", "test"),
+            ("go", "test", str(self.tmp)),
+            ("go", "test", "../../elsewhere"),
+            ("go", "test", f"{self.checkout}-sibling"),
+        ):
+            with self.subTest(command=command):
+                self.assert_stays(command=command)
+        inner = self.checkout / "run.sh"
+        inner.write_text("#!/bin/sh\n")
+        for command in (("../run.sh",), (str(inner), str(self.service)), ("go", "test", ".."), ("go", "vet", "/dev/null")):
+            with self.subTest(command=command):
+                self.assert_routes(command=command)
 
+    def test_an_argument_that_leaves_the_checkout_by_any_spelling_runs_here(self):
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        (shared / "check.py").write_text("")
+        (self.checkout / "src").mkdir()
+        (self.checkout / "src" / "check.py").write_text("")
+        (self.checkout / "escape").symlink_to(shared)
+        (self.checkout / "check.py").symlink_to("../shared/check.py")
+        (self.checkout / "alias").symlink_to("src")
+        for path in (
+            "./../shared/check.py", "src/../../shared/check.py", "./src/../../shared/check.py", "absent/../../shared/check.py",
+            "src/../..", "./..", "./escape/check.py", "escape/check.py", "escape/../anything", "./check.py", "check.py",
+        ):
+            with self.subTest(path=path):
+                self.assert_stays(command=("go", "vet", path), cwd=self.checkout)
+        self.assertEqual(self.probes(), 0)
+        for path in (
+            "./...", ".", "./src/check.py", "src/../src/check.py", "./src/../ci/..", "alias/check.py", "absent/../src",
+            "example.org/module/...", "a..b", "HEAD~1..HEAD",
+        ):
+            with self.subTest(path=path):
+                self.assert_routes(command=("go", "vet", path), cwd=self.checkout)
 
-class ConfiguredGateTests(RemoteCase):
-    def setUp(self):
-        super().setUp()
-        stand_in = self.tmp / "path" / "go"
-        stand_in.parent.mkdir()
-        stand_in.write_text('#!/bin/sh\nprintf x >>"$LOCAL_LOG"\n')
-        stand_in.chmod(0o755)
-        self.env.update(PATH=f"{stand_in.parent}{os.pathsep}{self.env['PATH']}", GOWORK="off")
-        self.configure(EXAMPLE_GATE)
+    def test_a_path_attached_to_an_option_is_checked_like_any_other(self):
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        (self.tmp / "outside.toml").write_text("")
+        (self.checkout / "escape").symlink_to(shared)
+        (self.checkout / "linked.toml").symlink_to("../outside.toml")
+        for part in (
+            "--config=../outside.toml", "-config=../outside.toml", f"-coverprofile={self.tmp}/out", "--config=linked.toml",
+            "--out=escape/new", "--out=./escape", "--root=..", "--config=tests/../../outside.toml", "--config=/../outside=toml",
+        ):
+            with self.subTest(part=part):
+                self.assert_stays(command=("go", "test", part), cwd=self.checkout)
+        self.assertEqual(self.probes(), 0)
+        for part in (
+            "-count=1", "--config=", "-v", "--", "--config=tests/test_ci.py", "--config=./new.toml", "--pkg=./...",
+            f"-coverprofile={self.checkout}/cover.out", "-coverprofile=/dev/null", "--shell=/bin/sh", "-run=^Test[A-Z]=a b*$",
+            "-ldflags=-X main.version=1", "--url=https://example.org/a", "--range=HEAD~1..HEAD", "name=../outside.toml",
+        ):
+            with self.subTest(part=part):
+                call = self.assert_routes(command=("go", "test", part), cwd=self.checkout)
+                self.assertEqual(call["argv"][-3:], ["go", "test", part])
 
-    def configure(self, content):
-        self.gate_config.write_text(content if isinstance(content, str) else json.dumps(content))
-        self.gate_config.chmod(0o644)
+    def test_a_path_that_reaches_the_checkout_from_outside_runs_here(self):
+        (self.checkout / "src").mkdir()
+        (self.checkout / "src" / "check.py").write_text("")
+        (self.checkout / "alias").symlink_to("src")
+        (self.tmp / "mirror").symlink_to(self.checkout)
+        (self.tmp / "file.py").symlink_to(self.checkout / "src" / "check.py")
+        with subprocess.Popen(["cat"], cwd=self.checkout, stdin=subprocess.PIPE) as holder:
+            for path in (
+                f"/proc/{holder.pid}/cwd/src/check.py", f"/proc/{holder.pid}/cwd", str(self.tmp / "mirror"),
+                f"{self.tmp}/mirror/src/check.py", f"{self.tmp}/file.py", "../mirror/src/check.py", "src/../../mirror/new.py",
+            ):
+                for part in (path, f"--config={path}", f"-coverprofile={path}"):
+                    with self.subTest(part=part):
+                        self.assert_stays(command=("go", "vet", part), cwd=self.checkout)
+        self.assertEqual(self.probes(), 0)
+        for path in (
+            "src/check.py", "alias/check.py", "alias/../src/check.py", str(self.checkout), f"{self.checkout}/src/check.py",
+            f"{self.checkout}/alias/check.py", f"{self.checkout}/src/../new.py", f"{self.tmp}/absent/../{self.checkout.name}/src", "/dev/null",
+        ):
+            for part in (path, f"--config={path}"):
+                with self.subTest(part=part):
+                    call = self.assert_routes(command=("go", "vet", part), cwd=self.checkout)
+                    self.assertEqual(call["argv"][-3:], ["go", "vet", part])
+        self.write_program(self.checkout / "gate", 'printf x >>"$LOCAL_LOG"')
+        self.assert_stays(command=(f"{self.tmp}/mirror/gate",), cwd=self.checkout)
+        self.assert_routes(command=("./gate",), cwd=self.checkout)
+        self.assert_routes(command=("go", "vet", "src/check.py"), cwd=self.tmp / "mirror")
 
-    def run_example(self, command=EXAMPLE, labels=("example", "unit", "test"), env=None):
-        return self.run_gate(command, labels=labels, env=env)
-
-    def assert_stays(self, **kwargs):
+    def assert_runs_the_local_program(self, command, **kwargs):
         self.local_log.unlink(missing_ok=True)
-        done = self.run_example(**kwargs)
-        self.assertEqual(done.returncode, 0, (kwargs, done.stderr))
-        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1), (kwargs, done.stderr))
+        done = self.run_listed(command=command, **kwargs)
+        self.assertEqual((done.returncode, self.local_runs(), self.dispatches(), self.probes()), (42, 1, [], 0), done.stderr)
 
-    def test_the_configured_gate_goes_to_the_client_once(self):
-        done = self.run_example()
-        self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), done.stderr)
-        (call,) = self.dispatches()
-        self.assertEqual(call["argv"][:4], ["--root", str(self.checkout.resolve()), "--gate", "example-unit"])
-        self.assertEqual(self.local_runs(), 0)
+    def test_a_bare_command_found_outside_the_system_runs_here(self):
+        body = 'printf x >>"$LOCAL_LOG"\nexit 42'
+        self.assertIsNotNone(shutil.which("env", path=self.host_path))
+        for name in ("temporary-gate", "go", "env"):
+            with self.subTest(name):
+                self.write_program(self.custom / name, body)
+                self.assert_runs_the_local_program((name, "test"))
 
-    def test_anything_but_the_exact_match_runs_here(self):
-        for kwargs in (
-            {"command": (*EXAMPLE, "-v")},
-            {"labels": ("other", "unit", "test")},
-            {"labels": ("example", "unit", "build")},
-            {"env": {"GOWORK": None}},
-            {"env": {"GOWORK": "auto"}},
-            {"env": {"AI_SETUP_CI_WORKERS": None}},
-        ):
-            with self.subTest(**kwargs):
-                self.assert_stays(**kwargs)
-
-    def test_only_the_root_of_a_checkout_matches(self):
-        (self.checkout / ".git").unlink()
+    def test_a_bare_command_reached_through_a_link_across_the_boundary_runs_here(self):
+        real = self.write_program(self.tmp / "temporary-gate", 'printf x >>"$LOCAL_LOG"\nexit 42')
+        (self.toolchain / "alias-out").symlink_to(real)
+        self.assert_runs_the_local_program(("alias-out",))
+        (self.toolchain / "alias-in").symlink_to(self.toolchain / "go")
+        self.assert_routes(command=("alias-in",))
+        (self.custom / "alias-custom").symlink_to(self.toolchain / "go")
+        self.assert_stays(command=("alias-custom",))
+        (self.custom / "go").symlink_to(self.toolchain / "go")
         self.assert_stays()
 
-    def test_a_config_that_is_not_exactly_right_is_ignored(self):
-        for content in (
-            "not json",
-            "[]",
-            "[" * 4000,
-            {**EXAMPLE_GATE, "extra": 1},
-            {"project": "example", "argv": list(EXAMPLE)},
-            {**EXAMPLE_GATE, "gate": "../other"},
-            {**EXAMPLE_GATE, "project": 1},
-            {**EXAMPLE_GATE, "argv": " ".join(EXAMPLE)},
-            {**EXAMPLE_GATE, "argv": []},
-            {**EXAMPLE_GATE, "argv": [*EXAMPLE, ""]},
-            json.dumps(EXAMPLE_GATE) + " " * 4096,
+    def test_a_bare_command_uses_the_first_runnable_hit_on_the_path(self):
+        system = f"{self.toolchain}{os.pathsep}{self.host_path}"
+        tools = self.service / "tools"
+        tools.mkdir()
+        self.write_program(tools / "go", 'printf x >>"$LOCAL_LOG"\nexit 42')
+        self.write_program(self.service / "go", 'printf x >>"$LOCAL_LOG"\nexit 42')
+        for first in (str(tools), "tools", "./tools", "../ci/tools", "", ".", f"{self.toolchain}/../../checkout/ci/tools"):
+            with self.subTest(first=first):
+                self.assert_runs_the_local_program(("go",), env={"PATH": f"{first}{os.pathsep}{system}"})
+        self.assert_routes(command=("./go",))
+        (self.custom / "go").write_text("not executable\n")
+        self.assert_routes()
+        (self.custom / "go").unlink()
+        (self.custom / "go").mkdir()
+        self.assert_routes()
+        self.assert_routes(env={"PATH": f"{self.tmp / 'absent'}{os.pathsep}{system}{os.pathsep}{tools}{os.pathsep}"})
+
+    def test_a_bare_command_missing_here_is_not_sent_to_the_worker(self):
+        for command, env in ((("absent-gate",), {}), (("",), {}), (("go",), {"PATH": str(self.tmp / "absent")}), (("go",), {"PATH": None})):
+            with self.subTest(command=command, env=env):
+                done = self.run_listed(command=command, env=env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual((self.dispatches(), self.probes()), ([], 0))
+
+    def test_a_system_tool_that_others_can_change_runs_here(self):
+        (self.toolchain / "go").chmod(0o777)
+        self.assert_stays()
+        (self.toolchain / "go").chmod(0o755)
+        self.assert_routes()
+
+    def test_a_real_system_tool_is_routed_with_the_shipped_roots(self):
+        self.gate_path().write_text(self.gate_path().read_text().replace(f"{str(self.toolchain.parent) + os.sep!r}, ", ""))
+        self.assertIn('SYSTEM_ROOTS = (*TOOLCHAIN_ROOTS, "/bin/", "/sbin/")', self.gate_path().read_text())
+        self.assert_stays()
+        found = pathlib.Path(shutil.which("env", path=self.host_path))
+        self.assert_routes(command=("env", "true"))
+        self.assert_routes(command=("env", "true"), env={"PATH": str(found.resolve().parent)})
+        self.assert_routes(command=("env", "true"), env={"CC": str(found), "LD_LIBRARY_PATH": str(found.resolve().parent)})
+        self.assert_routes(command=("env", "true"), env={"IN_NIX_SHELL": "pure", "CC": "env"})
+
+    def test_only_system_places_count_as_system(self):
+        loader = importlib.machinery.SourceFileLoader("local_gate_roots", str(self.gate_path()))
+        gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(gate)
+        for path in (
+            "/nix/store/hash-go/bin/go", "/run/current-system/sw/bin/go", "/etc/profiles/per-user/someone/bin/go",
+            "/usr/bin/go", "/usr/lib/go/bin/go", "/bin/go", "/sbin/go",
         ):
-            with self.subTest(content=str(content)[:60]):
-                self.configure(content)
+            self.assertTrue(gate.belongs_to_the_system(path), path)
+        for path in ("/usr/local/bin/go", "/usr/local", "/tmp/go", "/home/someone/bin/go", "/opt/go/bin/go", "/nix/storefront/go", "/binary/go", "go"):
+            self.assertFalse(gate.belongs_to_the_system(path), path)
+
+    def test_a_file_on_standard_input_runs_here(self):
+        with open(self.checkout / "tests" / "test_ci.py") as handle:
+            self.assert_stays(stdin=handle)
+
+    def test_piped_input_reaches_the_local_command(self):
+        self.write_program(self.toolchain / "go", 'printf x >>"$LOCAL_LOG"\nexec cat')
+        for name, pair in (("pipe", os.pipe), ("socket", lambda: [end.detach() for end in socket.socketpair()])):
+            for text in ("first\nsecond\n", ""):
+                with self.subTest(name, text=text):
+                    self.local_log.unlink(missing_ok=True)
+                    reader, writer = pair()
+                    with open(reader, "rb") as source:
+                        with open(writer, "wb") as sink:
+                            sink.write(text.encode())
+                        done = self.run_listed(stdin=source)
+                    self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, text, 1), done.stderr)
+                    self.assertEqual((self.dispatches(), self.probes()), ([], 0))
+        self.assert_routes(stdin=subprocess.DEVNULL)
+        primary, terminal = pty.openpty()
+        with open(primary, "rb"), open(terminal, "rb") as screen:
+            self.assert_routes(stdin=screen)
+
+    def test_only_the_null_device_counts_as_no_input(self):
+        self.write_program(self.toolchain / "go", 'printf x >>"$LOCAL_LOG"\nexec head -c 1')
+        with open("/dev/zero", "rb") as zeros:
+            done = self.run_listed(stdin=zeros)
+        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "\0", 1), done.stderr)
+        self.assertEqual((self.dispatches(), self.probes()), ([], 0))
+        with open("/dev/null", "rb") as empty:
+            self.assert_routes(stdin=empty)
+        self.assert_routes(preexec_fn=lambda: os.close(0))
+
+    def wrap_compilers(self):
+        wrapper = self.toolchain.parent / "wrapper" / "bin"
+        wrapper.mkdir(parents=True)
+        for name in ("gcc", "g++", "pkg-config"):
+            self.write_program(wrapper / name)
+            (self.toolchain / name).symlink_to(wrapper / name)
+        return {"CC": "gcc", "CXX": "g++", "PKG_CONFIG": "pkg-config"}
+
+    def test_a_normal_nix_shell_is_routed(self):
+        store = "/nix/store/00000000000000000000000000000000-example"
+        compilers = self.wrap_compilers()
+        shell = {
+            "IN_NIX_SHELL": "impure", **compilers, "LD": "ld",
+            "PKG_CONFIG_PATH": f"{store}/lib/pkgconfig:{store}-dev/lib/pkgconfig", "LD_LIBRARY_PATH": f"{store}/lib:{store}-dev/lib",
+            "NIX_CFLAGS_COMPILE": f"-isystem {store}/include", "NIX_LDFLAGS": f"-L{store}/lib", "PYTHONPATH": f"{store}/lib/python3/site-packages",
+            "GOCACHE": str(self.tmp / "gocache"), "GOMODCACHE": str(self.tmp / "mod"),
+        }
+        self.assert_routes(env=shell)
+        self.assert_routes(env={name: str(self.toolchain / tool) for name, tool in compilers.items()})
+        self.assert_routes(env={"LD_LIBRARY_PATH": "/run/current-system/sw/lib:/usr/lib"})
+
+    def test_a_compiler_that_is_not_a_system_tool_runs_here(self):
+        compilers = self.wrap_compilers()
+        custom = self.write_program(self.custom / "custom-cc")
+        (self.toolchain / "cc-out").symlink_to(custom)
+        (self.custom / "cc-in").symlink_to(self.toolchain / "gcc")
+        self.write_program(self.toolchain / "open-cc").chmod(0o777)
+        for name in compilers:
+            for value in (
+                "custom-cc", "absent-cc", "cc-out", "cc-in", "open-cc", str(custom), str(self.toolchain / "cc-out"),
+                str(self.custom / "cc-in"), str(self.toolchain / "open-cc"), str(self.toolchain / "absent-cc"),
+                f"{self.toolchain}/../../path/custom-cc", "/usr/local/bin/clang", "/usr/bin/../local/bin/clang", "./gcc", "",
+            ):
+                with self.subTest(name=name, value=value):
+                    self.assert_stays(env={"IN_NIX_SHELL": "impure", name: value})
+        for name, value in compilers.items():
+            self.assert_stays(env={name: value})
+        self.write_program(self.custom / "gcc")
+        self.assert_stays(env={"IN_NIX_SHELL": "impure", **compilers})
+        (self.custom / "gcc").unlink()
+        self.assert_routes(env={"IN_NIX_SHELL": "impure", **compilers})
+
+    def test_a_library_path_that_is_not_a_system_place_runs_here(self):
+        (self.toolchain / "lib-out").symlink_to(self.custom)
+        for value in ("/usr/local/lib", "/usr/local", "/usr/lib:/usr/local/lib", "/usr/lib/../local/lib", str(self.toolchain / "lib-out")):
+            for name in ("LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "PYTHONPATH", "NODE_PATH"):
+                with self.subTest(name=name, value=value):
+                    self.assert_stays(env={"IN_NIX_SHELL": "impure", name: value})
+        self.assert_routes(env={"LD_LIBRARY_PATH": f"/usr/lib:{self.toolchain}"})
+
+    def test_an_empty_path_entry_that_means_the_working_directory_runs_here(self):
+        system = "/nix/store/00000000000000000000000000000000-example/lib"
+        entries = (f"{system}:", f":{system}", f"{system}::{system}", ":")
+        for name in ("LD_LIBRARY_PATH", "PYTHONPATH"):
+            for value in entries:
+                with self.subTest(name=name, value=value):
+                    self.assert_stays(env={"IN_NIX_SHELL": "impure", name: value})
+        self.assertEqual(self.probes(), 0)
+        for name in ("LD_LIBRARY_PATH", "PYTHONPATH", "PKG_CONFIG_PATH", "PKG_CONFIG_PATH_FOR_TARGET", "NODE_PATH"):
+            with self.subTest(name=name):
+                self.assert_routes(env={"IN_NIX_SHELL": "impure", name: ""})
+                self.assert_routes(env={"IN_NIX_SHELL": "impure", name: f"{system}:{system}"})
+        for name in ("PKG_CONFIG_PATH", "PKG_CONFIG_PATH_FOR_TARGET", "NODE_PATH"):
+            for value in entries:
+                with self.subTest(name=name, value=value):
+                    self.assert_routes(env={"IN_NIX_SHELL": "impure", name: value})
+
+    def test_a_semicolon_separates_library_paths_only(self):
+        system = "/nix/store/00000000000000000000000000000000-example/lib"
+        stays = (
+            f"{system};", f";{system}", f"{system};;{system}", ";", f"{system};:{system}", f"{system}:;{system}",
+            f"{system};{self.custom}", f"{system}:{system};{self.custom}", f"{system};{system};{self.custom}", f"{system};{self.custom}:{system}", f"{system};lib",
+        )
+        for value in stays:
+            with self.subTest(value=value):
+                self.assert_stays(env={"IN_NIX_SHELL": "impure", "LD_LIBRARY_PATH": value})
+        self.assertEqual(self.probes(), 0)
+        for value in (f"{system};{system}", f"{system};{system}:{system}"):
+            with self.subTest(value=value):
+                self.assert_routes(env={"IN_NIX_SHELL": "impure", "LD_LIBRARY_PATH": value})
+        for name in ("PYTHONPATH", "PKG_CONFIG_PATH", "PKG_CONFIG_PATH_FOR_TARGET", "NODE_PATH"):
+            with self.subTest(name=name):
+                self.assert_routes(env={"IN_NIX_SHELL": "impure", name: f"{system};"})
+
+    def test_an_explicit_override_runs_here(self):
+        for name, value in (
+            ("GOFLAGS", "-mod=mod"), ("GOWORK", "off"), ("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "0"), ("CGO_LDFLAGS_ALLOW", "x"),
+            ("NODE_OPTIONS", "--max-old-space-size=1"), ("CARGO_BUILD_JOBS", "1"), ("PYTEST_ADDOPTS", "-x"), ("CFLAGS", "-O0"),
+            ("LD_BIND_NOW", "1"), ("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1"), ("LD_LIBRARY_PATH", "lib"),
+            ("LD_LIBRARY_PATH", str(self.checkout)), ("LD_LIBRARY_PATH", "/nix/store/../../tmp"), ("CC", "ccache gcc"),
+        ):
+            with self.subTest(name=name, value=value):
+                self.assert_stays(env={"IN_NIX_SHELL": "impure", name: value})
+        self.assert_stays(env={"CC": "clang"})
+
+    def test_a_client_that_does_not_answer_the_probe_exactly_is_never_given_a_command(self):
+        for env in (
+            {"CLIENT_CAPABILITY": ""},
+            {"CLIENT_CAPABILITY": "vm-run-v1"},
+            {"CLIENT_CAPABILITY": "vm-run-v2\n"},
+            {"CLIENT_CAPABILITY": "vm-run-v1\nmore\n"},
+            {"CLIENT_PROBE_EXIT": "2"},
+        ):
+            with self.subTest(env=env):
+                self.assert_stays(env=env)
+        self.assertEqual(self.probes(), 5)
+
+    def test_an_older_client_is_never_given_a_command(self):
+        self.client.write_text(
+            f"#!{sys.executable}\nimport argparse, os\nparser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--root', required=True)\nparser.add_argument('--gate', required=True)\n"
+            "parser.add_argument('--status-file')\nparser.parse_args()\nopen(os.environ['CLIENT_LOG'], 'w').write('{}\\n')\n"
+        )
+        self.assert_stays()
+
+    def test_a_probe_that_hangs_is_bounded(self):
+        self.inject("CAPABILITY_SECONDS = 10", "CAPABILITY_SECONDS = 1", replace=True)
+        started = time.monotonic()
+        self.assert_stays(env={"CLIENT_PROBE_SLOW": "25"})
+        self.assertLess(time.monotonic() - started, 15)
+        for pid in self.probing_pids():
+            self.assertTrue(self.is_gone(pid))
+
+    def test_a_cancel_during_the_probe_ends_it_and_runs_nothing(self):
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+            with self.subTest(number=number):
+                pathlib.Path(f"{self.client_log}.probing").unlink(missing_ok=True)
+                process = self.spawn(
+                    *LABELS, "--", *LINT, env={"CLIENT_PROBE_SLOW": "25"}, cwd=self.service,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+                self.addCleanup(self.reap_group, process)
+                pids = self.probing_pids()
+                for pid in pids:
+                    self.addCleanup(self.kill_quietly, pid)
+                process.send_signal(number)
+                self.assertEqual(process.wait(timeout=8), -number)
+                wait_for(lambda: all(self.is_gone(pid) for pid in pids), seconds=5)
+                self.assertEqual((self.dispatches(), self.local_runs(), self.records()), ([], 0, []))
+
+    def test_a_cancel_while_the_probe_starts_ends_it_and_runs_nothing(self):
+        self.inject("            child.append(probe)\n", "            os.kill(os.getpid(), signal.SIGTERM)\n            time.sleep(0.05)\n            child.append(probe)\n", replace=True)
+        started = time.monotonic()
+        done = self.run_listed(env={"CLIENT_PROBE_SLOW": "25"})
+        self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (-signal.SIGTERM, [], 0), done.stderr)
+        self.assertLess(time.monotonic() - started, 8)
+
+    def test_a_helper_killed_during_the_probe_leaves_no_probe(self):
+        process = self.spawn(
+            *LABELS, "--", *LINT, env={"CLIENT_PROBE_SLOW": "25"}, cwd=self.service,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(self.reap_group, process)
+        probe, helper = self.probing_pids()
+        self.addCleanup(self.kill_quietly, helper)
+        self.addCleanup(self.kill_quietly, probe)
+        process.kill()
+        process.wait(timeout=8)
+        wait_for(lambda: self.is_gone(probe), seconds=5)
+
+    def test_an_untrusted_or_absent_client_is_not_even_probed(self):
+        for mode in (0o775, 0o757, 0o644):
+            with self.subTest(mode=oct(mode)):
+                self.client.chmod(mode)
                 self.assert_stays()
+        self.client.unlink()
+        self.assert_stays()
+        self.assertEqual(self.probes(), 0)
 
-    def test_a_writable_or_missing_config_is_ignored(self):
-        self.gate_config.chmod(0o664)
-        self.assert_stays()
-        self.gate_config.unlink()
-        self.assert_stays()
-
-    def test_a_config_that_root_does_not_own_is_ignored(self):
-        if os.getuid() in (0, os.stat(os.sep).st_uid):
-            self.skipTest("this user owns the filesystem root")
-        self.gate_path().write_text(self.unowned)
+    def test_a_client_replaced_after_the_probe_is_not_used(self):
+        self.assert_routes()
+        self.inject(
+            "        remote = remote_client(environ, phase, command)\n",
+            "        import shutil\n        shutil.copy2(REMOTE_CLIENT, REMOTE_CLIENT + '.new')\n        os.replace(REMOTE_CLIENT + '.new', REMOTE_CLIENT)\n",
+        )
         self.assert_stays()
 
-    def test_the_config_is_compared_and_never_run(self):
-        witness = self.tmp / "witness"
-        self.configure({**EXAMPLE_GATE, "argv": ["touch", str(witness)]})
-        self.assert_stays()
-        self.assertFalse(witness.exists())
+    def test_a_client_edited_in_place_after_the_probe_is_not_used(self):
+        original = self.client.read_text()
+        helper = self.gate_path().read_text()
+        for name, changed in (
+            ("another program", f"#!{sys.executable}\nraise SystemExit(2)\n"),
+            ("same size and times", original.replace("remote output", "edited output")),
+        ):
+            with self.subTest(name):
+                self.client.write_text(original)
+                self.gate_path().write_text(helper)
+                self.assert_routes()
+                before = self.client.stat()
+                self.inject(
+                    "        remote = remote_client(environ, phase, command)\n",
+                    f"        with open(REMOTE_CLIENT, 'w') as stream:\n            stream.write({changed!r})\n"
+                    f"        os.utime(REMOTE_CLIENT, ns=({before.st_atime_ns}, {before.st_mtime_ns}))\n",
+                )
+                self.assert_stays()
+                after = self.client.stat()
+                self.assertEqual((before.st_dev, before.st_ino, before.st_mtime_ns), (after.st_dev, after.st_ino, after.st_mtime_ns))
+                self.assertEqual(before.st_size == after.st_size, name.startswith("same size"))
+
+    def test_leftover_manifests_and_stage_variables_have_no_effect(self):
+        source = self.gate_path().read_text()
+        for name in ("/etc/ai-setup", "ci-gate", "ci-stage", "--gate", "--stage", "AI_SETUP_CI_STAGE"):
+            self.assertNotIn(name, source)
+        self.assertFalse((GATE.parent / "local-gate-stage").exists())
+        self.assert_routes(env={"AI_SETUP_CI_STAGE_HELPER": "/nowhere", "AI_SETUP_CI_STAGE_ROOT": "/nowhere"})
 
 
 class OnceOnlyTests(RemoteCase):
@@ -569,6 +871,8 @@ class OnceOnlyTests(RemoteCase):
     def test_after_dispatch_no_result_is_ever_rerun(self):
         for env, expected in (
             ({"CLIENT_EXIT": "1"}, 1),
+            ({"CLIENT_EXIT": "69"}, 69),
+            ({"CLIENT_MARKER": "", "CLIENT_EXIT": "69"}, 69),
             ({"CLIENT_EXIT": "70"}, 70),
             ({"CLIENT_EXIT": "75"}, 75),
             ({"CLIENT_KILL": "1"}, -signal.SIGKILL),
@@ -622,81 +926,32 @@ class OnceOnlyTests(RemoteCase):
                     self.assertEqual(self.local_runs(), 0)
 
 
-LINT = ("go", "run", "main.go", "--lint-only", "alpha")
-LISTED = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-alpha", "argv": list(LINT), "cwd": "ci", "env": {"GOWORK": "off"}}
-SECOND = {"project": "demo", "job": "lint", "phase": "lint", "gate": "demo-lint-beta", "argv": [*LINT[:-1], "beta"], "cwd": "ci", "env": {"GOWORK": "off"}}
-
-
-UNGUARDED_ALTERNATE = {**{"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}, "NIX_CFLAGS_COMPILE": "-O2"}
-UNGUARDED_ALTERNATE_VALUES = dict(UNGUARDED_ALTERNATE)
-ALTERNATE_VALUES = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
-ALTERNATE_PROFILE = {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"}
-
-
-class ListedGateTests(RemoteCase):
-    def setUp(self):
-        super().setUp()
-        stand_in = self.tmp / "path" / "go"
-        stand_in.parent.mkdir()
-        stand_in.write_text('#!/bin/sh\nprintf x >>"$LOCAL_LOG"\n')
-        stand_in.chmod(0o755)
-        self.env.update(PATH=f"{stand_in.parent}{os.pathsep}{self.env['PATH']}", GOWORK="off")
-        self.service = self.checkout / "ci"
-        self.service.mkdir()
-        self.configure([LISTED, SECOND])
-
-    def configure(self, content):
-        self.gates_config.write_text(content if isinstance(content, str) else json.dumps(content))
-        self.gates_config.chmod(0o644)
-
-    def run_listed(self, command=LINT, labels=("demo", "lint", "lint"), env=None, cwd=None, flags=()):
-        return self.run_gate(command, labels=labels, env=env, cwd=cwd or self.service, flags=flags)
-
-    def assert_stays(self, **kwargs):
-        self.local_log.unlink(missing_ok=True)
-        self.client_log.unlink(missing_ok=True)
-        done = self.run_listed(**kwargs)
-        self.assertEqual(done.returncode, 0, (kwargs, done.stderr))
-        self.assertEqual((self.dispatches(), self.local_runs()), ([], 1), (kwargs, done.stderr))
-        self.assertEqual(done.stderr, "", kwargs)
-
-    def test_each_entry_goes_to_the_client_with_its_gate_id_and_the_repo_root(self):
-        for command, gate in ((LINT, "demo-lint-alpha"), ((*LINT[:-1], "beta"), "demo-lint-beta")):
-            self.client_log.unlink(missing_ok=True)
-            done = self.run_listed(command)
-            self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), done.stderr)
-            (call,) = self.dispatches()
-            self.assertEqual(call["argv"][:4], ["--root", str(self.checkout.resolve()), "--gate", gate])
-            self.assertEqual(call["argv"][4], "--status-file")
-            self.assertEqual(len(call["argv"]), 6)
-            self.assertFalse(call["slot"])
-        self.assertEqual(self.local_runs(), 0)
-
-    def test_the_record_is_one_remote_step_with_the_entry_phase(self):
-        self.run_listed(env={"CLIENT_EXIT": "1"})
+class DeliveryTests(RemoteCase):
+    def test_the_sender_record_is_one_unreserved_remote_step(self):
+        done = self.run_gate(env={"CLIENT_EXIT": "3"})
+        self.assertEqual(done.returncode, 3, done.stderr)
         (record,) = self.records()
-        self.assertEqual((record["step"], record["phase"], record["job"]), ("remote", "lint", "lint"))
+        self.assertEqual(
+            (record["project"], record["job"], record["step"], record["phase"], record["exit_code"]),
+            ("ai-setup", "unit", "remote", "test", 3),
+        )
+        spool = b"".join(path.read_bytes() for path in self.store.glob("*.json"))
+        self.assertNotIn(str(self.checkout).encode(), spool)
+        self.assertNotIn(b"one,two", spool)
 
-    def test_entries_that_differ_only_in_cwd_each_route_from_their_own_directory(self):
-        other_directory = self.checkout / "other"
-        other_directory.mkdir()
-        self.configure([LISTED, {**LISTED, "gate": "demo-lint-other", "cwd": "other"}])
-        for directory, gate in ((self.service, "demo-lint-alpha"), (other_directory, "demo-lint-other")):
-            self.client_log.unlink(missing_ok=True)
-            self.local_log.unlink(missing_ok=True)
-            done = self.run_listed(cwd=directory)
-            self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\n", 0), (gate, done.stderr))
-            self.assertEqual([call["argv"][3] for call in self.dispatches()], [gate])
+    def test_a_spool_that_cannot_take_the_record_keeps_the_status(self):
+        self.store.write_text("not a directory")
+        done = self.run_gate(env={"CLIENT_EXIT": "3"})
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn("could not be saved", done.stderr)
+        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0))
 
-    def test_a_directory_matching_no_entry_stays_local_when_cwds_differ(self):
-        (self.checkout / "other").mkdir()
-        (self.checkout / "third").mkdir()
-        self.configure([LISTED, {**LISTED, "gate": "demo-lint-other", "cwd": "other"}])
-        self.assert_stays(cwd=self.checkout / "third")
-
-    def test_a_true_conflict_in_one_directory_stays_local(self):
-        self.configure([LISTED, {**LISTED, "gate": "demo-lint-twin"}])
-        self.assert_stays()
+    def test_an_ambiguous_result_is_recorded_once(self):
+        done = self.run_gate(env={"CLIENT_MARKER": "", "CLIENT_EXIT": "0"})
+        self.assertEqual(done.returncode, 70, done.stderr)
+        (record,) = self.records()
+        self.assertEqual(record["step"], "remote")
+        self.assertEqual(stat.S_IMODE((self.store / f"{record['run_id']}.json").stat().st_mode), 0o600)
 
     def test_a_result_without_a_receipt_is_recorded_as_the_effective_outcome(self):
         done = self.run_listed(env={"CLIENT_MARKER": "", "CLIENT_EXIT": "0"})
@@ -757,7 +1012,7 @@ class ListedGateTests(RemoteCase):
         self.assertIn("not running it again", done.stderr)
         self.assert_client_stopped_once()
 
-    def test_a_failure_to_start_the_client_runs_it_here_once_unless_a_signal_arrived(self):
+    def test_a_failure_to_start_the_scheduler_runs_it_here_once_unless_a_signal_arrived(self):
         self.inject(SPAWN_FAILURE, SPAWN_FAILS_HERE, replace=True)
         done = self.run_listed()
         self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 0, 1), done.stderr)
@@ -766,395 +1021,19 @@ class ListedGateTests(RemoteCase):
         done = self.run_listed()
         self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 0, 0), done.stderr)
 
-    def test_a_root_level_entry_matches_only_at_the_root(self):
-        self.configure([{**LISTED, "cwd": ""}])
-        self.assert_stays(cwd=self.service)
-        self.local_log.unlink(missing_ok=True)
-        done = self.run_listed(cwd=self.checkout)
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-
-    def test_anything_but_the_exact_match_stays_local_and_quiet(self):
-        for kwargs in (
-            {"command": (*LINT, "-v")},
-            {"command": ("go", "run", "main.go", "--lint-only", "gamma")},
-            {"labels": ("other", "lint", "lint")},
-            {"labels": ("demo", "other", "lint")},
-            {"labels": ("demo", "lint", "test")},
-            {"flags": ("--cpus", "1")},
-            {"env": {"GOWORK": None}},
-            {"env": {"GOWORK": "auto"}},
-            {"env": {"AI_SETUP_LOCAL_GATE": None}},
-            {"env": {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}},
-            {"env": {"CI": "1"}},
-            {"cwd": self.checkout},
-        ):
-            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
-                self.assert_stays(**kwargs)
-
-    def test_result_altering_environment_keeps_the_gate_here(self):
-        for name in ("GOFLAGS", "GOTOOLCHAIN", "CGO_ENABLED", "LD_LIBRARY_PATH", "GOTESTSUM_FORMAT", "NODE_OPTIONS", "CARGO_BUILD_JOBS"):
-            with self.subTest(name=name):
-                self.assert_stays(env={name: "x"})
-
-    def test_a_required_variable_that_is_listed_may_be_set(self):
-        self.configure([{**LISTED, "env": {"GOWORK": "off", "GOFLAGS": "-mod=mod", "CGO_ENABLED": None}}])
-        self.assert_stays()
-        done = self.run_listed(env={"GOFLAGS": "-mod=mod"})
-        self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
-
-    def configure_alternate(self, entry=None):
-        self.configure([{**(entry or LISTED), "env_alt": ALTERNATE_PROFILE}])
-
-    def test_either_complete_profile_routes_and_a_missing_alternate_changes_nothing(self):
-        self.configure_alternate()
-        for env in ({}, ALTERNATE_VALUES):
-            with self.subTest(env=str(env)):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_listed(env=env)
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-                self.assertEqual(self.dispatches()[0]["argv"][3], "demo-lint-alpha")
-        self.configure([LISTED])
-        self.assert_stays(env=ALTERNATE_VALUES)
-
-    def test_a_blend_or_a_partial_profile_keeps_the_gate_here(self):
-        self.configure_alternate()
-        for env in (
-            {**ALTERNATE_VALUES, "GOWORK": "off"},
-            {"GOWORK": "off", "CC": "alt-cc"},
-            {"GOWORK": "off", "LD_LIBRARY_PATH": "/alt/lib"},
-            {"GOWORK": None, "CC": "alt-cc", "CXX": "alt-cxx"},
-            {"GOWORK": None, "CC": "alt-cc", "LD_LIBRARY_PATH": "/alt/lib"},
-            {"GOWORK": None, "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"},
-            {"GOWORK": None},
-            {**ALTERNATE_VALUES, "CC": "other-cc"},
-            {**ALTERNATE_VALUES, "LD_LIBRARY_PATH": "/other/lib"},
-            {**ALTERNATE_VALUES, "GOWORK": "auto"},
-        ):
-            with self.subTest(env=str(env)):
-                self.assert_stays(env=env)
-
-    def test_an_unlisted_result_variable_keeps_either_profile_here(self):
-        self.configure_alternate()
-        for name in ("GOFLAGS", "CGO_ENABLED", "CGO_CFLAGS", "LD_BIND_NOW", "GOTOOLCHAIN", "NODE_OPTIONS"):
-            for profile in ({}, ALTERNATE_VALUES):
-                with self.subTest(name=name, profile=bool(profile)):
-                    self.assert_stays(env={**profile, name: "x"})
-
-    def test_the_bypass_controls_still_win_under_the_alternate_profile(self):
-        self.configure_alternate()
-        for extra in (
-            {"AI_SETUP_LOCAL_GATE": None},
-            {"AI_SETUP_LOCAL_GATE": "off"},
-            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
-            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
-            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
-            {"AI_SETUP_CI_WORKERS": None},
-            {"CI": "1"},
-            {"GITHUB_ACTIONS": ""},
-        ):
-            with self.subTest(extra=str(extra)):
-                self.assert_stays(env={**ALTERNATE_VALUES, **extra})
-        with self.subTest(extra="explicit slots"):
-            self.assert_stays(env=ALTERNATE_VALUES, flags=("--cpus", "1"))
-        with self.subTest(extra="explicit exclusive"):
-            self.assert_stays(env=ALTERNATE_VALUES, flags=("--exclusive",))
-
-    def test_a_malformed_alternate_disables_the_whole_list(self):
-        for alternate in (
-            None,
-            [],
-            "x",
-            {},
-            {"CC": "alt-cc"},
-            {"GOWORK": "off", "CC": 1},
-            {"GOWORK": "off", "bad name": "x"},
-            {"GOWORK": "off", "CC": "a\0b"},
-            {"GOWORK": "off", **{f"VAR_{index}": "x" for index in range(16)}},
-            {"GOWORK": 1},
-        ):
-            with self.subTest(alternate=str(alternate)):
-                self.configure([LISTED, {**SECOND, "env_alt": alternate}])
-                self.assert_stays(env=ALTERNATE_VALUES)
-                self.assert_stays()
-        self.configure([{**LISTED, "env_alt": ALTERNATE_PROFILE, "extra": 1}])
-        self.assert_stays()
-        self.configure('[{"project":"demo","job":"lint","phase":"lint","gate":"demo-lint-alpha","argv":["go","run","main.go","--lint-only","alpha"],"cwd":"ci","env":{"GOWORK":"off"},"env_alt":{"GOWORK":null},"env_alt":{"GOWORK":null}}]')
-        self.assert_stays(env={"GOWORK": None})
-
-    def test_an_alternate_equal_to_the_base_and_a_second_entry_stay_unambiguous(self):
-        self.configure([{**LISTED, "env_alt": dict(LISTED["env"])}, {**SECOND, "env_alt": ALTERNATE_PROFILE}])
-        done = self.run_listed()
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-        self.client_log.unlink(missing_ok=True)
-        done = self.run_listed(command=(*LINT[:-1], "beta"), env=ALTERNATE_VALUES)
-        self.assertEqual((done.returncode, [call["argv"][3] for call in self.dispatches()], self.local_runs()), (0, ["demo-lint-beta"], 0), done.stderr)
-
-    def test_an_alternate_only_unguarded_variable_never_blends_into_the_primary_profile(self):
-        self.configure([{**LISTED, "env_alt": UNGUARDED_ALTERNATE}])
-        for env, expected in (
-            ({}, 1),
-            (UNGUARDED_ALTERNATE_VALUES, 1),
-            ({"NIX_CFLAGS_COMPILE": "-O2"}, 0),
-            ({"NIX_CFLAGS_COMPILE": ""}, 0),
-            ({**UNGUARDED_ALTERNATE_VALUES, "GOWORK": "off"}, 0),
-            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": ""}, 0),
-            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": None}, 0),
-            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": "-O3"}, 0),
-        ):
-            with self.subTest(env=str(env)):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_listed(env=env)
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
-
-    def test_an_alternate_that_requires_an_unguarded_variable_unset_distinguishes_the_empty_string(self):
-        self.configure([{**LISTED, "env_alt": {"GOWORK": "off", "NIX_CFLAGS_COMPILE": None}}])
-        for env, expected in (({}, 1), ({"NIX_CFLAGS_COMPILE": ""}, 0), ({"NIX_CFLAGS_COMPILE": "x"}, 0)):
-            with self.subTest(env=str(env)):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_listed(env=env)
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
-
-    def test_an_inherited_host_toolchain_never_reaches_the_gate_under_test(self):
-        for name in ("CC", "CXX", "PKG_CONFIG", "PKG_CONFIG_PATH", "NIX_CFLAGS_COMPILE", "LD_LIBRARY_PATH", "CGO_ENABLED", "GOFLAGS", "RUSTFLAGS"):
-            self.assertTrue(HOST_TOOLCHAIN.fullmatch(name), name)
-        for name in ("PATH", "HOME", "TMPDIR", "AI_SETUP_LOCAL_GATE", "LOCAL_LOG"):
-            self.assertFalse(HOST_TOOLCHAIN.fullmatch(name), name)
-        for name in PRODUCT_NAMES:
-            self.assertTrue(HOST_TOOLCHAIN.fullmatch(name), name)
-        for prefix in PRODUCT_PREFIXES:
-            self.assertTrue(HOST_TOOLCHAIN.fullmatch(prefix + "SAMPLE"), prefix)
-        self.assertEqual([name for name in self.env if HOST_TOOLCHAIN.fullmatch(name)], ["GOWORK"])
-        self.assertEqual(self.env["GOWORK"], "off")
-
-    def test_a_listed_alternate_and_a_legacy_entry_with_different_ids_route_alone_and_stay_local_together(self):
-        listed = {
-            "project": "example", "job": "unit", "phase": "test", "gate": "example-listed", "argv": list(EXAMPLE),
-            "cwd": "", "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"},
-        }
-        profiles = ({}, {"CC": "alt-cc", "CXX": "alt-cxx", "LD_LIBRARY_PATH": "/alt/lib"})
-
-        def outcome(env):
-            self.client_log.unlink(missing_ok=True)
-            self.local_log.unlink(missing_ok=True)
-            done = self.run_gate(EXAMPLE, labels=("example", "unit", "test"), env=env, cwd=self.checkout)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            return [call["argv"][3] for call in self.dispatches()], self.local_runs()
-
-        self.configure([listed])
-        for profile in profiles:
-            with self.subTest(listed_alone=str(profile)):
-                self.assertEqual(outcome(profile), (["example-listed"], 0))
-        self.gates_config.unlink()
-        self.gate_config.write_text(json.dumps(EXAMPLE_GATE))
-        self.gate_config.chmod(0o644)
-        self.assertEqual(outcome({}), (["example-unit"], 0))
-        self.configure([listed])
-        for profile in profiles:
-            with self.subTest(together=str(profile)):
-                self.assertEqual(outcome(profile), ([], 1))
-
-    def test_pkg_config_variables_keep_either_profile_here_unless_listed(self):
-        self.configure_alternate()
-        for name in ("PKG_CONFIG", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_ALLOW_SYSTEM_LIBS", "PKG_CONFIG_X86_64_UNKNOWN_LINUX_GNU_PATH"):
-            for profile in ({}, ALTERNATE_VALUES):
-                with self.subTest(name=name, profile=bool(profile)):
-                    self.assert_stays(env={**profile, name: "x"})
-
-    def test_a_listed_long_pkg_config_path_routes_exactly_and_nothing_else_widens(self):
-        both = {"PKG_CONFIG_PATH": LONG_PATH}
-        self.configure([{**LISTED, "env": {**LISTED["env"], **both}, "env_alt": {**ALTERNATE_PROFILE, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}}])
-        for env, expected in (
-            ({"PKG_CONFIG_PATH": LONG_PATH}, 1),
-            ({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}, 1),
-            ({"PKG_CONFIG_PATH": LONG_PATH[:-1]}, 0),
-            ({"PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}, 0),
-            ({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": LONG_PATH}, 0),
-            ({}, 0),
-        ):
-            with self.subTest(env=str(env)[:60]):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_listed(env=env)
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, expected, 1 - expected), done.stderr)
-
-    def test_the_value_bounds_stay_except_for_the_exact_pkg_config_path(self):
-        accepted = {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2047}}
-        self.configure([accepted])
-        done = self.run_listed(env={"PKG_CONFIG_PATH": accepted["env"]["PKG_CONFIG_PATH"]})
-        self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
-        for entry in (
-            {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2048}},
-            {**LISTED, "env": {"GOWORK": "off", "PKG_CONFIG_LIBDIR": "/" + "p" * 512}},
-            {**LISTED, "env": {"GOWORK": "off", "CC": "c" * 513}},
-            {**LISTED, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "PKG_CONFIG_PATH": "/" + "p" * 2048}},
-            {**LISTED, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "PKG_CONFIG_SYSROOT_DIR": "/" + "p" * 512}},
-        ):
-            with self.subTest(entry=str(entry["env"])[:40] + str(entry.get("env_alt", ""))[:40]):
-                self.configure([entry])
-                self.assert_stays()
-
-    def test_a_scheduler_record_completed_before_a_supervision_failure_is_published_once_as_failure(self):
-        self.inject(WAIT_FOR_CLIENT, COMPLETED_THEN_FAILURE, replace=True)
-        done = self.run_listed()
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
-        self.assertNotIn("running it here", done.stderr)
-        self.assertIn("not running it again", done.stderr)
-        (record,) = self.records()
-        self.assertEqual((record["step"], record["outcome"], record["exit_code"]), ("remote", "failure", 70))
-        self.assertEqual(list(self.store.glob(".*.publish")), [])
-
-    def test_a_term_followed_by_a_supervision_failure_is_delivered_once_with_one_cancelled_record(self):
-        self.log_term_deliveries()
-        self.inject(WAIT_FOR_CLIENT, TERM_THEN_FAILURE, replace=True)
-        done = self.run_listed(env={"CLIENT_COUNT": "1"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 1, 0), done.stderr)
-        self.assertEqual(self.term_deliveries(), 1, done.stderr)
-        self.assertEqual(pathlib.Path(f"{self.client_log}.signals").read_text(), f"{int(signal.SIGTERM)}\n")
-        (record,) = self.records()
-        self.assertEqual((record["step"], record["outcome"], record["cancel_signal"]), ("remote", "cancelled", signal.SIGTERM))
-
-    def test_a_failure_alone_stops_the_client_with_one_term(self):
-        self.log_term_deliveries()
-        self.fail_after_the_spawn()
-        done = self.run_listed(env={"CLIENT_WAIT": "1"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
-        self.assertEqual(self.term_deliveries(), 1, done.stderr)
-        self.assert_client_stopped_once()
-
-    def test_a_nested_checkout_keeps_the_gate_here(self):
-        (self.service / ".git").write_text("gitdir: elsewhere\n")
-        self.assert_stays()
-
-    def test_a_missing_root_marker_or_wrong_suffix_keeps_the_gate_here(self):
-        (self.checkout / ".git").unlink()
-        self.assert_stays()
-        (self.checkout / ".git").write_text("x\n")
-        self.configure([{**LISTED, "cwd": "other/ci"}])
-        self.assert_stays()
-
-    def test_a_config_that_is_not_exactly_right_is_ignored_whole(self):
-        for content in (
-            "not json",
-            "{}",
-            [],
-            [LISTED, {**SECOND, "extra": 1}],
-            [LISTED, {k: v for k, v in SECOND.items() if k != "env"}],
-            [LISTED, LISTED],
-            [LISTED, {**SECOND, "gate": "demo-lint-alpha"}],
-            [{**LISTED, "cwd": "../ci"}],
-            [{**LISTED, "cwd": "/ci"}],
-            [{**LISTED, "cwd": "ci/"}],
-            [{**LISTED, "cwd": "a//b"}],
-            [{**LISTED, "cwd": "./ci"}],
-            [{**LISTED, "cwd": "c\\i"}],
-            [{**LISTED, "gate": "a b"}],
-            [{**LISTED, "phase": "deploy"}],
-            [{**LISTED, "argv": "go run"}],
-            [{**LISTED, "argv": []}],
-            [{**LISTED, "argv": [*LINT, ""]}],
-            [{**LISTED, "env": {"GOWORK": 1}}],
-            [{**LISTED, "env": {"bad name": "x"}}],
-            [{**LISTED, "env": []}],
-            [LISTED] * 33,
-            '[{"project":"demo","project":"demo"}]',
-            "[" * 4000,
-            json.dumps([LISTED]) + " " * 16384,
-        ):
-            with self.subTest(content=str(content)[:60]):
-                self.configure(content)
-                self.assert_stays()
-
-    def test_one_bad_entry_disables_the_whole_list(self):
-        self.configure([LISTED, {**SECOND, "cwd": ".."}])
-        self.assert_stays()
-
-    def test_a_writable_missing_or_unowned_list_is_ignored(self):
-        self.gates_config.chmod(0o664)
-        self.assert_stays()
-        self.gates_config.unlink()
-        self.assert_stays()
-        if os.getuid() not in (0, os.stat(os.sep).st_uid):
-            self.configure([LISTED])
-            self.gate_path().write_text(self.unowned)
-            self.assert_stays()
-
-    def watched_run(self, env):
-        watched = (self.gates_config, self.gate_config, self.stages_config)
-        log = self.tmp / "touched"
-        log.unlink(missing_ok=True)
-        launcher = textwrap.dedent(
-            """\
-            import builtins, io, os, runpy, sys
-            watched = os.environ["WATCHED"].split(os.pathsep)
-            fd = os.open(os.environ["WATCH_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            def note(path):
-                try:
-                    text = os.fspath(path)
-                except TypeError:
-                    return
-                if isinstance(text, bytes):
-                    text = os.fsdecode(text)
-                if os.path.abspath(text) in watched:
-                    os.write(fd, (text + "\\n").encode())
-            def wrap(module, name):
-                real = getattr(module, name)
-                def inner(path, *args, **kwargs):
-                    if not isinstance(path, int):
-                        note(path)
-                    return real(path, *args, **kwargs)
-                setattr(module, name, inner)
-            for module, name in ((os, "stat"), (os, "lstat"), (os, "open"), (os, "access"), (os, "listdir"), (os, "readlink"), (builtins, "open"), (io, "open")):
-                wrap(module, name)
-            gate = sys.argv[1]
-            sys.argv = [gate, *sys.argv[2:]]
-            runpy.run_path(gate, run_name="__main__")
-            """
-        )
-        self.local_log.unlink(missing_ok=True)
-        merged = {k: v for k, v in dict(self.env, WATCHED=os.pathsep.join(map(str, watched)), WATCH_LOG=str(log), **env).items() if v is not None}
-        done = subprocess.run(
-            [sys.executable, "-IS", "-c", launcher, str(self.gate_path()), "demo", "lint", "lint", "--", *LINT],
-            env=merged, cwd=self.service, capture_output=True, text=True, timeout=60,
-        )
-        return done, (log.read_text().split() if log.exists() else [])
-
-    def test_the_manifests_are_not_touched_when_routing_is_not_enabled(self):
-        self.gate_config.write_text("not json")
-        self.stages_config.write_text("not json")
-        self.gates_config.write_text("not json")
-        control, touched = self.watched_run({})
-        self.assertEqual(control.returncode, 0, control.stderr)
-        self.assertTrue(touched, "the probe must see manifest access when routing is enabled")
-        for name in (self.gates_config, self.gate_config):
-            self.assertIn(str(name), touched)
-        for env in (
-            {"AI_SETUP_LOCAL_GATE": None},
-            {"AI_SETUP_LOCAL_GATE": "off"},
-            {"AI_SETUP_CI_WORKERS": None},
-            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
-            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
-            {"AI_SETUP_CI_PARENT": RUN_A, "AI_SETUP_CI_JOB_RUN": RUN_B},
-        ):
-            with self.subTest(env=env):
-                done, touched = self.watched_run(env)
-                self.assertEqual((done.returncode, touched), (0, []), done.stderr)
-                self.assertEqual(self.local_runs(), 1)
-
-    def test_an_entry_that_collides_with_another_source_stays_local(self):
-        self.configure([{**LISTED, "project": "ai-setup", "job": "unit", "phase": "test", "gate": "other-id", "argv": list(UNIT), "cwd": ""}])
-        self.local_log.unlink(missing_ok=True)
-        (self.checkout / ".git").write_text("x\n")
-        done = self.run_gate(UNIT, cwd=self.checkout)
-        self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (0, [], 1), done.stderr)
-
-    def test_the_list_is_compared_and_never_run(self):
-        witness = self.tmp / "witness"
-        self.configure([{**LISTED, "argv": ["touch", str(witness)]}])
-        self.assert_stays()
-        self.assertFalse(witness.exists())
+    def test_a_client_the_scheduler_cannot_start_is_never_replaced_by_a_local_run(self):
+        original = self.gate_path().read_text()
+        for change, code in (("os.chmod(client, 0o644)", 126), ("os.unlink(client)", 127)):
+            with self.subTest(change=change):
+                self.gate_path().write_text(original)
+                self.client.chmod(0o755)
+                self.inject("        unsupervised = False\n", f"        {change}\n")
+                before = len(self.records())
+                done = self.run_listed()
+                self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (code, [], 0), done.stderr)
+                self.assertNotIn("running it here", done.stderr)
+                self.assertEqual(len(self.records()), before + 1)
+                self.assertIn(("remote", code), [(record["step"], record["exit_code"]) for record in self.records()])
 
     def test_a_status_code_without_a_prestart_receipt_never_falls_back(self):
         for marker in ("", "other\n"):
@@ -1162,52 +1041,6 @@ class ListedGateTests(RemoteCase):
                 self.client_log.unlink(missing_ok=True)
                 done = self.run_listed(env={"CLIENT_MARKER": marker, "CLIENT_EXIT": "69"})
                 self.assertEqual((done.returncode, self.local_runs()), (69, 0), done.stderr)
-
-    def test_a_prestart_without_the_refusal_status_or_a_cancelled_receipt_never_runs_here(self):
-        for env, accepted in REFUSAL_WITHOUT_AFFIRMATION:
-            with self.subTest(env=env):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_listed(env=env)
-                self.assertIn(done.returncode, accepted, done.stderr)
-                self.assertEqual(self.local_runs(), 0, done.stderr)
-                self.assertNotIn("running it here", done.stderr)
-
-    def test_a_prestart_receipt_runs_it_here_once_with_its_own_record(self):
-        done = self.run_listed(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 1), done.stderr)
-        self.assertEqual([(record["step"], record["phase"]) for record in self.records()], [("lint", "lint")])
-
-    def test_a_refusal_status_returned_after_a_cancel_never_runs_here(self):
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            with self.subTest(number=number):
-                for suffix in (".ready", ".signal"):
-                    pathlib.Path(f"{self.client_log}{suffix}").unlink(missing_ok=True)
-                process = self.spawn(
-                    "demo", "lint", "lint", "--", *LINT,
-                    env={"CLIENT_WAIT": "1", "CLIENT_MARKER": "prestart\n", "CLIENT_STOP_EXIT": "69"},
-                    cwd=self.service, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                )
-                self.addCleanup(process.kill)
-                wait_for(lambda: os.path.exists(f"{self.client_log}.ready"))
-                process.send_signal(number)
-                status = process.wait(timeout=40)
-                with process.stderr:
-                    stderr = process.stderr.read()
-                self.assertIn(status, (128 + number, -number), stderr)
-                self.assertEqual(self.local_runs(), 0, stderr)
-                self.assertNotIn("running it here", stderr)
-
-    def test_a_cancel_reaches_the_client_and_never_falls_back(self):
-        process = self.spawn(
-            "demo", "lint", "lint", "--", *LINT,
-            env={"CLIENT_WAIT": "1"}, cwd=self.service, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        self.addCleanup(process.kill)
-        wait_for(lambda: os.path.exists(f"{self.client_log}.ready"))
-        process.send_signal(signal.SIGTERM)
-        self.assertIn(process.wait(timeout=40), (128 + signal.SIGTERM, -signal.SIGTERM))
-        self.assertEqual((pathlib.Path(f"{self.client_log}.signal").read_text(), self.local_runs()), (str(int(signal.SIGTERM)), 0))
 
     def cancel_with(self, deliver):
         process = self.spawn(
@@ -1245,14 +1078,19 @@ class ListedGateTests(RemoteCase):
 
     @staticmethod
     def scheduler_of(process):
-        def children():
-            try:
-                return pathlib.Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
-            except OSError:
-                return []
+        found = []
 
-        wait_for(lambda: bool(children()))
-        return int(children()[0])
+        def scheduler():
+            try:
+                for pid in pathlib.Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split():
+                    if b"--step" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                        found.append(int(pid))
+            except OSError:
+                pass
+            return found
+
+        wait_for(scheduler)
+        return found[0]
 
     @staticmethod
     def send_term(process, target):
@@ -1301,44 +1139,6 @@ class ListedGateTests(RemoteCase):
                     ("cancelled", signal.SIGTERM, signal.SIGTERM, None),
                 )
 
-    def test_a_writable_directory_holding_the_list_keeps_the_gate_here(self):
-        directory = self.gates_config.parent
-        self.addCleanup(directory.chmod, 0o755)
-        for mode in (0o777, 0o1777, 0o1775):
-            with self.subTest(mode=oct(mode)):
-                directory.chmod(mode)
-                self.assert_stays()
-        directory.chmod(0o755)
-        self.client_log.unlink(missing_ok=True)
-        done = self.run_listed()
-        self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
-
-    def test_a_symlinked_list_whose_own_directory_is_writable_keeps_the_gate_here(self):
-        store = self.tmp / "store"
-        store.mkdir()
-        store.chmod(0o755)
-        real = store / "gates.json"
-        real.write_text(self.gates_config.read_text())
-        real.chmod(0o644)
-        self.gates_config.unlink()
-        self.gates_config.symlink_to(real)
-        done = self.run_listed()
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-        directory = self.gates_config.parent
-        self.addCleanup(directory.chmod, 0o755)
-        directory.chmod(0o1777)
-        self.assert_stays()
-
-    def test_every_cgo_variable_keeps_the_gate_here_unless_listed_exactly(self):
-        for name in ("CGO_CFLAGS_DISALLOW", "CGO_LDFLAGS_ALLOW", "CGO_CPPFLAGS"):
-            with self.subTest(name=name):
-                self.assert_stays(env={name: "x"})
-        self.configure([{**LISTED, "env": {"GOWORK": "off", "CGO_CFLAGS_DISALLOW": "y"}}])
-        self.assert_stays(env={"CGO_CFLAGS_DISALLOW": "x"})
-        self.client_log.unlink(missing_ok=True)
-        done = self.run_listed(env={"CGO_CFLAGS_DISALLOW": "y"})
-        self.assertEqual((done.returncode, len(self.dispatches())), (0, 1), done.stderr)
-
     def test_a_term_then_a_genuine_kill_records_the_effective_signal(self):
         self.clear_client_files()
         process = self.start_running(("demo", "lint", "lint"), LINT, self.service, {"CLIENT_COUNT": "1"})
@@ -1376,7 +1176,7 @@ class ListedGateTests(RemoteCase):
                 sys.executable, "-I", "-c", launcher, str(pid_file),
                 *self.gate_argv(self.tree, "demo", "lint", "lint", "--", *LINT),
             ],
-            env=dict(self.env, **(env or {})), cwd=self.service, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=dict(self.env, **(env or {})), cwd=self.service, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True, start_new_session=True,
         )
         self.addCleanup(self.reap_tree, process, True)
@@ -1494,7 +1294,7 @@ class ListedGateTests(RemoteCase):
     def test_term_while_a_refused_start_is_cleaned_up_publishes_one_cancelled_record(self):
         process, pid_file = self.traced_run("unlinkat", "1000ms", env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69"})
         wait_for(lambda: bool(self.dispatches()), seconds=20)
-        marker = pathlib.Path(self.dispatches()[0]["argv"][5])
+        marker = pathlib.Path(self.dispatches()[0]["argv"][2])
         wait_for(lambda: not marker.exists(), seconds=20)
         self.finish_traced(process, pid_file)
 
@@ -1584,6 +1384,14 @@ class ListedGateTests(RemoteCase):
                 (record,) = self.records()
                 self.assertEqual((record["outcome"], record["cancel_signal"], record["exit_code"]), ("cancelled", signal.SIGTERM, None))
 
+    def test_a_failure_alone_stops_the_client_with_one_term(self):
+        self.log_term_deliveries()
+        self.fail_after_the_spawn()
+        done = self.run_listed(env={"CLIENT_WAIT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertEqual(self.term_deliveries(), 1, done.stderr)
+        self.assert_client_stopped_once()
+
     def test_a_genuine_kill_of_the_client_stays_a_kill(self):
         done = self.run_listed(env={"CLIENT_KILL": "1"})
         self.assertIn(done.returncode, (128 + signal.SIGKILL, -signal.SIGKILL), done.stderr)
@@ -1595,941 +1403,43 @@ class ListedGateTests(RemoteCase):
         heavy.chmod(0o755)
         done = subprocess.run(
             [str(heavy), *self.gate_argv(self.tree, "demo", "lint", "lint", "--", *LINT)],
-            env=self.env, cwd=self.service, capture_output=True, text=True, timeout=60,
+            env=self.env, cwd=self.service, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (0, [], 1), done.stderr)
-
-
-STAGE_LINT = ("golangci-lint", "run", "./...")
-OUTER = (
-    sys.executable, "-c",
-    "import os,subprocess,sys\nos.chdir('../svc')\nsys.exit(subprocess.call(['golangci-lint','run','./...']))",
-)
-TOOL_STAND_IN = textwrap.dedent(
-    """\
-    #!/bin/sh
-    printf 'x' >>"$LOCAL_LOG"
-    printf '%s|%s\\n' "$PWD" "$*" >>"$LOCAL_LOG.detail"
-    exit "${TOOL_EXIT:-0}"
-    """
-)
-ENTRY = {"project": "demo", "job": "lint-only", "phase": "lint", "gate": "demo-lint-svc", "argv": list(STAGE_LINT), "cwd": "svc", "env": {}}
-STAGE_ENTRY = {"project": "demo", "job": "lint-only", "phase": "lint", "cwd": "ci", "tool": "golangci-lint"}
-
-
-class StageBase(RemoteCase):
-    def setUp(self):
-        super().setUp()
-        bins = self.tmp / "path"
-        bins.mkdir()
-        self.real_tool = bins / "golangci-lint"
-        self.real_tool.write_text(TOOL_STAND_IN)
-        self.real_tool.chmod(0o755)
-        self.bins = bins
-        self.env.update(PATH=f"{bins}{os.pathsep}{self.env['PATH']}")
-        (self.checkout / "ci").mkdir()
-        (self.checkout / "svc").mkdir()
-        self.wrapper_dir = self.stage_bin / "golangci-lint"
-        self.wrapper_dir.mkdir(parents=True)
-        wrapper = self.wrapper_dir / "golangci-lint"
-        wrapper.write_text(
-            textwrap.dedent(
-                f"""\
-                #!/bin/sh
-                D={str(self.wrapper_dir)!r}
-                new=""
-                IFS=:
-                for part in $PATH; do
-                  [ "$part" = "$D" ] || new="${{new:+$new:}}$part"
-                done
-                unset IFS
-                PATH=$new
-                export PATH
-                exec "$AI_SETUP_CI_STAGE_HELPER" demo lint-only lint -- golangci-lint "$@"
-                """
-            )
-        )
-        wrapper.chmod(0o755)
-        self.write_stages([STAGE_ENTRY])
-        self.write_gates([ENTRY])
-
-    def write(self, path, content):
-        path.write_text(content if isinstance(content, str) else json.dumps(content))
-        path.chmod(0o644)
-
-    def write_stages(self, content):
-        self.write(self.stages_config, content)
-
-    def write_gates(self, content):
-        self.write(self.gates_config, content)
-
-    def run_outer(self, command=OUTER, labels=("demo", "lint-only", "lint"), env=None, cwd=None, flags=()):
-        return self.run_gate(command, labels=labels, env=env, cwd=cwd or self.checkout / "ci", flags=flags)
-
-    def child_view(self, **kwargs):
-        script = "import os,json; print(json.dumps([os.environ.get('PATH'), os.environ.get('AI_SETUP_CI_STAGE_HELPER'), os.environ.get('AI_SETUP_CI_STAGE_ROOT')]))"
-        done = self.run_outer((sys.executable, "-c", script), **kwargs)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def assert_unstaged(self, **kwargs):
-        path, helper, root = self.child_view(**kwargs)
-        self.assertEqual((helper, root), (None, None), kwargs)
-        self.assertNotIn(str(self.wrapper_dir), path, kwargs)
-
-    def stage_call(self, cwd, env=None, command=STAGE_LINT, parent=True, helper=True, root=None, labels=("demo", "lint-only", "lint"), binding="demo lint-only lint golangci-lint"):
-        extra = {}
-        if parent:
-            extra.update(AI_SETUP_CI_PARENT=RUN_A, AI_SETUP_CI_JOB_RUN=RUN_B)
-        if helper:
-            extra.update(AI_SETUP_CI_STAGE_HELPER=str(self.stage_helper.resolve()), AI_SETUP_CI_STAGE_ROOT=root or str(self.checkout.resolve()), AI_SETUP_CI_STAGE_BINDING=binding)
-        merged = dict(self.env)
-        merged.update(extra)
-        merged.update(env or {})
-        merged = {k: v for k, v in merged.items() if v is not None}
-        return subprocess.run(
-            [str(self.stage_helper), *labels, "--", *command], env=merged, cwd=cwd, capture_output=True, text=True, timeout=60
-        )
-
-    def local_detail(self):
-        return pathlib.Path(f"{self.local_log}.detail").read_text() if pathlib.Path(f"{self.local_log}.detail").exists() else ""
-
-    def stage_outcome(self, env, binding="demo lint-only lint golangci-lint"):
-        self.local_log.unlink(missing_ok=True)
-        self.client_log.unlink(missing_ok=True)
-        done = self.stage_call(self.checkout / "svc", env=env, binding=binding)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return len(self.dispatches()), self.local_runs()
-
-
-class StageTests(StageBase):
-    def test_the_matching_tool_runs_remote_once_under_one_slot_and_one_record(self):
-        done = self.run_outer()
-        self.assertEqual((done.returncode, done.stdout), (0, "remote output\n"), done.stderr)
-        (call,) = self.dispatches()
-        self.assertEqual(call["argv"][:4], ["--root", str(self.checkout.resolve()), "--gate", "demo-lint-svc"])
-        self.assertEqual(len(call["argv"]), 6)
-        self.assertEqual(self.local_runs(), 0)
-        self.assertEqual([record["step"] for record in self.records()], ["lint-only"])
-
-    def test_the_child_sees_the_prefix_and_both_variables_only_when_staged(self):
-        path, helper, root = self.child_view()
-        self.assertEqual(path.split(os.pathsep)[0], str(self.wrapper_dir))
-        self.assertEqual((helper, root), (str(self.stage_helper.resolve()), str(self.checkout.resolve())))
-        self.assertEqual(path.split(os.pathsep, 1)[1], self.env["PATH"])
-
-    def test_exit_status_passes_through_and_nothing_reruns(self):
-        for code in ("1", "3", "69", "70"):
-            with self.subTest(code=code):
-                self.client_log.unlink(missing_ok=True)
-                done = self.run_outer(env={"CLIENT_EXIT": code})
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (int(code), 1, 0), done.stderr)
-
-    def test_a_prestart_without_the_refusal_status_or_a_cancelled_receipt_never_runs_here(self):
-        for env, accepted in REFUSAL_WITHOUT_AFFIRMATION:
-            with self.subTest(env=env):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                done = self.run_outer(env=env)
-                self.assertIn(done.returncode, accepted, done.stderr)
-                self.assertEqual(self.local_runs(), 0, done.stderr)
-                self.assertNotIn("running it here", done.stderr)
-
-    def test_a_prestart_receipt_runs_the_real_tool_here_with_cwd_and_arguments(self):
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "0"})
-        self.assertEqual((done.returncode, self.local_runs(), len(self.dispatches())), (0, 1, 1), done.stderr)
-        self.assertEqual(self.local_detail(), f"{self.checkout.resolve() / 'svc'}|run ./...\n")
-        self.assertEqual([record["step"] for record in self.records()], ["lint-only"])
-
-    def test_a_term_after_the_first_freeze_of_a_refused_stage_never_runs_the_tool(self):
-        self.term_pending_after_the_first_freeze(1)
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "0"})
-        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
-        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
-        self.assertNotIn("running it here", done.stderr)
-
-    def test_a_term_at_the_stage_fallback_handoff_never_runs_the_tool(self):
-        self.term_pending_at_the_fallback_handoff(1)
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "0"})
-        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
-        self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
-
-    def test_a_failure_after_the_stage_client_started_never_runs_the_tool(self):
-        self.fail_after_the_spawn()
-        done = self.run_outer(env={"CLIENT_WAIT": "1"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
-        self.assertNotIn("running it here", done.stderr)
-        self.assert_client_stopped_once()
-
-    def test_a_failure_to_start_the_stage_client_runs_the_tool_here_once_unless_a_signal_arrived(self):
-        self.inject(SPAWN_FAILURE, SPAWN_FAILS_HERE, replace=True)
-        done = self.run_outer(env={"TOOL_EXIT": "0"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 0, 1), done.stderr)
-        self.local_log.unlink(missing_ok=True)
-        self.inject(SIGNAL_AFTER_HANDLERS, KILL_SELF)
-        done = self.run_outer(env={"TOOL_EXIT": "0"})
-        self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
-        self.assertEqual((len(self.dispatches()), self.local_runs()), (0, 0), done.stderr)
-
-    def test_the_local_tools_exit_status_is_the_gates(self):
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "TOOL_EXIT": "7"})
-        self.assertEqual((done.returncode, self.local_runs()), (7, 1), done.stderr)
-
-    def test_a_status_without_a_receipt_never_runs_the_tool(self):
-        for marker, code, expected in (("", "0", 70), ("", "69", 69), ("other\n", "0", 70)):
-            with self.subTest(marker=marker, code=code):
-                done = self.run_outer(env={"CLIENT_MARKER": marker, "CLIENT_EXIT": code})
-                self.assertEqual((done.returncode, self.local_runs()), (expected, 0), done.stderr)
-
-    def test_a_refusal_status_returned_after_a_cancel_never_runs_here(self):
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            with self.subTest(number=number):
-                for suffix in (".ready", ".signal"):
-                    pathlib.Path(f"{self.client_log}{suffix}").unlink(missing_ok=True)
-                process = self.spawn(
-                    "demo", "lint-only", "lint", "--", *OUTER,
-                    env={"CLIENT_WAIT": "1", "CLIENT_MARKER": "prestart\n", "CLIENT_STOP_EXIT": "69"},
-                    cwd=self.checkout / "ci", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                )
-                self.addCleanup(process.kill)
-                wait_for(lambda: os.path.exists(f"{self.client_log}.ready"))
-                process.send_signal(number)
-                status = process.wait(timeout=40)
-                with process.stderr:
-                    stderr = process.stderr.read()
-                self.assertIn(status, (128 + number, -number), stderr)
-                self.assertEqual(self.local_runs(), 0, stderr)
-                self.assertNotIn("running it here", stderr)
-
-    def test_a_cancel_reaches_the_client_and_never_runs_the_tool(self):
-        process = self.spawn(
-            "demo", "lint-only", "lint", "--", *OUTER,
-            env={"CLIENT_WAIT": "1"}, cwd=self.checkout / "ci", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        self.addCleanup(process.kill)
-        wait_for(lambda: os.path.exists(f"{self.client_log}.ready"))
-        process.send_signal(signal.SIGTERM)
-        process.wait(timeout=40)
-        wait_for(lambda: os.path.exists(f"{self.client_log}.signal"))
-        self.assertEqual((pathlib.Path(f"{self.client_log}.signal").read_text(), self.local_runs()), (str(int(signal.SIGTERM)), 0))
-
-    def test_a_bypass_set_inside_the_outer_gate_keeps_the_tool_here(self):
-        for name, value in (("CI", "true"), ("CI", ""), ("GITHUB_ACTIONS", "true"), ("GITHUB_ACTIONS", "")):
-            with self.subTest(name=name, value=value):
-                self.assertEqual(self.stage_outcome({name: value}), (0, 1))
-
-    def test_a_ci_variable_exported_by_the_outer_gate_itself_keeps_the_tool_here(self):
-        for name in ("CI", "GITHUB_ACTIONS"):
-            with self.subTest(name=name):
-                self.client_log.unlink(missing_ok=True)
-                self.local_log.unlink(missing_ok=True)
-                command = (*OUTER[:-1], OUTER[-1].replace("os.chdir", f"os.environ[{name!r}]='true'\nos.chdir"))
-                done = self.run_outer(command)
-                self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 0, 1), done.stderr)
-
-    def test_opt_out_and_overrides_set_inside_the_outer_gate_keep_the_tool_here(self):
-        for env in (
-            {"AI_SETUP_LOCAL_GATE": "off"},
-            {"AI_SETUP_LOCAL_GATE": ""},
-            {"AI_SETUP_LOCAL_GATE": None},
-            {"AI_SETUP_LOCAL_GATE_CPUS": "2"},
-            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
-            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
-            {"AI_SETUP_CI_WORKERS": ""},
-        ):
-            with self.subTest(env=env):
-                self.assertEqual(self.stage_outcome(env), (0, 1))
-
-    def test_empty_overrides_do_not_block_the_hand_off(self):
-        self.assertEqual(self.stage_outcome({"AI_SETUP_LOCAL_GATE_CPUS": "", "AI_SETUP_LOCAL_GATE_MEMORY": ""}), (1, 0))
-
-    def test_entries_that_differ_only_in_cwd_hand_off_the_one_under_the_root(self):
-        (self.checkout / "other").mkdir()
-        self.write_gates([ENTRY, {**ENTRY, "gate": "demo-lint-other", "cwd": "other"}])
-        done = self.run_outer()
-        self.assertEqual((done.returncode, self.local_runs()), (0, 0), done.stderr)
-        self.assertEqual([call["argv"][3] for call in self.dispatches()], ["demo-lint-svc"])
-
-    def test_a_foreign_owned_symlink_in_the_wrapper_path_is_not_injected(self):
-        store = self.tmp / "store-copy"
-        self.wrapper_dir.rename(store)
-        self.stage_bin.rmdir()
-        self.stage_bin.symlink_to(self.tmp)
-        (self.tmp / "golangci-lint").symlink_to(store)
-        link = self.stage_bin
-        launcher = textwrap.dedent(
-            """\
-            import os, runpy, sys
-            real = os.lstat
-            link = sys.argv[1]
-            def lstat(path, *args, **kwargs):
-                result = real(path, *args, **kwargs)
-                if os.fspath(path) == link:
-                    fields = list(result)
-                    fields[4] = os.geteuid() + 4242
-                    return os.stat_result(fields)
-                return result
-            os.lstat = lstat
-            gate = sys.argv[2]
-            sys.argv = [gate, *sys.argv[3:]]
-            runpy.run_path(gate, run_name="__main__")
-            """
-        )
-        script = "import os,json; print(json.dumps([os.environ.get('PATH'), os.environ.get('AI_SETUP_CI_STAGE_HELPER')]))"
-        for foreign in (False, True):
-            with self.subTest(foreign=foreign):
-                prefix = [sys.executable, "-c", launcher if foreign else "import runpy,sys\ngate=sys.argv[2]\nsys.argv=[gate,*sys.argv[3:]]\nrunpy.run_path(gate, run_name='__main__')", str(link), str(self.gate_path())]
-                done = subprocess.run(
-                    [*prefix, "demo", "lint-only", "lint", "--", sys.executable, "-c", script],
-                    env=self.env, cwd=self.checkout / "ci", capture_output=True, text=True, timeout=60,
-                )
-                self.assertEqual(done.returncode, 0, done.stderr)
-                path, helper = json.loads(done.stdout)
-                self.assertEqual(path.startswith(str(self.wrapper_dir)), not foreign)
-                self.assertEqual(helper is None, foreign)
-
-    def composed_fallback(self, outer_marker, outer_exit, tool_exit="0"):
-        script = (
-            "import os,subprocess,sys\n"
-            "open(os.environ['VIEW'],'w').write(repr([os.environ['PATH'], os.environ.get('AI_SETUP_CI_STAGE_HELPER'), os.environ.get('AI_SETUP_CI_STAGE_BINDING')]))\n"
-            "os.chdir('../svc')\n"
-            "sys.exit(subprocess.call(['golangci-lint','run','./...']))"
-        )
-        command = (sys.executable, "-c", script)
-        client_source = CLIENT.replace(
-            'write(os.environ.get("CLIENT_MARKER", "dispatched\\n"))',
-            f'write({outer_marker!r} if sys.argv[4] == "demo-outer" else "dispatched\\n")',
-        ).replace(
-            'sys.exit(int(os.environ.get("CLIENT_EXIT", "0")))',
-            f'sys.exit({outer_exit} if sys.argv[4] == "demo-outer" else 7)',
-        )
-        self.client.write_text(f"{self.client.read_text().splitlines()[0]}\n{client_source}")
-        self.write_gates([ENTRY, {**ENTRY, "gate": "demo-outer", "cwd": "ci", "argv": list(command)}])
-        view = self.tmp / "view"
-        done = self.run_outer(command, env={"VIEW": str(view), "TOOL_EXIT": tool_exit})
-        return done, eval(view.read_text()) if view.exists() else None
-
-    def test_an_ordinary_gate_that_falls_back_stays_local_without_staging_or_redispatch(self):
-        for outer_exit in ("69",):
-            for tool_exit in ("0", "7"):
-                with self.subTest(outer_exit=outer_exit, tool_exit=tool_exit):
-                    self.client_log.unlink(missing_ok=True)
-                    self.local_log.unlink(missing_ok=True)
-                    for path in self.store.glob("*.json"):
-                        path.unlink()
-                    done, view = self.composed_fallback("prestart\n", outer_exit, tool_exit)
-                    self.assertEqual([call["argv"][3] for call in self.dispatches()], ["demo-outer"], done.stderr)
-                    self.assertEqual((done.returncode, self.local_runs()), (int(tool_exit), 1), done.stderr)
-                    self.assertEqual(done.stderr.count("running it here"), 1, done.stderr)
-                    self.assertEqual([(record["step"], record["exit_code"]) for record in self.records()], [("lint-only", int(tool_exit))])
-                    self.assertEqual(view, [self.env["PATH"], None, None])
-
-    def test_a_stage_only_parent_still_falls_back_on_its_own_inner_prestart(self):
-        self.write_gates([ENTRY])
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69"})
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 1), done.stderr)
-        self.assertEqual(done.stderr.count("running it here"), 1, done.stderr)
-        self.assertEqual([(record["step"], record["exit_code"]) for record in self.records()], [("lint-only", 0)])
-
-    def test_a_tool_that_does_not_match_runs_here(self):
-        for command in (("golangci-lint", "run"), ("golangci-lint", "run", "./...", "-v"), ("golangci-lint", "version")):
-            with self.subTest(command=command):
-                self.local_log.unlink(missing_ok=True)
-                done = self.stage_call(self.checkout / "svc", command=command)
-                self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-
-    def test_the_same_names_in_a_foreign_checkout_run_here(self):
-        other = self.tmp / "foreign"
-        (other / "svc").mkdir(parents=True)
-        (other / ".git").write_text("x\n")
-        done = self.stage_call(other / "svc")
-        self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-
-    def test_a_forged_or_incomplete_stage_environment_runs_here(self):
-        for kwargs in (
-            {"parent": False},
-            {"helper": False},
-            {"root": str(self.tmp)},
-            {"root": str(self.checkout / "svc")},
-            {"env": {"AI_SETUP_CI_STAGE_HELPER": str(self.real_tool)}},
-            {"env": {"GOFLAGS": "-x"}},
-            {"env": {"AI_SETUP_LOCAL_GATE": None}},
-            {"env": {"AI_SETUP_CI_WORKERS": None}},
-            {"env": {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}},
-            {"env": {"AI_SETUP_LOCAL_GATE_CPUS": "1"}},
-            {"labels": ("other", "lint-only", "lint")},
-            {"labels": ("demo", "lint-only", "test")},
-        ):
-            with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
-                self.local_log.unlink(missing_ok=True)
-                done = self.stage_call(self.checkout / "svc", **kwargs)
-                self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), (kwargs, done.stderr))
-
-    def test_the_helper_never_loops_through_the_wrapper(self):
-        path = os.pathsep.join([str(self.bins), str(self.wrapper_dir), self.env["PATH"]])
-        done = self.stage_call(self.checkout / "svc", env={"PATH": path, "AI_SETUP_LOCAL_GATE": None})
-        self.assertEqual((done.returncode, self.local_runs()), (0, 1), done.stderr)
-        only_wrapper = self.stage_call(self.checkout / "svc", env={"PATH": str(self.wrapper_dir), "AI_SETUP_LOCAL_GATE": None})
-        self.assertEqual(only_wrapper.returncode, 127, only_wrapper.stderr)
-
-    def test_a_missing_real_tool_after_the_wrapper_is_127(self):
-        self.real_tool.unlink()
-        done = self.stage_call(self.checkout / "svc", env={"AI_SETUP_LOCAL_GATE": None, "PATH": f"{self.wrapper_dir}{os.pathsep}/nonexistent"})
-        self.assertEqual(done.returncode, 127, done.stderr)
-
-    def test_ineligible_outer_gates_get_no_prefix_and_no_variables(self):
-        heavy = self.tmp / "heavy-gate.sh"
-        for kwargs in (
-            {"env": {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}},
-            {"env": {"AI_SETUP_LOCAL_GATE_CPUS": "1"}},
-            {"env": {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"}},
-            {"env": {"AI_SETUP_CI_WORKERS": None}},
-            {"env": {"AI_SETUP_CI_STAGE_ROOT": "/tmp", "AI_SETUP_CI_STAGE_HELPER": "/tmp/x", "AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}},
-            {"flags": ("--cpus", "1")},
-            {"labels": ("demo", "lint-only", "test")},
-            {"labels": ("other", "lint-only", "lint")},
-            {"labels": ("demo", "other", "lint")},
-            {"cwd": self.checkout},
-        ):
-            with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
-                self.assert_unstaged(**kwargs)
-        self.assertFalse(heavy.exists())
-
-    def test_a_heavy_gate_outer_gets_no_prefix(self):
-        heavy = self.tmp / "heavy-gate.sh"
-        heavy.write_text('#!/bin/sh\n"$@"\nexit $?\n')
-        heavy.chmod(0o755)
-        script = "import os; print(os.environ.get('AI_SETUP_CI_STAGE_ROOT'))"
-        done = subprocess.run(
-            [str(heavy), *self.gate_argv(self.tree, "demo", "lint-only", "lint", "--", sys.executable, "-c", script)],
-            env=self.env, cwd=self.checkout / "ci", capture_output=True, text=True, timeout=60,
-        )
-        self.assertEqual((done.returncode, done.stdout), (0, "None\n"), done.stderr)
-
-    def test_inherited_stage_variables_are_dropped_from_an_ordinary_child(self):
-        path, helper, root = self.child_view(env={"AI_SETUP_CI_STAGE_ROOT": "/tmp", "AI_SETUP_CI_STAGE_HELPER": "/tmp/x", "AI_SETUP_CI_WORKERS": None})
-        self.assertEqual((helper, root), (None, None))
-
-    def test_bad_stage_configs_are_ignored_whole_and_silently(self):
-        for content in (
-            "not json", "{}", [], [STAGE_ENTRY, {**STAGE_ENTRY, "cwd": "ci"}],
-            [{**STAGE_ENTRY, "extra": 1}], [{**STAGE_ENTRY, "tool": "../x"}], [{**STAGE_ENTRY, "tool": "a/b"}],
-            [{**STAGE_ENTRY, "cwd": "../ci"}], [{**STAGE_ENTRY, "phase": "deploy"}], [{**STAGE_ENTRY, "cwd": 1}],
-            [STAGE_ENTRY] * 33, '[{"project":"a","project":"a"}]', "[" * 4000,
-            json.dumps([STAGE_ENTRY]) + " " * 16384,
-        ):
-            with self.subTest(content=str(content)[:60]):
-                self.write_stages(content)
-                self.assert_unstaged()
-
-    def test_untrusted_or_missing_pieces_leave_the_gate_unstaged(self):
-        self.stages_config.chmod(0o664)
-        self.assert_unstaged()
-        self.stages_config.chmod(0o644)
-        wrapper = self.wrapper_dir / "golangci-lint"
-        wrapper.chmod(0o775)
-        self.assert_unstaged()
-        wrapper.chmod(0o755)
-        wrapper.rename(self.wrapper_dir / "other")
-        self.assert_unstaged()
-        (self.wrapper_dir / "other").rename(wrapper)
-        self.stage_helper.chmod(0o775)
-        self.assert_unstaged()
-        self.stage_helper.chmod(0o755)
-        self.stage_helper.rename(self.stage_helper.with_name("moved"))
-        self.assert_unstaged()
-        self.stage_helper.with_name("moved").rename(self.stage_helper)
-        self.client.chmod(0o644)
-        self.assert_unstaged()
-        self.client.chmod(0o755)
-        self.real_tool.unlink()
-        bare = str(pathlib.Path(sys.executable).parent)
-        if shutil.which("golangci-lint", path=bare):
-            self.skipTest("the interpreter directory holds the tool")
-        self.assert_unstaged(env={"PATH": bare})
-
-    def test_an_entry_whose_checkout_does_not_resolve_leaves_the_gate_unstaged(self):
-        self.write_stages([{**STAGE_ENTRY, "cwd": ""}])
-        self.assert_unstaged()
-        self.write_stages([STAGE_ENTRY])
-        (self.checkout / "ci" / ".git").write_text("x\n")
-        self.assert_unstaged()
-        (self.checkout / "ci" / ".git").unlink()
-        (self.checkout / ".git").unlink()
-        self.assert_unstaged()
-
-    def test_a_store_style_symlinked_wrapper_directory_is_accepted(self):
-        store = self.tmp / "store-copy"
-        self.wrapper_dir.rename(store)
-        self.stage_bin.rmdir()
-        self.stage_bin.symlink_to(self.tmp)
-        (self.tmp / "golangci-lint").symlink_to(store)
-        self.assertEqual(self.child_view()[0].split(os.pathsep)[0], str(self.wrapper_dir))
-        done = self.run_outer()
-        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\n", 0), done.stderr)
-
-    def test_an_older_install_without_the_stage_helper_never_stages(self):
-        self.stage_helper.unlink()
-        self.assert_unstaged()
-        done = self.run_outer(env={"CLIENT_MARKER": "prestart\n"})
-        self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-
-    def test_a_listed_outer_gate_is_still_routed_whole_before_any_stage(self):
-        self.write_gates([ENTRY, {**ENTRY, "gate": "demo-outer", "cwd": "ci", "argv": list(OUTER)}])
-        done = self.run_outer()
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-        self.assertEqual(self.dispatches()[0]["argv"][3], "demo-outer")
-
-    def test_duplicate_tools_or_conflicting_cwds_for_one_outer_gate_stage_nothing(self):
-        other = {**STAGE_ENTRY, "tool": "eslint"}
-        for entries in (
-            [STAGE_ENTRY, {**STAGE_ENTRY, "cwd": "svc"}],
-            [STAGE_ENTRY, {**other, "cwd": "svc"}],
-            [STAGE_ENTRY, other, STAGE_ENTRY],
-            [STAGE_ENTRY, other, {**other, "cwd": "ci/"}],
-        ):
-            with self.subTest(entries=entries):
-                self.write_stages(entries)
-                self.assert_unstaged()
-
-    def test_a_stage_call_must_use_the_tool_its_entry_names(self):
-        other = self.bins / "eslint"
-        other.write_text(TOOL_STAND_IN)
-        other.chmod(0o755)
-        done = self.stage_call(self.checkout / "svc", command=("eslint", "run", "./..."))
-        self.assertEqual((done.returncode, self.dispatches()), (0, []), done.stderr)
-
-    def test_a_second_tool_is_bound_to_its_own_outer_gate_only(self):
-        second = self.stage_bin / "eslint"
-        second.mkdir()
-        (second / "eslint").write_text((self.wrapper_dir / "golangci-lint").read_text().replace("golangci-lint", "eslint").replace("lint-only lint", "verify-fast test"))
-        (second / "eslint").chmod(0o755)
-        shim = self.bins / "eslint"
-        shim.write_text(TOOL_STAND_IN)
-        shim.chmod(0o755)
-        self.write_stages([STAGE_ENTRY, {"project": "demo", "job": "verify-fast", "phase": "test", "cwd": "ci", "tool": "eslint"}])
-        path, _, _ = self.child_view()
-        self.assertEqual(path.split(os.pathsep)[0], str(self.wrapper_dir))
-        self.assertNotIn(str(second), path)
-        done = self.run_outer((sys.executable, "-c", "import os;print(os.environ['PATH'])"), labels=("demo", "verify-fast", "test"))
-        self.assertEqual(done.stdout.split(os.pathsep)[0].strip(), str(second), done.stderr)
-        self.assertNotIn(str(self.wrapper_dir), done.stdout)
-
-    def test_an_outer_verify_gate_hands_off_its_inner_lint_step(self):
-        self.write_stages([{**STAGE_ENTRY, "job": "verify-fast", "phase": "test"}])
-        done = self.run_outer(labels=("demo", "verify-fast", "test"))
-        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\n", 0), done.stderr)
-        (call,) = self.dispatches()
-        self.assertEqual(call["argv"][2:4], ["--gate", "demo-lint-svc"])
-        self.assertEqual([record["step"] for record in self.records()], ["verify-fast"])
-
-    def test_the_outer_binding_is_not_the_inner_label_pair(self):
-        self.write_stages([{**STAGE_ENTRY, "job": "verify-fast", "phase": "test"}])
-        self.assert_unstaged(labels=("demo", "lint-only", "lint"))
-        for binding in ("demo lint-only lint golangci-lint", "demo verify-full test golangci-lint", "demo verify-fast test eslint", "demo verify-fast test", ""):
-            with self.subTest(binding=binding):
-                done = self.stage_call(self.checkout / "svc", binding=binding)
-                self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-                self.local_log.unlink(missing_ok=True)
-        done = self.stage_call(self.checkout / "svc", binding="demo verify-fast test golangci-lint")
-        self.assertEqual((done.returncode, done.stdout, len(self.dispatches())), (0, "remote output\n", 1), done.stderr)
-
-    def test_a_foreign_checkout_with_a_valid_binding_runs_here(self):
-        other = self.tmp / "foreign"
-        (other / "svc").mkdir(parents=True)
-        (other / ".git").write_text("x\n")
-        done = self.stage_call(other / "svc", binding="demo lint-only lint golangci-lint")
-        self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-
-    def test_a_sibling_without_the_capability_prevents_injection(self):
-        for body in ("#!/bin/sh\nexit 2\n", "#!/bin/sh\necho stage-v0\n", "#!/bin/sh\necho stage-v1\nexit 3\n"):
-            with self.subTest(body=body):
-                self.stage_helper.write_text(body)
-                self.stage_helper.chmod(0o755)
-                self.assert_unstaged()
-                done = self.run_outer(env={"CLIENT_MARKER": "prestart\n"})
-                self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-                self.local_log.unlink(missing_ok=True)
-
-    def test_a_sibling_is_probed_without_python_on_the_default_path(self):
-        shutil.copy2(STAGE, self.stage_helper)
-        bare = f"{self.bins}{os.pathsep}/nonexistent"
-        self.assertIsNone(shutil.which("python3", path=bare))
-        child = self.child_view(env={"PATH": bare})
-        self.assertEqual(child[1], str(self.stage_helper.resolve()))
-        self.assertEqual(child[0].split(os.pathsep)[0], str(self.wrapper_dir))
-        done = self.run_outer(env={"PATH": bare})
-        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\n", 0), done.stderr)
-
-
-    def test_a_missing_interpreter_runs_the_real_tool_through_the_sibling(self):
-        shutil.copy2(STAGE, self.stage_helper)
-        done = self.stage_call(self.checkout / "svc", env={"AI_SETUP_CI_STAGE_PYTHON": "/nonexistent/python", "PATH": str(self.bins)})
-        self.assertEqual((done.returncode, self.local_runs(), self.dispatches()), (0, 1, []), done.stderr)
-        done = subprocess.run([str(self.stage_helper), "--capability"], capture_output=True, text=True, env={"PATH": str(self.bins)})
-        self.assertNotEqual(done.returncode, 0)
-
-    def test_a_new_sibling_with_an_old_local_gate_reports_no_capability(self):
-        old = self.stage_helper.parent / "local-gate"
-        text = old.read_text().replace('if arguments[:1] == [STAGE_FLAG]:', 'if False:')
-        old.write_text(text)
-        done = subprocess.run([str(self.stage_helper), "--capability"], capture_output=True, text=True, env=self.env)
-        self.assertNotEqual((done.returncode, done.stdout), (0, "stage-v1\n"))
-        self.assert_unstaged()
-
-    def test_go_variables_that_only_move_caches_do_not_block_but_outcome_ones_do(self):
-        for name in ("GOCACHE", "GOMODCACHE", "GOPATH", "GOBIN", "GOTMPDIR", "GOMAXPROCS", "GOGC", "GOMEMLIMIT"):
-            with self.subTest(name=name):
-                self.assertEqual(self.stage_outcome({name: "/x"}), (1, 0))
-        for name in ("GOFLAGS", "GOTOOLCHAIN", "GOENV", "GOVCS", "GOAUTH", "GOPROXY", "GOWORK", "GOROOT", "GODEBUG", "GOEXPERIMENT", "GOLANGCI_LINT_VERSION"):
-            with self.subTest(name=name):
-                self.assertEqual(self.stage_outcome({name: "x"}), (0, 1))
-
-    def test_an_outcome_variable_listed_with_its_exact_value_still_stages(self):
-        self.write_gates([{**ENTRY, "env": {"GOTOOLCHAIN": "local", "GOWORK": None}}])
-        self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "local"}), (1, 0))
-        self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "go1.99"}), (0, 1))
-        self.assertEqual(self.stage_outcome({"GOTOOLCHAIN": "local", "GOWORK": "off"}), (0, 1))
-
-
-class StageAlternateTests(StageBase):
-    def setUp(self):
-        super().setUp()
-        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": ALTERNATE_PROFILE}])
-
-    def test_either_complete_profile_stages_and_a_blend_stays_local(self):
-        for env in ({"GOWORK": "off"}, ALTERNATE_VALUES):
-            with self.subTest(env=str(env)):
-                self.assertEqual(self.stage_outcome(env), (1, 0))
-        for env in (
-            {},
-            {"GOWORK": "off", "CC": "alt-cc"},
-            {"GOWORK": "off", **{k: v for k, v in ALTERNATE_VALUES.items() if v}},
-            {"CC": "alt-cc", "CXX": "alt-cxx"},
-            {"CC": "alt-cc", "LD_LIBRARY_PATH": "/alt/lib"},
-            {**ALTERNATE_VALUES, "CC": "other-cc"},
-            {**ALTERNATE_VALUES, "GOFLAGS": "-x"},
-            {**ALTERNATE_VALUES, "CGO_ENABLED": "1"},
-        ):
-            with self.subTest(env=str(env)):
-                self.assertEqual(self.stage_outcome(env), (0, 1))
-
-    def test_the_bypass_controls_still_win_under_the_alternate_profile(self):
-        for extra in (
-            {"AI_SETUP_LOCAL_GATE": None},
-            {"AI_SETUP_LOCAL_GATE": "off"},
-            {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"},
-            {"AI_SETUP_LOCAL_GATE_CPUS": "1"},
-            {"AI_SETUP_LOCAL_GATE_MEMORY": "1G"},
-            {"AI_SETUP_CI_WORKERS": None},
-            {"CI": "1"},
-        ):
-            with self.subTest(extra=str(extra)):
-                self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, **extra}), (0, 1))
-
-    def test_pkg_config_variables_keep_either_profile_here_unless_listed(self):
-        for name in ("PKG_CONFIG", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_ALLOW_SYSTEM_LIBS"):
-            for profile in ({"GOWORK": "off"}, ALTERNATE_VALUES):
-                with self.subTest(name=name, profile=str(profile)):
-                    self.assertEqual(self.stage_outcome({**profile, name: "x"}), (0, 1))
-        self.write_gates([{**ENTRY, "env": {"GOWORK": "off", "PKG_CONFIG_PATH": LONG_PATH}, "env_alt": {**ALTERNATE_PROFILE, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}}])
-        self.assertEqual(self.stage_outcome({"GOWORK": "off", "PKG_CONFIG_PATH": LONG_PATH}), (1, 0))
-        self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}), (1, 0))
-        self.assertEqual(self.stage_outcome({"GOWORK": "off", "PKG_CONFIG_PATH": ALTERNATE_LONG_PATH}), (0, 1))
-        self.assertEqual(self.stage_outcome({**ALTERNATE_VALUES, "PKG_CONFIG_PATH": LONG_PATH}), (0, 1))
-        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (0, 1))
-
-    def test_an_alternate_only_unguarded_variable_never_blends_into_the_primary_profile(self):
-        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": UNGUARDED_ALTERNATE}])
-        for env, expected in (
-            ({"GOWORK": "off"}, (1, 0)),
-            (UNGUARDED_ALTERNATE_VALUES, (1, 0)),
-            ({"GOWORK": "off", "NIX_CFLAGS_COMPILE": "-O2"}, (0, 1)),
-            ({"GOWORK": "off", "NIX_CFLAGS_COMPILE": ""}, (0, 1)),
-            ({**UNGUARDED_ALTERNATE_VALUES, "GOWORK": "off"}, (0, 1)),
-            ({**UNGUARDED_ALTERNATE_VALUES, "NIX_CFLAGS_COMPILE": ""}, (0, 1)),
-        ):
-            with self.subTest(env=str(env)):
-                self.assertEqual(self.stage_outcome(env), expected)
-        self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": {"GOWORK": "off", "NIX_CFLAGS_COMPILE": None}}])
-        self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (1, 0))
-        self.assertEqual(self.stage_outcome({"GOWORK": "off", "NIX_CFLAGS_COMPILE": ""}), (0, 1))
 
     def test_a_term_followed_by_a_supervision_failure_is_delivered_once(self):
         self.log_term_deliveries()
         self.inject(WAIT_FOR_CLIENT, TERM_THEN_FAILURE, replace=True)
-        done = self.run_outer(env={"CLIENT_COUNT": "1", "GOWORK": "off"})
+        done = self.run_listed(env={"CLIENT_COUNT": "1"})
         self.assertIn(done.returncode, (143, -signal.SIGTERM, 241), done.stderr)
         self.assertEqual((len(self.dispatches()), self.local_runs()), (1, 0), done.stderr)
         self.assertEqual(self.term_deliveries(), 1, done.stderr)
         self.assertEqual(pathlib.Path(f"{self.client_log}.signals").read_text(), f"{int(signal.SIGTERM)}\n")
 
-    def test_a_malformed_alternate_disables_the_whole_list(self):
-        for alternate in (None, [], {}, {"CC": "alt-cc"}, {"GOWORK": "off", "CC": 1}, {"GOWORK": "off", "bad name": "x"}):
-            with self.subTest(alternate=str(alternate)):
-                self.write_gates([{**ENTRY, "env": {"GOWORK": "off"}, "env_alt": alternate}])
-                self.assertEqual(self.stage_outcome({"GOWORK": "off"}), (0, 1))
-
-
-ESLINT_GATE = {"project": "demo", "job": "test-only", "phase": "test", "gate": "demo-eslint-svc", "argv": ["eslint", "run", "./..."], "cwd": "svc", "env": {}}
-BOTH_TOOLS = (
-    sys.executable, "-c",
-    "import os,subprocess,sys\nos.chdir('../svc')\n"
-    "first=subprocess.call(['golangci-lint','run','./...'])\n"
-    "second=subprocess.call(['eslint','run','./...'])\n"
-    "sys.exit(first or second)",
-)
-PATH_LOGGING_TOOL = textwrap.dedent(
-    """\
-    #!/bin/sh
-    printf 'x' >>"$LOCAL_LOG"
-    printf '%s\\n' "$PATH" >>"$LOCAL_LOG.path"
-    exit "${TOOL_EXIT:-0}"
-    """
-)
-
-
-class TwoToolStageTests(StageBase):
-    def setUp(self):
-        super().setUp()
-        self.second_dir = self.stage_bin / "eslint"
-        self.second_dir.mkdir()
-        self.dirs = (self.wrapper_dir, self.second_dir)
-        strip = "\n".join(f'  [ "$part" = {str(d)!r} ] && continue' for d in self.dirs)
-        for tool, labels, directory in (("golangci-lint", "demo lint-only lint", self.wrapper_dir), ("eslint", "demo test-only test", self.second_dir)):
-            (directory / tool).write_text(
-                "#!/bin/sh\nnew=\"\"\nIFS=:\nfor part in $PATH; do\n" + strip.replace("&& continue", "&& continue")
-                + f'\n  new="${{new:+$new:}}$part"\ndone\nunset IFS\nPATH=$new\nexport PATH\n'
-                + f'exec "$AI_SETUP_CI_STAGE_HELPER" {labels} -- {tool} "$@"\n'
-            )
-            (directory / tool).chmod(0o755)
-        shim = self.bins / "eslint"
-        shim.write_text(PATH_LOGGING_TOOL)
-        shim.chmod(0o755)
-        self.write_stages([STAGE_ENTRY, {**STAGE_ENTRY, "tool": "eslint"}])
-        self.write_gates([ENTRY, ESLINT_GATE])
-
-    def view(self, **kwargs):
-        script = "import os,json; print(json.dumps([os.environ.get('PATH'), os.environ.get('AI_SETUP_CI_STAGE_BINDING')]))"
-        done = self.run_outer((sys.executable, "-c", script), **kwargs)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_both_tools_dispatch_from_one_outer_invocation_with_one_record(self):
-        done = self.run_outer(BOTH_TOOLS)
-        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\nremote output\n", 0), done.stderr)
-        self.assertEqual([call["argv"][3] for call in self.dispatches()], ["demo-lint-svc", "demo-eslint-svc"])
-        self.assertEqual([record["step"] for record in self.records()], ["lint-only"])
-
-    def test_the_prefix_and_binding_are_sorted_and_repeat_free(self):
-        path, binding = self.view()
-        parts = path.split(os.pathsep)
-        self.assertEqual(parts[:2], [str(self.second_dir), str(self.wrapper_dir)])
-        self.assertEqual(os.pathsep.join(parts[2:]), self.env["PATH"])
-        self.assertEqual(binding, "demo lint-only lint eslint golangci-lint")
-
-    def test_a_tool_that_is_not_installed_is_not_injected(self):
-        (self.bins / "eslint").unlink()
-        path, binding = self.view()
-        self.assertEqual((path.split(os.pathsep)[0], binding), (str(self.wrapper_dir), "demo lint-only lint golangci-lint"))
-        self.assertNotIn(str(self.second_dir), path)
-        (self.bins / "golangci-lint").unlink()
-        bare = f"{self.bins}{os.pathsep}{os.path.dirname(sys.executable)}"
-        if shutil.which("golangci-lint", path=bare) is None:
-            self.assert_unstaged(env={"PATH": bare})
-
-    def test_an_untrusted_wrapper_is_not_injected(self):
-        (self.second_dir / "eslint").chmod(0o666)
-        path, binding = self.view()
-        self.assertNotIn(str(self.second_dir), path)
-        self.assertEqual(binding, "demo lint-only lint golangci-lint")
-
-    def test_bypasses_inject_nothing_for_either_tool(self):
-        for env in ({"AI_SETUP_LOCAL_GATE": "off"}, {"AI_SETUP_LOCAL_GATE": None}, {"CI": "true"}, {"AI_SETUP_CI_WORKERS": None}, {"AI_SETUP_LOCAL_GATE_SCHEDULE": "off"}):
-            with self.subTest(env=env):
-                self.assert_unstaged(env=env)
-
-    def test_each_tool_falls_back_alone_on_its_own_prestart_with_the_original_path(self):
-        done = self.run_outer(BOTH_TOOLS, env={"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69"})
-        self.assertEqual((done.returncode, self.local_runs(), len(self.dispatches())), (0, 2, 2), done.stderr)
-        logged = pathlib.Path(f"{self.local_log}.path").read_text().splitlines()
-        self.assertEqual(logged, [self.env["PATH"]])
-
-    def test_a_forged_or_drifted_binding_runs_here(self):
-        for binding in (
-            "demo lint-only lint eslint golangci-lint extra",
-            "demo lint-only lint golangci-lint eslint",
-            "demo lint-only lint eslint eslint golangci-lint",
-            "demo lint-only lint eslint golangci-lint ",
-            "demo lint-only lint golangci-lint ../x",
-            "demo lint-only lint golangci-lint curl",
-        ):
-            with self.subTest(binding=binding):
-                self.assertEqual(self.stage_outcome({}, binding=binding), (0, 1))
-        self.assertEqual(self.stage_outcome({}, binding="demo lint-only lint eslint golangci-lint"), (1, 0))
-
-    def test_one_stages_when_only_the_other_is_dropped_from_the_manifest(self):
-        self.write_stages([STAGE_ENTRY])
-        self.assertEqual(self.stage_outcome({}, binding="demo lint-only lint eslint golangci-lint"), (0, 1))
-        self.assertEqual(self.stage_outcome({}, binding="demo lint-only lint golangci-lint"), (1, 0))
-
-
-class StageSingleOwnerTests(StageBase):
-    def run_counting(self):
-        return ("demo", "lint-only", "lint"), OUTER, self.checkout / "ci"
-
-    def test_a_burst_of_term_reaches_the_staged_client_once_without_escalation(self):
-        self.assert_burst_reaches_client_once(*self.run_counting())
-
-    def test_a_different_signal_after_term_is_still_forwarded_through_the_stage(self):
-        self.assert_a_different_signal_is_still_forwarded(*self.run_counting())
-
-    def stage_helper_above(self, process, client):
-        pid = client
-        for _ in range(8):
-            pid = self.parent_of(pid)
-            command = pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")
-            if "--stage" in command:
-                return pid
-        self.fail("no stage helper above the client")
-
-    def test_killing_the_stage_helper_does_not_orphan_the_client(self):
-        self.assert_client_follows_a_killed_owner(*self.run_counting(), self.stage_helper_above)
-
-    def test_a_term_then_a_genuine_kill_through_the_stage_keeps_the_kill_status(self):
-        self.clear_client_files()
-        exec_preserving = ("sh", "-c", "cd ../svc && exec golangci-lint run ./...")
-        process = self.start_running(("demo", "lint-only", "lint"), exec_preserving, self.checkout / "ci", {"CLIENT_COUNT": "1"})
-        process.send_signal(signal.SIGTERM)
-        wait_for(lambda: self.client_signals() == [str(int(signal.SIGTERM))])
-        os.kill(self.client_pid(), signal.SIGKILL)
-        process.wait(timeout=40)
-        self.assertEqual(self.local_runs(), 0)
-        self.assertEqual(self.client_signals(), [str(int(signal.SIGTERM))])
+    def test_a_scheduler_record_completed_before_a_supervision_failure_is_published_once_as_failure(self):
+        self.inject(WAIT_FOR_CLIENT, COMPLETED_THEN_FAILURE, replace=True)
+        done = self.run_listed()
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (70, 1, 0), done.stderr)
+        self.assertNotIn("running it here", done.stderr)
+        self.assertIn("not running it again", done.stderr)
         (record,) = self.records()
-        self.assertEqual(
-            (record["outcome"], record["cancel_signal"], record["signal"], record["exit_code"]),
-            ("cancelled", signal.SIGTERM, signal.SIGKILL, None),
-        )
+        self.assertEqual((record["step"], record["outcome"], record["exit_code"]), ("remote", "failure", 70))
+        self.assertEqual(list(self.store.glob(".*.publish")), [])
 
-    def start_helper(self, env):
-        self.clear_client_files()
-        merged = dict(self.env)
-        merged.update(
-            AI_SETUP_CI_PARENT=RUN_A, AI_SETUP_CI_JOB_RUN=RUN_B,
-            AI_SETUP_CI_STAGE_HELPER=str(self.stage_helper.resolve()), AI_SETUP_CI_STAGE_ROOT=str(self.checkout.resolve()),
-            AI_SETUP_CI_STAGE_BINDING="demo lint-only lint golangci-lint",
-        )
-        merged.update(env)
-        process = subprocess.Popen(
-            [str(self.stage_helper), "demo", "lint-only", "lint", "--", *STAGE_LINT],
-            env=merged, cwd=self.checkout / "svc", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
-        self.addCleanup(self.reap_group, process)
-        wait_for(lambda: os.path.exists(f"{self.client_log}.ready"))
-        self.addCleanup(self.kill_client)
-        return process
-
-    def test_a_genuine_kill_after_term_is_the_actual_helper_status(self):
-        process = self.start_helper({"CLIENT_COUNT": "1"})
-        process.send_signal(signal.SIGTERM)
-        wait_for(lambda: self.client_signals() == [str(int(signal.SIGTERM))])
-        os.kill(self.client_pid(), signal.SIGKILL)
-        self.assertEqual(process.wait(timeout=40), -signal.SIGKILL)
-        self.assertEqual(self.local_runs(), 0)
-
-    def test_a_term_to_the_helper_alone_is_bounded_by_the_configured_grace(self):
-        process = self.start_helper({"CLIENT_STUBBORN": "1", "AI_SETUP_CI_GRACE_SECONDS": "2"})
-        client = self.client_pid()
-        started = time.monotonic()
-        process.send_signal(signal.SIGTERM)
-        code = process.wait(timeout=30)
-        elapsed = time.monotonic() - started
-        self.assertEqual(code, -signal.SIGKILL)
-        self.assertGreaterEqual(elapsed, 1.5)
-        self.assertLess(elapsed, 10)
-        wait_for(lambda: self.is_gone(client), seconds=5)
-        self.assertEqual(self.local_runs(), 0)
-
-    def test_killing_the_helper_alone_tells_a_stubborn_client_to_stop_exactly_once(self):
-        process = self.start_helper({"CLIENT_STUBBORN": "1"})
-        client = self.client_pid()
-        os.kill(process.pid, signal.SIGKILL)
-        self.assertEqual(process.wait(timeout=20), -signal.SIGKILL)
-        wait_for(lambda: self.client_signals() == [str(int(signal.SIGTERM))], seconds=10)
-        time.sleep(0.5)
-        self.assertEqual(self.client_signals(), [str(int(signal.SIGTERM))])
-        self.assertEqual(self.local_runs(), 0)
-        self.kill_client()
-        wait_for(lambda: self.is_gone(client), seconds=5)
-
-    def test_a_healthy_run_longer_than_the_grace_is_never_cut_short(self):
-        done = self.stage_call(self.checkout / "svc", env={"CLIENT_SLOW": "3", "AI_SETUP_CI_GRACE_SECONDS": "1"})
-        self.assertEqual((done.returncode, done.stdout, self.local_runs()), (0, "remote output\n", 0), done.stderr)
-
-    def test_an_ambiguous_ordinary_match_suppresses_the_stages_too(self):
-        command = (
-            sys.executable, "-c",
-            "import os,json; print(json.dumps([os.environ.get('AI_SETUP_CI_STAGE_HELPER'), os.environ.get('AI_SETUP_CI_STAGE_ROOT')]))",
-        )
-        labels = ("demo", "verify-fast", "test")
-        self.write_stages([{**STAGE_ENTRY, "job": "verify-fast", "phase": "test", "cwd": ""}])
-        listed = {**ENTRY, "job": "verify-fast", "phase": "test", "gate": "demo-outer-listed", "cwd": "", "argv": list(command), "env": {"GOWORK": "off"}}
-        legacy = {"project": "demo", "gate": "demo-outer-legacy", "argv": list(command)}
-        run = lambda: self.run_outer(command, labels=labels, cwd=self.checkout, env={"GOWORK": "off"})
-        done = run()
-        helper, root = json.loads(done.stdout)
-        self.assertEqual((done.returncode, helper is None, root is None, self.dispatches()), (0, False, False, []), done.stderr)
-        for entries, legacy_entry in (([ENTRY, listed], None), ([ENTRY], legacy)):
-            with self.subTest(listed=len(entries), legacy=legacy_entry is not None):
-                self.client_log.unlink(missing_ok=True)
-                self.write_gates(entries)
-                if legacy_entry:
-                    self.write(self.gate_config, legacy_entry)
-                done = run()
-                self.assertEqual((done.returncode, done.stdout, len(self.dispatches())), (0, "remote output\n", 1), done.stderr)
-        self.client_log.unlink(missing_ok=True)
-        self.write_gates([ENTRY, listed])
-        done = run()
-        self.assertEqual((done.returncode, done.stdout, self.dispatches()), (0, "[null, null]\n", []), done.stderr)
-
-    def test_an_ambiguous_inner_match_never_stages(self):
-        self.write_gates([ENTRY, {**ENTRY, "gate": "demo-lint-twin"}])
-        done = self.stage_call(self.checkout / "svc")
-        self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (0, [], 1), done.stderr)
-
-    def test_an_inner_match_in_the_list_and_the_legacy_file_under_different_ids_never_stages(self):
-        listed = {**ENTRY, "phase": "test", "cwd": "", "env": {"GOWORK": "off"}}
-        self.write_stages([{**STAGE_ENTRY, "phase": "test", "cwd": ""}])
-        self.write_gates([listed])
-        labels = ("demo", "lint-only", "test")
-        binding = "demo lint-only test golangci-lint"
-
-        def call():
-            self.client_log.unlink(missing_ok=True)
-            self.local_log.unlink(missing_ok=True)
-            return self.stage_call(self.checkout, env={"GOWORK": "off"}, labels=labels, binding=binding)
-
-        done = call()
-        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (0, 1, 0), done.stderr)
-        self.write(self.gate_config, {"project": "demo", "gate": "demo-lint-legacy", "argv": list(STAGE_LINT)})
-        done = call()
-        self.assertEqual((done.returncode, self.dispatches(), self.local_runs()), (0, [], 1), done.stderr)
-
-    def test_a_writable_stage_directory_or_manifest_directory_leaves_the_gate_unstaged(self):
-        for directory in (self.wrapper_dir, self.stage_bin, self.stages_config.parent):
-            for mode in (0o777, 0o1777):
-                with self.subTest(directory=directory.name, mode=oct(mode)):
-                    directory.chmod(mode)
-                    self.addCleanup(directory.chmod, 0o755)
-                    self.assert_unstaged()
-                    directory.chmod(0o755)
-        self.assertEqual(self.child_view()[0].split(os.pathsep)[0], str(self.wrapper_dir))
+    def test_a_term_followed_by_a_supervision_failure_is_delivered_once_with_one_cancelled_record(self):
+        self.log_term_deliveries()
+        self.inject(WAIT_FOR_CLIENT, TERM_THEN_FAILURE, replace=True)
+        done = self.run_listed(env={"CLIENT_COUNT": "1"})
+        self.assertEqual((done.returncode, len(self.dispatches()), self.local_runs()), (-signal.SIGTERM, 1, 0), done.stderr)
+        self.assertEqual(self.term_deliveries(), 1, done.stderr)
+        self.assertEqual(pathlib.Path(f"{self.client_log}.signals").read_text(), f"{int(signal.SIGTERM)}\n")
+        (record,) = self.records()
+        self.assertEqual((record["step"], record["outcome"], record["cancel_signal"]), ("remote", "cancelled", signal.SIGTERM))
 
 
 OWNER_SCRIPT = textwrap.dedent(
     """
-    import importlib.machinery, importlib.util, inspect, json, os, signal, subprocess, sys, time
+    import importlib.machinery, importlib.util, json, os, signal, subprocess, sys, time
     gate, mode, client, base = sys.argv[1:5]
     loader = importlib.machinery.SourceFileLoader("local_gate_owner", gate)
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -2562,25 +1472,8 @@ OWNER_SCRIPT = textwrap.dedent(
         module.subprocess.Popen = Legacy
         status, received, previous = module.supervise_remote([client, "--status-file", base + ".status"], dict(os.environ))
         print(json.dumps({"status": status, "pid": seen[0][0], "pgid": seen[0][1], "own": os.getpgrp()}))
-    else:
-        lines, first = inspect.getsourcelines(module.run_stage)
-        target = first + next(index for index, text in enumerate(lines) if text.strip() == "thaw_signals()")
-        code = module.run_stage.__code__
-        def tracer(frame, event, arg):
-            if frame.f_code is not code:
-                return None
-            def local(frame, event, arg):
-                if event == "line" and frame.f_lineno == target and mode == "fire":
-                    signal.raise_signal(signal.SIGTERM)
-                return local
-            return local
-        sys.settrace(tracer)
-        module.run_stage((client, os.environ["STAGE_TEST_ROOT"], "gate"), dict(os.environ))
-        sys.settrace(None)
-        print("RETURNED")
     """
 )
-
 
 class TrustedWalkTests(RemoteCase):
     def setUp(self):
@@ -2612,11 +1505,8 @@ class TrustedWalkTests(RemoteCase):
 
         return mock.patch.object(os, "lstat", lstat)
 
-    def assert_trusted(self, expected=True, parents=(0, 1, 2)):
-        for count in parents:
-            with self.subTest(closed_parents=count):
-                result = self.module.trusted(str(self.named), count)
-                self.assertEqual(result, str(self.target.resolve()) if expected else None)
+    def assert_trusted(self, expected=True):
+        self.assertEqual(self.module.trusted(str(self.named)), str(self.target.resolve()) if expected else None)
 
     def test_a_chain_of_owned_hops_in_closed_directories_is_trusted(self):
         self.assert_trusted()
@@ -2645,25 +1535,6 @@ class TrustedWalkTests(RemoteCase):
         self.walk.joinpath("mid").chmod(0o777)
         self.addCleanup(self.walk.joinpath("mid").chmod, 0o755)
         self.assert_trusted(expected=False)
-
-    def test_a_closed_immediate_parent_is_required_even_through_a_link_to_a_sticky_writable_directory(self):
-        sticky = self.walk / "sticky"
-        sticky.mkdir()
-        (sticky / "tool").write_text("x\n")
-        (sticky / "tool").chmod(0o755)
-        closed = self.walk / "closed"
-        closed.mkdir()
-        (closed / "tool").write_text("x\n")
-        (closed / "tool").chmod(0o755)
-        (self.walk / "via-sticky").symlink_to(sticky)
-        (self.walk / "via-closed").symlink_to(closed)
-        sticky.chmod(0o1777)
-        self.addCleanup(sticky.chmod, 0o755)
-        reached = self.walk / "via-sticky" / "tool"
-        self.assertEqual(self.module.trusted(str(reached)), str(sticky / "tool"))
-        self.assertIsNone(self.module.trusted(str(reached), 1))
-        self.assertIsNone(self.module.trusted(str(sticky / "tool"), 1))
-        self.assertEqual(self.module.trusted(str(self.walk / "via-closed" / "tool"), 1), str(closed / "tool"))
 
     def test_loops_missing_hops_and_missing_directories_fail_closed(self):
         (self.walk / "far" / "outer").unlink()
@@ -2695,15 +1566,14 @@ class TrustedWalkTests(RemoteCase):
         self.named.symlink_to(self.walk / "mid" / "more4")
         self.assertIsNone(self.module.trusted(str(self.named)))
 
-
 class HandoffBoundaryTests(RemoteCase):
     def owner(self, mode, env=None, wait=True):
         merged = dict(self.env)
         merged.update(env or {})
         args = [sys.executable, "-I", "-c", OWNER_SCRIPT, str(self.gate_path()), mode, str(self.client), str(self.tmp / "owner")]
         if not wait:
-            return subprocess.Popen(args, env=merged, cwd=self.checkout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        return subprocess.run(args, env=merged, cwd=self.checkout, capture_output=True, text=True, timeout=60)
+            return subprocess.Popen(args, env=merged, cwd=self.checkout, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return subprocess.run(args, env=merged, cwd=self.checkout, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 
     def test_a_consuming_forward_handler_is_replaced_by_the_default_before_the_parent_check(self):
         done = self.owner("consuming")
@@ -2730,19 +1600,6 @@ class HandoffBoundaryTests(RemoteCase):
         self.assertEqual(seen["status"], 0)
         self.assertEqual(seen["pgid"], seen["pid"])
         self.assertNotEqual(seen["pgid"], seen["own"])
-
-    def stage_boundary(self, mode):
-        env = {"CLIENT_MARKER": "prestart\n", "CLIENT_EXIT": "69", "STAGE_TEST_ROOT": str(self.checkout.resolve())}
-        return self.owner(mode, env)
-
-    def test_a_signal_after_the_stage_decision_is_not_replayed_by_a_local_run(self):
-        control = self.stage_boundary("control")
-        self.assertEqual(control.returncode, 0, control.stderr)
-        self.assertTrue(control.stdout.endswith("RETURNED\n"), control.stdout)
-        self.assertIn("running it here", control.stderr)
-        fired = self.stage_boundary("fire")
-        self.assertEqual(fired.returncode, -signal.SIGTERM, (fired.stdout, fired.stderr))
-        self.assertNotIn("RETURNED", fired.stdout)
 
 
 class DeliveryTimingTests(RemoteCase):
