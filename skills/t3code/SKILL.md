@@ -20,18 +20,18 @@ It never blocks. It marks the thread Working, returns `matched` at once, and T3 
 
 T3 normally sends "Delegated task … is blocked on a question". Do not rely on it alone. It has gone missing, mostly when the child asked right after its own delegate returned, and children waited up to 82 minutes.
 
-Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it.
+Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it. The list does not show permission approvals: if it is empty and the child looks stalled on the scheduled check, read its latest messages once with `t3_thread_read`.
 
 | Child state | Do |
 |---|---|
-| Pending question | `read` it, then `respond` when the task, the repo or the user's instructions settle it. Otherwise ask the user now, then respond. `t3_thread_send` does not answer it. |
-| `pendingApproval` in a delegate result | You cannot approve it. Tell the user at once, with the child's `link`. |
+| Pending question | `read` it, then `respond` when the task, the repo or the user's instructions settle it. Otherwise answer every other child first, then ask the user once with all open questions bundled, and respond. `t3_thread_send` does not answer it. |
+| Waiting on a permission approval (`pendingApproval` in a delegate result) | You cannot approve it. Tell the user at once, with the child's `link`. |
 | Ended its turn with a question or BLOCKED | It is not done. Answer with `t3_thread_send`, or replace it. |
 | Has children of its own | It answers them. If it is stuck on one, tell it which. |
 
 A native subagent cannot be answered while it runs. Brief it to return an open question as its result, then start it again with the answer.
 
-If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` with `bindToCurrentThread: true` every 20 minutes for this check, unless one (such as the `orch` heartbeat) already exists. Skip it for read-only scouts that finish in a few minutes. Delete it when the last child finishes.
+If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` every 20 minutes with `bindToCurrentThread: true` and the prompt `blocked-children check`, unless one (such as the `orch` heartbeat) already exists. Skip it for read-only reviewers and scouts briefed to ask nothing and return open questions in their report. Delete it when the last child finishes. A check that finds no running child deletes its own task (`list_scheduled_tasks` has the id) and ends silently.
 
 ## `pull_request_create`
 
