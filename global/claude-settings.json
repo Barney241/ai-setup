@@ -48,7 +48,9 @@
         "~/Projects/papercuts"
       ],
       "denyRead": [
-        "~/.config/agent-vault"
+        "~/.config/agent-vault",
+        "/etc/rancher/k3s",
+        "/etc/rancher/rke2"
       ],
       "denyWrite": [
         "~/.config/agent-vault"
