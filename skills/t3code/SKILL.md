@@ -47,7 +47,9 @@ Edits, searches, focused tests and gates that `local-gate` already routes to a w
 4. `orchestrator_capabilities` with that `environmentId`: provider instance ids differ between devices.
 5. `delegate_task` with `target.environmentId`, `target.projectId`, provider and model from step 4, `isolation: "worktree"`, `mode: "async"`. Then follow its `next`.
 
-For a gate, give the child the expected commit and the exact command. Ask for `git rev-parse HEAD`, the exit code and the failing output verbatim, with no edits. A result for another commit, or without an exit code, is unverified.
+The child's worktree starts from that device's own checkout, so your commits and edits are not in it. Commit and push your branch first, then start the task with `git fetch origin <branch> && git switch --detach <sha>`. If you may not push yet, paste `git diff --binary <base>` into the task, with the base commit to apply it on.
+
+For a gate, also give the exact command. Ask for `git rev-parse HEAD`, the exit code, the skipped tests with reasons, and the failing output verbatim, with no edits. A result for another commit, or without an exit code, is unverified. So is a required test the device skipped, often because a tool is missing there: run that test here.
 
 No device fits, or the delegate fails to start: run it here as usual and say so. Never start the same gate in both places.
 
