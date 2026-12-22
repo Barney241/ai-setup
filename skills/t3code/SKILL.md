@@ -1,6 +1,6 @@
 ---
 name: t3code
-description: Use under T3 Code before calling t3_background_wait or pull_request_create, or starting a job that must outlive the turn.
+description: Use under T3 Code before calling t3_background_wait or pull_request_create, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
 ---
 
 # T3 Code tools
@@ -34,6 +34,26 @@ systemd-run --user --collect --quiet --unit=<job> --working-directory=<worktree>
 ```
 
 The unit starts with a clean environment from the user manager, so `direnv exec` loads the repo's env. Wait on the `.done` file with one `run_in_background: true` Bash until-loop, then call `t3_background_wait` with that Bash task's id. Stop it early with `systemctl --user stop <job>`.
+
+## Offload when this host is overloaded
+
+Overloaded means the 1-minute load in `/proc/loadavg` is above `nproc`. Check it before a full gate, a build, or a new delegate or review. Don't judge this host by `machine` in `t3_environment_read`: it has shown pressure `none` at four times that load.
+
+Edits, searches, focused tests and gates that `local-gate` already routes to a worker stay as they are. A child works where its lead placed it and never offloads again.
+
+1. `t3_environment_links`: keep the `reachable` devices.
+2. `t3_environment_read` with each `environmentId`: drop any with pressure other than `none` or under 8 GB available memory. Prefer the lowest `cpuUsedPercent`, then the most CPUs.
+3. `t3_project_list` on that device: match the repo by `repositoryIdentity.canonicalKey` and keep its `id`. Not there: try the next device and name the gap in your report. Don't set the project up unasked.
+4. `orchestrator_capabilities` with that `environmentId`: provider instance ids differ between devices.
+5. `delegate_task` with `target.environmentId`, `target.projectId`, provider and model from step 4, `isolation: "worktree"`, `mode: "async"`. Then follow its `next`.
+
+The child's worktree starts from that device's own checkout, so your commits and edits are not in it. Commit and push your branch first, then start the task with `git fetch origin <branch> && git switch --detach <sha>`. If you may not push yet, paste `git diff --binary <base>` into the task, with the base commit to apply it on.
+
+For a gate, also give the exact command. Ask for `git rev-parse HEAD`, the exit code, the skipped tests with reasons, and the failing output verbatim, with no edits. A result for another commit, or without an exit code, is unverified. So is a required test the device skipped, often because a tool is missing there: run that test here.
+
+No device fits, or the delegate fails to start: run it here as usual and say so. Never start the same gate in both places.
+
+When most of the remaining work is heavy, suggest moving the whole thread. Call `t3_thread_handoff` only once the user agrees.
 
 ## Sandbox flake on shared dirs
 

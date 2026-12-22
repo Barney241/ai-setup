@@ -68,7 +68,7 @@ Use a command when it suffices. Otherwise call `orchestrator_capabilities` once,
 then `delegate_task` with `mode: "async"`, a short title, `isolation: "worktree"`
 (shared for scouts) and explicit target ID/options. Run as many builds as
 free CPU, RAM and gate slots allow. Put overflow and other-OS validation on
-linked machines (`t3_environment_links`) rather than queueing.
+linked machines (Offload in `t3code`) rather than queueing.
 
 Children use your family (global Models). Set `target.providerInstanceId`,
 `target.model` and `target.options.effort` explicitly from capabilities.
