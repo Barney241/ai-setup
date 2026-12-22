@@ -85,6 +85,30 @@ class SeatQuotaTests(unittest.TestCase):
         self.install("codex", CODEX, codex_limits(40, allowed=False))
         self.assertEqual(self.report("codex"), ["codex: exhausted"])
 
+    def test_codex_limit_signals_beat_a_window_below_full(self):
+        for signal in ({"rateLimitReachedType": "rate_limit_reached"}, {"spendControlReached": True}):
+            with self.subTest(signal=signal):
+                reply = codex_limits(99)
+                del reply["result"]["ordinaryUsageAllowed"]
+                reply["result"]["rateLimits"].update(signal)
+                self.install("codex", CODEX, reply)
+                self.assertEqual(self.report("codex"), ["codex: exhausted"])
+
+    def test_codex_without_a_usage_decision_is_unknown(self):
+        for primary in (None, {"usedPercent": 40, "resetsAt": RESET}):
+            with self.subTest(primary=primary):
+                self.install("codex", CODEX, {"result": {
+                    "ordinaryUsageAllowed": None, "rateLimits": {"primary": primary, "secondary": None},
+                }})
+                self.assertEqual(self.report("codex"), ["codex: unknown (codex gave no usage decision)"])
+
+    def test_an_unusable_reset_time_does_not_stop_the_other_provider(self):
+        reply = codex_limits(100)
+        reply["result"]["rateLimits"]["primary"]["resetsAt"] = 10 ** 30
+        self.install("codex", CODEX, reply)
+        self.install("agy", AGY, agy_limits(0.4))
+        self.assertEqual(self.report(), ["codex: unknown (OverflowError)", "antigravity: available"])
+
     def test_other_antigravity_models_do_not_decide_the_gemini_seat(self):
         self.install("agy", AGY, agy_limits(0.4, other=0))
         self.assertEqual(self.report("antigravity"), ["antigravity: available"])

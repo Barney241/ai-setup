@@ -59,7 +59,8 @@ Rounds: 3 + final pass
 | GPT Astra (low) | - | - | - | 9/10 |
 ```
 
-Name a substituted row after the model that ran and put its disclaimer under
+Name a substituted row after the model and effort that ran, plus the seat it
+fills, such as `Claude Fable (medium, for GPT Sol)`, and put its disclaimer under
 the table. If a delegate gives no score, write `no score`. Do not invent one.
 If the PR is open, edit the description. Do not post a comment for this.
 If there is no PR, put the same results in the final reply only.

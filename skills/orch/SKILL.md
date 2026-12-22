@@ -135,8 +135,8 @@ After dispatch, end your turn.
 
 ## 3. Lead
 
-T3 wakes you. Never poll, sleep or wait on a child. On every wake, whatever
-caused it, first check each running child once for a pending question (Blocked
+T3 wakes you. Never poll, sleep or wait on a child. Once per
+turn, whatever woke you, check each running child for a pending question (Blocked
 children in `t3code`). A question notice can be missing.
 
 | Wake | Do |
@@ -147,7 +147,7 @@ children in `t3code`). A question notice can be missing.
 | BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
 | BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
 | Missing status, interrupted or failed | Read recent messages once. Resend once or replace. |
-| Quota, auth, outage or unavailable model | Reviewer: fill per global Models, record the swap. Builder: replace within your family, else report. |
+| Quota, auth, outage or unavailable model | Reviewer: fill per global Models, with the disclaimer. Builder: replace within your family, else report. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -207,8 +207,8 @@ rebase, and dispatch what it unblocked.
 A hung child never wakes you, and a blocked one may not. After the first dispatch, create one
 `schedule_task`: `interval` of 20 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
-Each time, list every running child's pending questions and answer them. Then
-read each building child's recent messages once (`limit: 5`,
+Each time, list every running child's pending questions and answer them. On
+every third heartbeat also read each building child's recent messages once (`limit: 5`,
 `maxCharsPerItem: 500`); steer one that is stuck, off task or outside its paths.
 All well: end the turn silently. `delete_scheduled_task` while no child runs or
 you wait only on the user.

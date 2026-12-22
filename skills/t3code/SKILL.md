@@ -20,7 +20,7 @@ It never blocks. It marks the thread Working, returns `matched` at once, and T3 
 
 T3 normally sends "Delegated task … is blocked on a question". Do not rely on it alone. It has gone missing, mostly when the child asked right after its own delegate returned, and children waited up to 82 minutes.
 
-Check once per running child when you wake for any reason, and before you end a turn that leaves children running. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it.
+Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it.
 
 | Child state | Do |
 |---|---|
@@ -31,7 +31,7 @@ Check once per running child when you wake for any reason, and before you end a 
 
 A native subagent cannot be answered while it runs. Brief it to return an open question as its result, then start it again with the answer.
 
-If children may run for more than 20 minutes and nothing else will wake you, create one `schedule_task` with `bindToCurrentThread: true` every 20 minutes for this check. Delete it when the last child finishes.
+If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` with `bindToCurrentThread: true` every 20 minutes for this check, unless one (such as the `orch` heartbeat) already exists. Skip it for read-only scouts that finish in a few minutes. Delete it when the last child finishes.
 
 ## `pull_request_create`
 

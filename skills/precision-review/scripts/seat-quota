@@ -44,10 +44,12 @@ def codex_state():
     result = codex_reply()
     limits = result["rateLimits"]
     windows = [limits[name] for name in ("primary", "secondary") if limits.get(name)]
-    if not windows and "ordinaryUsageAllowed" not in result:
-        raise Unreadable("codex returned no limits")
+    allowed = result.get("ordinaryUsageAllowed")
     spent = [window for window in windows if window["usedPercent"] >= 100]
-    if not spent and result.get("ordinaryUsageAllowed") is not False:
+    refused = allowed is False or limits.get("rateLimitReachedType") or limits.get("spendControlReached")
+    if not spent and not refused:
+        if allowed is not True:
+            raise Unreadable("codex gave no usage decision")
         return True, None
     resets = [window["resetsAt"] for window in spent if window.get("resetsAt")]
     return False, datetime.fromtimestamp(max(resets), timezone.utc) if resets else None
@@ -85,7 +87,7 @@ def describe(provider):
         return f"unknown ({error})"
     except FileNotFoundError:
         return "unknown (CLI not installed)"
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, OverflowError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
         return f"unknown ({type(error).__name__})"
     if available:
         return "available"

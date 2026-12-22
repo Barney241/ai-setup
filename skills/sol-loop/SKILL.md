@@ -54,11 +54,12 @@ exposed. Use `delegate_task` every round (`role: "review"`,
 
 If T3 tools are not listed, try one direct capability call. Outside T3, use
 a native Sol subagent and keep its ID. In Claude Code, use a custom subagent
-only if it is set up to run Sol. If no route runs the seat, fill it per the
-global Models fallback and report the swap.
+only if it is set up to run Sol. If no route runs the seat, fill it per
+global Models, with the disclaimer.
 
 Do not edit scoped files while review runs. Wait for the notice. Do not
-poll or start a second reviewer. Timeout, error, or no reply is not
+poll or start a second reviewer, except to fill a seat that failed on quota
+(global Models). Timeout, error, or no reply is not
 approval. Report a missing seat and preserve the ledger. Respect provider limits.
 
 Round 1 brief (T3 children get no history):
@@ -100,7 +101,7 @@ small cost is a nit, whatever label it came with.
 
 Update the ledger. Run targeted tests/checks for the files touched during
 intermediate polish rounds, plus `git diff --shortstat <base>`. Always run the
-full covering check matrix once after the final round approves before pushing.
+full covering check matrix once after the final pass (section 5) before pushing.
 If review grew the diff, cut first. Do not agree just to end the loop.
 
 ## 4. Next round

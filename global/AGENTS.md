@@ -33,7 +33,7 @@ Standard and Strict require `prove`, independent `proof-check` and both review s
 
 ## Delegates
 
-You own every child until it finishes. A child waiting for input is blocked, not working, and its notice can be missing. Each time you wake, and before you end a turn with children running, check each one's pending questions once and answer or escalate at once (Blocked children in `t3code`). This is not polling: no loops, no sleeps.
+You own every child until it finishes. A child waiting for input is blocked, not working, and its notice can be missing. Once per turn, before you end it with children running, check each one's pending questions once and answer or escalate at once (Blocked children in `t3code`). If only children can wake you, schedule the check before ending the turn. This is not polling: no loops, no sleeps.
 
 ## Safety and workspace
 
@@ -57,9 +57,9 @@ Resolve via `orchestrator_capabilities` each time. The session's family drives: 
 
 Review seats are the two non-driver families: Sol (latest GPT Sol high) + Neon (Antigravity Neon high) for Claude builds, Claude Opus low + Neon for Astra builds. Council seats Sol, Opus low and Neon. Fill a seat that is unavailable for any reason but quota yourself, in order: an unseated non-driver family, another model or effort of that family, a fresh driver-family reviewer.
 
-- Quota first: before starting any Codex or Antigravity seat (review, proof check, final pass), run `~/.agents/skills/precision-review/scripts/seat-quota` outside the sandbox. Exhausted: do not start or queue it. Fill it at once with a fresh Claude Opus or Fable reviewer (medium, a model not already seated; one of each for two seats). Unknown: start it, and if it fails on quota or never starts, cancel and fill it the same way.
+- Quota first: before starting any Codex or Antigravity seat (review, proof check, final pass), run `~/.agents/skills/precision-review/scripts/seat-quota` outside the sandbox. Exhausted: do not start or queue it. Fill it at once with a fresh Claude reviewer on medium: Fable first, then Opus. Two Claude seats in one round use different models, unless both external seats are out next to a seated Opus. Unknown, or the script fails: start it. Any started seat that fails on quota or never starts: cancel it and fill it the same way.
 - Disclaimer on every swap, in the report, PR and any posted review: `Not reviewed by <requested seat> (<reason>). Substituted by <model, effort>.` Never credit the requested provider or call a driver-family substitute cross-provider.
-- Final pass: when `sol-loop` or `council` finishes its rounds, add two fresh seats on the final diff, Claude Fable low + GPT Astra low. Same quota check and disclaimer; Astra shares the Codex quota, and its substitute is Opus low.
+- Final pass: when `sol-loop` or `council` finishes its rounds, add two fresh seats on the final diff, Claude Fable low + GPT Astra low. Same quota check and disclaimer; Astra shares the Codex quota, and its substitute is Opus low, even if both models sat in earlier rounds.
 
 Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No repeat consent for that scope. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
 
