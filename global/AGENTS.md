@@ -42,6 +42,7 @@ Standard and Strict require `prove`, independent `proof-check` and both review s
 ## Tools
 
 - Run entries under `## Native gates` in `.agents/ai-setup.md` unchanged with no prefix, flags or second slot. They schedule themselves when `AI_SETUP_LOCAL_GATE=on`. Only for gates without a native entrypoint use `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` with repo and gate names only. Never include paths, branches or secrets in labels. Keep heavy gates outermost, grace >25s (Print `HEAVY_GATE_KILL_GRACE_SECONDS=35`). See `prove` for phases and scheduling. On machines configured for private workers, exact matches can run remotely. Never rerun a gate after dispatch. See `docs/local-gate-scheduling.md`.
+- Host overloaded (1-minute load in `/proc/loadavg` above `nproc`): run full gates, builds and new delegates or reviews on a linked T3 device instead of here. Follow Offload in `t3code`. This is already authorized. Small edits and focused tests stay local.
 - Load `t3code` before `pull_request_create`, `t3_background_wait` or long bypass jobs. Use a `systemd-run --user` unit (see `t3code`) that touches `/tmp/claude/<job>.done`. Wait in one loop. Start servers that must survive job exit in a separate scope. Background Bash stays sandboxed.
 - Sandbox clones use HTTPS. Nix requires bypass. Use Nix Chromium on demand. For forbidden GitHub checks reads unset GH_TOKEN and GITHUB_TOKEN.
 - Telemetry via `fleet-analytics` and `ai-setup report`, `schema`, `query`. Proxy via `ai-setup hub`.
