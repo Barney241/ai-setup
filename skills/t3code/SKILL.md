@@ -20,7 +20,7 @@ It never blocks. It marks the thread Working, returns `matched` at once, and T3 
 
 T3 normally sends "Delegated task … is blocked on a question". Do not rely on it alone. It has gone missing, mostly when the child asked right after its own delegate returned, and children waited up to 82 minutes.
 
-Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it. The list does not show permission approvals: if it is empty and the child looks stalled on the scheduled check, read its latest messages once with `t3_thread_read`.
+Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it. The list does not show permission approvals: on the scheduled check, if it is empty and the child has reported nothing since the last check, read its latest messages once with `t3_thread_read`.
 
 | Child state | Do |
 |---|---|
@@ -31,7 +31,7 @@ Once per turn, before you end it with children running, check each running child
 
 A native subagent cannot be answered while it runs. Brief it to return an open question as its result, then start it again with the answer.
 
-If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` every 20 minutes with `bindToCurrentThread: true` and the prompt `blocked-children check`, unless one (such as the `orch` heartbeat) already exists. Skip it for read-only reviewers and scouts briefed to ask nothing and return open questions in their report. Delete it when the last child finishes. A check that finds no running child deletes its own task (`list_scheduled_tasks` has the id) and ends silently.
+If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` every 20 minutes with `bindToCurrentThread: true` and the prompt `blocked-children check`, unless one (such as the `orch` heartbeat) already exists. Keep the id it returns. Brief read-only reviewers and scouts to ask nothing and return open questions in their report, then skip the check for them. Delete it by that id when the last child finishes. A check that finds no running child does the same and ends silently. Never pick the id from `list_scheduled_tasks`: other threads' checks have the same prompt.
 
 ## `pull_request_create`
 

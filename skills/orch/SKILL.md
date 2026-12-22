@@ -52,6 +52,7 @@ Outside a git repo use `/tmp/claude/orch/<slug>.md`.
 
 ```
 Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
+Last message check: <time>
 Decisions: one line each, with who made it
 Blockers: <task> · <blocker> · since <time> · told user yes/no
 Found: one line each
@@ -208,7 +209,7 @@ A hung child never wakes you, and a blocked one may not. After the first dispatc
 `schedule_task`: `interval` of 20 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
 Each time, list every running child's pending questions and answer them. If
-the ledger's last message check is over an hour old, also read each building
+the ledger's last message check is missing or over an hour old, also read each building
 child's recent messages once (`limit: 5`, `maxCharsPerItem: 500`) and record the
 time; steer one that is stuck, off task or outside its paths.
 All well: end the turn silently. `delete_scheduled_task` while no child runs or
