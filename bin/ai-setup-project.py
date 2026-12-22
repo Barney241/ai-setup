@@ -731,9 +731,10 @@ def vault_listed_refs(manifest):
 
 
 def vault_provided_names(manifest, dest):
-    if not manifest.get("vault"):
+    refs_file = manifest.get("vault", {}).get("refs")
+    if not refs_file:
         return set()
-    refs = vault_ref_lines(dest / manifest["vault"]["refs"])
+    refs = vault_ref_lines(dest / refs_file)
     if not refs:
         return set()
     listed, reason = vault_listed_refs(manifest)

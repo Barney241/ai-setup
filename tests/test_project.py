@@ -535,6 +535,17 @@ class VaultTest(Fixture):
         manifest["vault"]["namespace"] = namespace
         self.write_manifest(**manifest)
 
+    def test_a_namespace_without_refs_leaves_every_name_missing(self):
+        manifest = project.load_manifest(self.data / "projects/app.toml")
+        manifest["vault"] = {"namespace": "app-ns"}
+        self.write_manifest(**manifest)
+        result = self.cli("up", "app", check=0, env=self.vault_env)
+        missing = self.missing_line(result)
+        for name in manifest["secrets"]:
+            self.assertIn(name, missing)
+        self.assertFalse(self.argv_log.exists())
+        self.assertIn('namespace = "app-ns"', self.broker_config().read_text())
+
     def test_the_token_file_follows_the_namespace(self):
         self.use_namespace("app-ns")
         self.token.rename(self.token.with_name("app-ns.token"))
