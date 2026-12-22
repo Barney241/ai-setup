@@ -1,10 +1,14 @@
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "precision-review" / "scripts" / "seat-quota"
@@ -25,6 +29,33 @@ assert sys.argv[1:] == ["usage", "--json"]
 print({reply!r})
 sys.exit({code})
 """
+
+SILENT_WRAPPER = """#!{python}
+import pathlib, subprocess, sys
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+pathlib.Path({reply!r}.strip(chr(34))).write_text(str(worker.pid))
+worker.wait()
+"""
+
+
+def load_script():
+    loader = importlib.machinery.SourceFileLoader("seat_quota", str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("seat_quota", loader))
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        loader.exec_module(module)
+    return module
+
+
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat")
+    try:
+        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z" if stat.parent.parent.is_dir() else True
+    except FileNotFoundError:
+        return False
 
 
 def codex_limits(used, allowed=True):
@@ -84,6 +115,44 @@ class SeatQuotaTests(unittest.TestCase):
     def test_codex_refusing_usage_is_exhausted_without_a_full_window(self):
         self.install("codex", CODEX, codex_limits(40, allowed=False))
         self.assertEqual(self.report("codex"), ["codex: exhausted"])
+
+    def test_codex_windows_both_count_and_the_later_reset_wins(self):
+        spent = {"usedPercent": 100, "resetsAt": RESET}
+        cases = (
+            ({"usedPercent": 10, "resetsAt": RESET - 7200}, spent),
+            ({"usedPercent": 100, "resetsAt": RESET - 7200}, spent),
+        )
+        for primary, secondary in cases:
+            with self.subTest(primary=primary):
+                reply = codex_limits(0)
+                reply["result"]["rateLimits"] = {"primary": primary, "secondary": secondary}
+                self.install("codex", CODEX, reply)
+                self.assertEqual(self.report("codex"), ["codex: exhausted until 2026-12-27 12:37 UTC"])
+
+    def test_a_silent_wrapper_times_out_and_leaves_no_process(self):
+        script = load_script()
+        for provider, command in (("codex", "codex"), ("antigravity", "agy")):
+            with self.subTest(provider=provider):
+                pid_file = self.bin / f"{command}.pid"
+                self.install(command, SILENT_WRAPPER, str(pid_file))
+                with mock.patch.object(script, "TIMEOUT_SECONDS", 5), \
+                        mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+                    started = time.monotonic()
+                    state = script.describe(provider)
+                self.assertLess(time.monotonic() - started, 60)
+                self.assertTrue(state.startswith("unknown"), state)
+                worker = int(pid_file.read_text())
+                deadline = time.monotonic() + 10
+                while is_running(worker) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(is_running(worker))
+
+    def test_reset_times_are_shown_in_utc(self):
+        reply = agy_limits(0)
+        for group in reply["command"]["data"]["groups"]:
+            group["buckets"][0]["reset_time"] = "2026-12-27T17:20:08+05:00"
+        self.install("agy", AGY, reply)
+        self.assertEqual(self.report("antigravity"), ["antigravity: exhausted until 2026-12-27 12:20 UTC"])
 
     def test_codex_limit_signals_beat_a_window_below_full(self):
         for signal in ({"rateLimitReachedType": "rate_limit_reached"}, {"spendControlReached": True}):

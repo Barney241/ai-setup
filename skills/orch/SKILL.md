@@ -207,9 +207,10 @@ rebase, and dispatch what it unblocked.
 A hung child never wakes you, and a blocked one may not. After the first dispatch, create one
 `schedule_task`: `interval` of 20 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
-Each time, list every running child's pending questions and answer them. On
-every third heartbeat also read each building child's recent messages once (`limit: 5`,
-`maxCharsPerItem: 500`); steer one that is stuck, off task or outside its paths.
+Each time, list every running child's pending questions and answer them. If
+the ledger's last message check is over an hour old, also read each building
+child's recent messages once (`limit: 5`, `maxCharsPerItem: 500`) and record the
+time; steer one that is stuck, off task or outside its paths.
 All well: end the turn silently. `delete_scheduled_task` while no child runs or
 you wait only on the user.
 

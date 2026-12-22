@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 TIMEOUT_SECONDS = 30
@@ -13,30 +16,44 @@ class Unreadable(Exception):
     pass
 
 
+@contextmanager
+def limited_process(arguments, **options):
+    process = subprocess.Popen(
+        arguments, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        start_new_session=True, **options,
+    )
+
+    def stop():
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    timer = threading.Timer(TIMEOUT_SECONDS, stop)
+    timer.start()
+    try:
+        yield process
+    finally:
+        timer.cancel()
+        stop()
+        process.communicate()
+
+
 def codex_reply():
     messages = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "seat-quota", "version": "1"}}},
         {"method": "initialized"},
         {"id": 2, "method": "account/rateLimits/read"},
     ]
-    with subprocess.Popen(
-        ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True,
-    ) as process:
-        timer = threading.Timer(TIMEOUT_SECONDS, process.kill)
-        timer.start()
-        try:
-            process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
-            process.stdin.flush()
-            for line in process.stdout:
-                reply = json.loads(line)
-                if reply.get("id") == 2:
-                    if "result" not in reply:
-                        raise Unreadable("codex returned an error")
-                    return reply["result"]
-        finally:
-            timer.cancel()
-            process.kill()
+    with limited_process(["codex", "app-server"], stdin=subprocess.PIPE) as process:
+        process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
+        process.stdin.flush()
+        for line in process.stdout:
+            reply = json.loads(line)
+            if reply.get("id") == 2:
+                if "result" not in reply:
+                    raise Unreadable("codex returned an error")
+                return reply["result"]
     raise Unreadable("codex gave no quota reply")
 
 
@@ -56,13 +73,11 @@ def codex_state():
 
 
 def antigravity_state():
-    done = subprocess.run(
-        ["agy", "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
-        text=True, timeout=TIMEOUT_SECONDS,
-    )
-    if done.returncode:
-        raise Unreadable("agy usage failed")
-    groups = json.loads(done.stdout)["command"]["data"]["groups"]
+    with limited_process(["agy", "usage", "--json"], stdin=subprocess.DEVNULL) as process:
+        output = process.stdout.read()
+        if process.wait():
+            raise Unreadable("agy usage failed")
+    groups = json.loads(output)["command"]["data"]["groups"]
     buckets = [
         bucket for group in groups if group["name"].startswith("Gemini")
         for bucket in group["buckets"] if not bucket.get("disabled")
@@ -87,11 +102,11 @@ def describe(provider):
         return f"unknown ({error})"
     except FileNotFoundError:
         return "unknown (CLI not installed)"
-    except (OSError, OverflowError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, OverflowError, RecursionError, ValueError, KeyError, TypeError, AttributeError) as error:
         return f"unknown ({type(error).__name__})"
     if available:
         return "available"
-    return f"exhausted until {reset:%Y-%m-%d %H:%M} UTC" if reset else "exhausted"
+    return f"exhausted until {reset.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC" if reset else "exhausted"
 
 
 def main():
