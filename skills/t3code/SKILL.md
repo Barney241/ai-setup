@@ -1,6 +1,6 @@
 ---
 name: t3code
-description: Use under T3 Code before calling t3_background_wait or pull_request_create, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
+description: Use under T3 Code before calling t3_background_wait or pull_request_create, when waiting on delegated children, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
 ---
 
 # T3 Code tools
@@ -15,6 +15,23 @@ It never blocks. It marks the thread Working, returns `matched` at once, and T3 
 - Pass only the id that a `run_in_background: true` Bash call or a Monitor returned, while it is still running. If its completion notification already arrived, don't call it.
 - Never pass an `Agent` subagent id (17 hex chars) or a `delegate_task` id; that fails with "Failed to update the awaited background work". Delegates wake you through their `next`; native subagents notify on completion.
 - Never use it for dev servers or for anything you leave running after the turn.
+
+## Blocked children
+
+T3 normally sends "Delegated task … is blocked on a question". Do not rely on it alone. It has gone missing, mostly when the child asked right after its own delegate returned, and children waited up to 82 minutes.
+
+Check once per running child when you wake for any reason, and before you end a turn that leaves children running. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it.
+
+| Child state | Do |
+|---|---|
+| Pending question | `read` it, then `respond` when the task, the repo or the user's instructions settle it. Otherwise ask the user now, then respond. `t3_thread_send` does not answer it. |
+| `pendingApproval` in a delegate result | You cannot approve it. Tell the user at once, with the child's `link`. |
+| Ended its turn with a question or BLOCKED | It is not done. Answer with `t3_thread_send`, or replace it. |
+| Has children of its own | It answers them. If it is stuck on one, tell it which. |
+
+A native subagent cannot be answered while it runs. Brief it to return an open question as its result, then start it again with the answer.
+
+If children may run for more than 20 minutes and nothing else will wake you, create one `schedule_task` with `bindToCurrentThread: true` every 20 minutes for this check. Delete it when the last child finishes.
 
 ## `pull_request_create`
 

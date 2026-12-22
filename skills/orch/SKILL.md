@@ -83,7 +83,8 @@ Children use your family (global Models). Set `target.providerInstanceId`,
   remaining plan.
 
 Honor user choices, required seats, fixed comparisons and provider limits.
-Fill unavailable review seats per global Models and record the swap.
+Check quota before each review seat, fill unavailable ones per global Models
+and record the swap with its disclaimer.
 
 Children inherit committed HEAD only, without chat history. Name the base
 and keep the exact first line below to activate child hooks.
@@ -134,7 +135,9 @@ After dispatch, end your turn.
 
 ## 3. Lead
 
-T3 wakes you. Never poll, sleep or wait on a child.
+T3 wakes you. Never poll, sleep or wait on a child. On every wake, whatever
+caused it, first check each running child once for a pending question (Blocked
+children in `t3code`). A question notice can be missing.
 
 | Wake | Do |
 |---|---|
@@ -201,10 +204,11 @@ rebase, and dispatch what it unblocked.
 
 ### Heartbeat
 
-A hung child never wakes you. After the first dispatch, create one
-`schedule_task`: `interval` of 60 minutes (or `freshSession: true` reading the
+A hung child never wakes you, and a blocked one may not. After the first dispatch, create one
+`schedule_task`: `interval` of 20 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
-Each time, read every building child's recent messages once (`limit: 5`,
+Each time, list every running child's pending questions and answer them. Then
+read each building child's recent messages once (`limit: 5`,
 `maxCharsPerItem: 500`); steer one that is stuck, off task or outside its paths.
 All well: end the turn silently. `delete_scheduled_task` while no child runs or
 you wait only on the user.

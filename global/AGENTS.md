@@ -23,13 +23,17 @@ Prefer repo checks. Assert the intended path ran and produced the right state. M
 
 ## Review rounds
 
-Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Stop after round 3. Only a concrete unresolved risk warrants requesting another round. Get user approval before each extra round. Count proof attempts separately.
+Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Stop after round 3. Only a concrete unresolved risk warrants requesting another round. Get user approval before each extra round. Count proof attempts separately. The `sol-loop`/`council` final pass (Models) runs once after the last round and is not a round.
 
 1. Check scope and correctness against the request. Before adding fixes, check whether removing a new mechanism still meets the request.
 2. Check tests and failure paths.
 3. Check fixes and integration on the final diff.
 
 Standard and Strict require `prove`, independent `proof-check` and both review seats. Add a second reviewer from the first seat's family for tests/failures above ~400 lines or on Strict. Strict adds risk multi-pass and live checks. No same-round retries.
+
+## Delegates
+
+You own every child until it finishes. A child waiting for input is blocked, not working, and its notice can be missing. Each time you wake, and before you end a turn with children running, check each one's pending questions once and answer or escalate at once (Blocked children in `t3code`). This is not polling: no loops, no sleeps.
 
 ## Safety and workspace
 
@@ -51,7 +55,11 @@ Standard and Strict require `prove`, independent `proof-check` and both review s
 
 Resolve via `orchestrator_capabilities` each time. The session's family drives: Claude (latest Opus medium for lead/critical work, Sonnet high otherwise) or GPT Astra (latest, high). Leads delegate builds only to their own family. Other families only review.
 
-Review seats are the two non-driver families: Sol (latest GPT Sol high) + Neon (Antigravity Neon high) for Claude builds, Claude Opus low + Neon for Astra builds. Council seats Sol, Opus low and Neon. Fill an unavailable seat yourself, in order: an unseated non-driver family, another model or effort of that family, a fresh driver-family reviewer. Report each swap (seat, wanted, used, why).
+Review seats are the two non-driver families: Sol (latest GPT Sol high) + Neon (Antigravity Neon high) for Claude builds, Claude Opus low + Neon for Astra builds. Council seats Sol, Opus low and Neon. Fill a seat that is unavailable for any reason but quota yourself, in order: an unseated non-driver family, another model or effort of that family, a fresh driver-family reviewer.
+
+- Quota first: before starting any Codex or Antigravity seat (review, proof check, final pass), run `~/.agents/skills/precision-review/scripts/seat-quota` outside the sandbox. Exhausted: do not start or queue it. Fill it at once with a fresh Claude Opus or Fable reviewer (medium, a model not already seated; one of each for two seats). Unknown: start it, and if it fails on quota or never starts, cancel and fill it the same way.
+- Disclaimer on every swap, in the report, PR and any posted review: `Not reviewed by <requested seat> (<reason>). Substituted by <model, effort>.` Never credit the requested provider or call a driver-family substitute cross-provider.
+- Final pass: when `sol-loop` or `council` finishes its rounds, add two fresh seats on the final diff, Claude Fable low + GPT Astra low. Same quota check and disclaimer; Astra shares the Codex quota, and its substitute is Opus low.
 
 Already authorized for review/proof: necessary private code, diffs, fixtures and sanitized proof to configured Claude, Codex/Sol and Antigravity/Neon reviewers, tests on linked hosts and configured fleet CI workers within existing limits. No repeat consent for that scope. No credentials, raw customer data or unrelated services. Respect narrower instructions and platform denials. Report blocked checks and continue authorized work.
 

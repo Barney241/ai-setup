@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+
+TIMEOUT_SECONDS = 30
+
+
+class Unreadable(Exception):
+    pass
+
+
+def codex_reply():
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "seat-quota", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/rateLimits/read"},
+    ]
+    with subprocess.Popen(
+        ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True,
+    ) as process:
+        timer = threading.Timer(TIMEOUT_SECONDS, process.kill)
+        timer.start()
+        try:
+            process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
+            process.stdin.flush()
+            for line in process.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == 2:
+                    if "result" not in reply:
+                        raise Unreadable("codex returned an error")
+                    return reply["result"]
+        finally:
+            timer.cancel()
+            process.kill()
+    raise Unreadable("codex gave no quota reply")
+
+
+def codex_state():
+    result = codex_reply()
+    limits = result["rateLimits"]
+    windows = [limits[name] for name in ("primary", "secondary") if limits.get(name)]
+    if not windows and "ordinaryUsageAllowed" not in result:
+        raise Unreadable("codex returned no limits")
+    spent = [window for window in windows if window["usedPercent"] >= 100]
+    if not spent and result.get("ordinaryUsageAllowed") is not False:
+        return True, None
+    resets = [window["resetsAt"] for window in spent if window.get("resetsAt")]
+    return False, datetime.fromtimestamp(max(resets), timezone.utc) if resets else None
+
+
+def antigravity_state():
+    done = subprocess.run(
+        ["agy", "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+        text=True, timeout=TIMEOUT_SECONDS,
+    )
+    if done.returncode:
+        raise Unreadable("agy usage failed")
+    groups = json.loads(done.stdout)["command"]["data"]["groups"]
+    buckets = [
+        bucket for group in groups if group["name"].startswith("Gemini")
+        for bucket in group["buckets"] if not bucket.get("disabled")
+    ]
+    if not buckets:
+        raise Unreadable("agy returned no Gemini limits")
+    spent = [bucket for bucket in buckets if bucket["remaining_fraction"] <= 0]
+    resets = [
+        datetime.fromisoformat(bucket["reset_time"].replace("Z", "+00:00"))
+        for bucket in spent if bucket.get("reset_time")
+    ]
+    return not spent, max(resets) if resets else None
+
+
+PROVIDERS = {"codex": codex_state, "antigravity": antigravity_state}
+
+
+def describe(provider):
+    try:
+        available, reset = PROVIDERS[provider]()
+    except Unreadable as error:
+        return f"unknown ({error})"
+    except FileNotFoundError:
+        return "unknown (CLI not installed)"
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
+        return f"unknown ({type(error).__name__})"
+    if available:
+        return "available"
+    return f"exhausted until {reset:%Y-%m-%d %H:%M} UTC" if reset else "exhausted"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Report whether review providers have quota left.")
+    parser.add_argument("providers", nargs="*", metavar="provider", help="codex, antigravity (default: both)")
+    providers = parser.parse_args().providers or list(PROVIDERS)
+    unsupported = [provider for provider in providers if provider not in PROVIDERS]
+    if unsupported:
+        parser.error(f"unsupported provider: {', '.join(unsupported)}")
+    for provider in providers:
+        print(f"{provider}: {describe(provider)}", flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

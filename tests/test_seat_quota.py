@@ -1,0 +1,111 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "skills" / "precision-review" / "scripts" / "seat-quota"
+RESET = 1798375069
+
+CODEX = """#!{python}
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("id") == 1:
+        print(json.dumps({{"id": 1, "result": {{}}}}), flush=True)
+    if message.get("method") == "account/rateLimits/read":
+        print(json.dumps({{"id": 2, **json.loads({reply!r})}}), flush=True)
+"""
+AGY = """#!{python}
+import sys
+assert sys.argv[1:] == ["usage", "--json"]
+print({reply!r})
+sys.exit({code})
+"""
+
+
+def codex_limits(used, allowed=True):
+    return {"result": {
+        "ordinaryUsageAllowed": allowed,
+        "rateLimits": {"primary": {"usedPercent": used, "resetsAt": RESET}, "secondary": None},
+        "accountId": "private-account",
+    }}
+
+
+def agy_limits(gemini, other=0.5):
+    def group(name, remaining):
+        return {"name": name, "buckets": [
+            {"remaining_fraction": remaining, "reset_time": "2026-12-27T12:20:08Z"},
+            {"disabled": True, "remaining_fraction": 0},
+        ]}
+    return {"command": {"data": {"groups": [
+        group("Gemini Models", gemini), group("Claude and GPT models", other),
+    ]}}}
+
+
+class SeatQuotaTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.bin = Path(directory.name)
+
+    def install(self, name, template, reply, code=0):
+        path = self.bin / name
+        path.write_text(template.format(python=sys.executable, reply=json.dumps(reply), code=code))
+        path.chmod(0o755)
+
+    def run_script(self, *providers):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *providers], capture_output=True, text=True, timeout=60,
+            env={**os.environ, "PATH": str(self.bin)},
+        )
+
+    def report(self, *providers):
+        done = self.run_script(*providers)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
+    def test_available_providers(self):
+        self.install("codex", CODEX, codex_limits(99))
+        self.install("agy", AGY, agy_limits(0.1))
+        self.assertEqual(self.report(), ["codex: available", "antigravity: available"])
+
+    def test_exhausted_providers_name_the_reset(self):
+        self.install("codex", CODEX, codex_limits(100, allowed=False))
+        self.install("agy", AGY, agy_limits(0))
+        self.assertEqual(self.report(), [
+            "codex: exhausted until 2026-12-27 12:37 UTC",
+            "antigravity: exhausted until 2026-12-27 12:20 UTC",
+        ])
+
+    def test_codex_refusing_usage_is_exhausted_without_a_full_window(self):
+        self.install("codex", CODEX, codex_limits(40, allowed=False))
+        self.assertEqual(self.report("codex"), ["codex: exhausted"])
+
+    def test_other_antigravity_models_do_not_decide_the_gemini_seat(self):
+        self.install("agy", AGY, agy_limits(0.4, other=0))
+        self.assertEqual(self.report("antigravity"), ["antigravity: available"])
+
+    def test_failures_are_unknown_not_available(self):
+        self.install("codex", CODEX, {"error": {"message": "signed out"}})
+        self.install("agy", AGY, {}, code=1)
+        self.assertEqual(self.report(), [
+            "codex: unknown (codex returned an error)",
+            "antigravity: unknown (agy usage failed)",
+        ])
+
+    def test_missing_clis_and_changed_replies_are_unknown(self):
+        self.install("agy", AGY, {"command": {}})
+        self.assertEqual(self.report(), [
+            "codex: unknown (CLI not installed)", "antigravity: unknown (KeyError)",
+        ])
+
+    def test_unsupported_provider_is_refused(self):
+        self.assertEqual(self.run_script("claude").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

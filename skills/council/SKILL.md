@@ -19,8 +19,8 @@ for code reviews.
 
 In T3 Code, use `orchestrator_capabilities` to resolve the models, then
 `delegate_task` to start one delegate per model in parallel. Elsewhere, use
-the harness's subagent tools. Fill an unavailable seat per the global Models
-fallback and report the swap.
+the harness's subagent tools. Before every round, check quota and fill an
+exhausted or unavailable seat per the global Models rules, with the disclaimer.
 
 Give each delegate the request and relevant context. For review or feedback,
 keep their work read-only. Collect their responses and summarize the useful
@@ -35,22 +35,32 @@ late result as feedback and do not record its score.
 For a code review, ask each delegate for a score out of 10.
 Follow the global Review rounds policy across all seats, including extensions.
 
+After the last code review round and its fixes, run the global Models final
+pass once: Claude Fable low and GPT Astra low, in parallel, as fresh delegates.
+Check quota first. Give them the full final diff, the findings so far and the
+same contract, and ask for anything the rounds missed. Fix supported findings
+and verify them locally. Do not start another round for them. Report an
+unresolved blocker as open.
+
 If the work ends in a pull request, put the results in the PR description.
 Put this section before the model and harness line at the end:
 
 ```markdown
 ## Council review
 
-Rounds: 3
+Rounds: 3 + final pass
 
-| Delegate | Round 1 | Round 2 | Round 3 |
-| --- | --- | --- | --- |
-| Claude Opus | 7/10 | 9/10 | 9/10 |
-| GPT Sol | 8/10 | 10/10 | 10/10 |
-| Gemini Neon | 7/10 | 9/10 | 9/10 |
+| Delegate | Round 1 | Round 2 | Round 3 | Final pass |
+| --- | --- | --- | --- | --- |
+| Claude Opus | 7/10 | 9/10 | 9/10 | - |
+| GPT Sol | 8/10 | 10/10 | 10/10 | - |
+| Gemini Neon | 7/10 | 9/10 | 9/10 | - |
+| Claude Fable (low) | - | - | - | 9/10 |
+| GPT Astra (low) | - | - | - | 9/10 |
 ```
 
-If a delegate gives no score, write `no score`. Do not invent one.
+Name a substituted row after the model that ran and put its disclaimer under
+the table. If a delegate gives no score, write `no score`. Do not invent one.
 If the PR is open, edit the description. Do not post a comment for this.
 If there is no PR, put the same results in the final reply only.
 

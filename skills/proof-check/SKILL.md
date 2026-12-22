@@ -40,8 +40,9 @@ limits. Never count the builder's checks as independent proof.
 Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
 path) without `--final` (works on uncommitted work: scope and base only). In T3, call
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
-`mode: "async"`. Use the first review seat (global Models), filled per
-its fallback. No route at all: report `Proof check: not run (<reason>)`.
+`mode: "async"`. Use the first review seat (global Models). Check its
+quota first and fill it per those rules, with the disclaimer in the result line.
+No route at all: report `Proof check: not run (<reason>)`.
 
 Brief, and nothing more:
 
