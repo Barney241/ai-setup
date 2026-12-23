@@ -29,7 +29,8 @@ alone means the Sol seat only. One `delegate_task` per seat, `role: "review"`,
 async, each covering all the PRs. A very large PR may get its own delegate per
 seat.
 
-The council's repeat rounds and final pass do not apply to a one-time PR review.
+A one-time PR review is the council's independent round 1 only: three seats, no
+challenge rounds and no big models.
 
 Check quota first. Fill a seat that is unavailable or out of quota per the
 global Models rules, and put the disclaimer in the review body.

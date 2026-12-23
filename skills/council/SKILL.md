@@ -10,8 +10,8 @@ relevant checks. Give council the updated implementation; do not defer known
 fixes until reviews return. If the user wants to discard the implementation
 and explore new ideas, skip fixes to code being replaced.
 
-Bring in three delegates to help with the user's request, usually for review
-or feedback. Use the default seats from the global model roster:
+Bring in three delegates (five from round 2 of a code review) to help with the
+user's request, usually for review or feedback. Use the default seats from the global model roster:
 `Claude Opus (low effort)` on `claudeAgent`, `GPT Sol (high)` on `codex`, and
 `Gemini Neon (high)` on `antigravity`. If the user's instructions name specific
 seats or efforts, use those. Give every delegate the `precision-review` contract
@@ -35,12 +35,24 @@ late result as feedback and do not record its score.
 For a code review, ask each delegate for a score out of 10.
 Follow the global Review rounds policy across all seats, including extensions.
 
-After the last code review round and its fixes, run the global Models final
-pass once: Claude Fable low and GPT Astra low, in parallel, as fresh delegates.
-Check quota first. Give them the full final diff, the findings so far and the
-same contract, and ask for anything the rounds missed. Fix supported findings
-and verify them locally. Do not start another round for them. Report an
-unresolved blocker as open.
+Run the code review rounds like this:
+
+1. Independent: the three default seats review without seeing each other's
+   findings.
+2. Challenge: add two big-model seats, `Claude Fable (low)` and
+   `GPT Astra (low)`. After the round 1 fixes, give all five the current diff
+   and every round 1 finding, numbered and without its author, with your fix or
+   reason for declining. Each seat marks every finding `confirmed` or `refuted`
+   with evidence from the revision it was raised on, says whether the fix holds,
+   then adds what was missed.
+3. Final diff: all five check the fixes, challenge the new round 2 findings the
+   same way and settle what is still disputed.
+
+Judge a disputed finding by its evidence, not by the number of votes. Check the
+code yourself before you drop or fix it. Fix supported round 3 findings and
+verify them locally without another round. Report unresolved blockers and
+disagreements as open. The big models sit in the last round, so council has no
+separate final pass.
 
 If the work ends in a pull request, put the results in the PR description.
 Put this section before the model and harness line at the end:
@@ -48,15 +60,17 @@ Put this section before the model and harness line at the end:
 ```markdown
 ## Council review
 
-Rounds: 3 + final pass
+Rounds: 3
 
-| Delegate | Round 1 | Round 2 | Round 3 | Final pass |
-| --- | --- | --- | --- | --- |
-| Claude Opus | 7/10 | 9/10 | 9/10 | - |
-| GPT Sol | 8/10 | 10/10 | 10/10 | - |
-| Gemini Neon | 7/10 | 9/10 | 9/10 | - |
-| Claude Fable (low) | - | - | - | 9/10 |
-| GPT Astra (low) | - | - | - | 9/10 |
+| Delegate | Round 1 | Round 2 | Round 3 |
+| --- | --- | --- | --- |
+| Claude Opus | 7/10 | 9/10 | 9/10 |
+| GPT Sol | 8/10 | 10/10 | 10/10 |
+| Gemini Neon | 7/10 | 9/10 | 9/10 |
+| Claude Fable (low) | - | 8/10 | 9/10 |
+| GPT Astra (low) | - | 8/10 | 9/10 |
+
+Disputed: <finding> · <decision and evidence>, or none
 ```
 
 Name a substituted row after the model and effort that ran, plus the seat it
