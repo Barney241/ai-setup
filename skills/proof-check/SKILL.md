@@ -34,14 +34,16 @@ assertions get deleted and gates get faked.
 Use the global review and test authorization. Keep evidence scoped to the
 task and remove secrets and customer records before sharing it. A denial,
 quota failure, timeout or setup error is not a verdict or a consumed attempt.
-Resolve setup issues locally. Report unavailable coverage and respect provider
+On a quota failure, cancel and fill the seat per global Models, with the
+disclaimer. Resolve setup issues locally. Report other unavailable coverage and respect provider
 limits. Never count the builder's checks as independent proof.
 
 Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
 path) without `--final` (works on uncommitted work: scope and base only). In T3, call
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
-`mode: "async"`. Use the first review seat (global Models), filled per
-its fallback. No route at all: report `Proof check: not run (<reason>)`.
+`mode: "async"`. Use the first review seat (global Models). Check its
+quota first and fill it per those rules, with the disclaimer in the result line.
+No route at all: report `Proof check: not run (<reason>)`.
 
 Brief, and nothing more:
 

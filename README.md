@@ -22,8 +22,8 @@ sentence: "modernize #123, sol loop, full stop".
 | `full-stop` | "full stop" | Same as `full-send`, but stops when the PR is ready for you to merge. |
 | `orch` | "orch", `/orch` | This session leads: it splits an epic into tasks, runs each in its own T3 child session and worktree, approves their plans, steers and verifies them, and stays small. |
 | `noop` | "noop", `/noop` | Opens the PR with no local gates, reviews, ticket or watching. Never merges. |
-| `sol-loop` | "sol loop" / "soul loop" | GPT Sol reviews correctness, failure paths and final integration in three rounds. |
-| `council` | "council" | Claude Opus, GPT Sol and Gemini Neon review; loops until they agree; scores go in the PR. |
+| `sol-loop` | "sol loop" / "soul loop" | GPT Sol reviews correctness, failure paths and final integration in three rounds, then the big models, Fable and Astra, always take one extra low-effort pass. |
+| `council` | "council" | Claude Opus, GPT Sol and Gemini Neon review independently, then Fable and Astra join and all five challenge each other's findings; three rounds; scores go in the PR. |
 | `review-pr` | "review pr", PR links | Council reviews PRs; findings shown first, then posted as one inline comment per finding on the affected lines. |
 | `review-inbox` | "review inbox", scheduled | Reviews every PR waiting on you that is new or changed, posts actionable findings, DMs xtad authors on Slack, and lists the clean PRs ready for you to approve. |
 | `review-checklist` | "what to check" | Where defects hide, by area: failure paths, money, data, tests, metrics, deploy, CI, security, AI agents and prompts. |

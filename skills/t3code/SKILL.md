@@ -1,6 +1,6 @@
 ---
 name: t3code
-description: Use under T3 Code before calling t3_background_wait or pull_request_create, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
+description: Use under T3 Code before calling t3_background_wait or pull_request_create, when waiting on delegated children, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
 ---
 
 # T3 Code tools
@@ -15,6 +15,23 @@ It never blocks. It marks the thread Working, returns `matched` at once, and T3 
 - Pass only the id that a `run_in_background: true` Bash call or a Monitor returned, while it is still running. If its completion notification already arrived, don't call it.
 - Never pass an `Agent` subagent id (17 hex chars) or a `delegate_task` id; that fails with "Failed to update the awaited background work". Delegates wake you through their `next`; native subagents notify on completion.
 - Never use it for dev servers or for anything you leave running after the turn.
+
+## Blocked children
+
+T3 normally sends "Delegated task … is blocked on a question". Do not rely on it alone. It has gone missing, mostly when the child asked right after its own delegate returned, and children waited up to 82 minutes.
+
+Once per turn, before you end it with children running, check each running child. Use `t3_pending_request` with `action: "list"` and the child's `threadId`, plus `environmentId` for a child on another device. Never loop or sleep on it. The list does not show permission approvals: on the scheduled check, if it is empty and the child has reported nothing since the last check, read its latest messages once with `t3_thread_read`.
+
+| Child state | Do |
+|---|---|
+| Pending question | `read` it, then `respond` when the task, the repo or the user's instructions settle it. Otherwise answer every other child first, then ask the user once with all open questions bundled, and respond. `t3_thread_send` does not answer it. |
+| Waiting on a permission approval (`pendingApproval` in a delegate result) | You cannot approve it. Tell the user at once, with the child's `link`. |
+| Ended its turn with a question or BLOCKED | It is not done. Answer with `t3_thread_send`, or replace it. |
+| Has children of its own | It answers them. If it is stuck on one, tell it which. |
+
+A native subagent cannot be answered while it runs. Brief it to return an open question as its result, then start it again with the answer.
+
+If you end a turn with children running, a lost notice leaves you both waiting. Create one `schedule_task` every 20 minutes with `bindToCurrentThread: true` and the prompt `blocked-children check`, unless one (such as the `orch` heartbeat) already exists. Keep the id it returns. Brief read-only reviewers and scouts to ask nothing and return open questions in their report, then skip the check for them. Delete it by that id when the last child finishes. A check that finds no running child does the same and ends silently. Never pick the id from `list_scheduled_tasks`: other threads' checks have the same prompt.
 
 ## `pull_request_create`
 

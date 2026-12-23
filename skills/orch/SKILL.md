@@ -52,6 +52,7 @@ Outside a git repo use `/tmp/claude/orch/<slug>.md`.
 
 ```
 Goal: …   Done when: …   Mode: full stop   Heartbeat: <scheduledTaskId>
+Last message check: <time>
 Decisions: one line each, with who made it
 Blockers: <task> · <blocker> · since <time> · told user yes/no
 Found: one line each
@@ -83,7 +84,8 @@ Children use your family (global Models). Set `target.providerInstanceId`,
   remaining plan.
 
 Honor user choices, required seats, fixed comparisons and provider limits.
-Fill unavailable review seats per global Models and record the swap.
+Check quota before each review seat, fill unavailable ones per global Models
+and record the swap with its disclaimer.
 
 Children inherit committed HEAD only, without chat history. Name the base
 and keep the exact first line below to activate child hooks.
@@ -134,7 +136,9 @@ After dispatch, end your turn.
 
 ## 3. Lead
 
-T3 wakes you. Never poll, sleep or wait on a child.
+T3 wakes you. Never poll, sleep or wait on a child. Once per
+turn, whatever woke you, check each running child for a pending question (Blocked
+children in `t3code`). A question notice can be missing.
 
 | Wake | Do |
 |---|---|
@@ -144,7 +148,7 @@ T3 wakes you. Never poll, sleep or wait on a child.
 | BLOCKED question | Answer immediately via `t3_pending_request`. Give a fix, narrow scope or let unaffected work continue while you ask the user. |
 | BLOCKED report | Clarify, narrow scope or replace. On repeat, scout or ask the user. |
 | Missing status, interrupted or failed | Read recent messages once. Resend once or replace. |
-| Quota, auth, outage or unavailable model | Reviewer: fill per global Models, record the swap. Builder: replace within your family, else report. |
+| Quota, auth, outage or unavailable model | Reviewer: fill per global Models, with the disclaimer. Builder: replace within your family, else report. |
 | PR event | Send the failed check, finding or conflict to the child that owns the PR, one message per round. |
 | Heartbeat | See below. |
 
@@ -201,11 +205,13 @@ rebase, and dispatch what it unblocked.
 
 ### Heartbeat
 
-A hung child never wakes you. After the first dispatch, create one
-`schedule_task`: `interval` of 60 minutes (or `freshSession: true` reading the
+A hung child never wakes you, and a blocked one may not. After the first dispatch, create one
+`schedule_task`: `interval` of 20 minutes (or `freshSession: true` reading the
 ledger), `bindToCurrentThread: true`, prompt `orch heartbeat: <ledger path>`.
-Each time, read every building child's recent messages once (`limit: 5`,
-`maxCharsPerItem: 500`); steer one that is stuck, off task or outside its paths.
+Each time, list every running child's pending questions and answer them. If
+the ledger's last message check is missing or over an hour old, also read each building
+child's recent messages once (`limit: 5`, `maxCharsPerItem: 500`) and record the
+time; steer one that is stuck, off task or outside its paths.
 All well: end the turn silently. `delete_scheduled_task` while no child runs or
 you wait only on the user.
 
