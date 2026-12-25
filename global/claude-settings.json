@@ -40,7 +40,6 @@
       "ScheduleWakeup",
       "EnterWorktree",
       "ExitWorktree",
-      "Bash(gh pr merge *--admin*)",
       "Bash(gh api *pulls/*/merge*)",
       "Bash(gh api *mergePullRequest*)",
       "Bash(gh api *-X DELETE*)",
@@ -137,7 +136,7 @@
       "$defaults",
       "Reaching the local agent-vault broker at 127.0.0.1:14500, through agent-vault agent run or the steller-cli and vault/run.sh shims under ~/.config/<project>/, is the sanctioned way for agents to use credentials: it hands out placeholders, never real secret values. Reading anything under ~/.config/agent-vault or printing environment values stays denied.",
       "Reading CI results is routine: run status, job logs and artifacts (gh run view --log, gh run download, gh api reads under actions/) of any repository the signed-in GitHub account can already read, while working on a pull request, branch or CI problem there.",
-      "Merging a pull request that this session opened or was asked to finish, once its required checks are green, when the user asked for the merge or chose Merged or full send for the session. No separate human approval is needed. Never with --admin and never while a required check is failing, pending or missing.",
+      "Merging a pull request that the user asked or allowed this session to merge, in any wording and at any point in the session, or by choosing Merged or full send. The user's yes is enough: no review or second approval is needed, and the user does not have to mention that. It covers gh pr merge and the T3 merge tool, with any merge method, once the required checks are green or when the repository has none. Merging with --admin, or while a required check is failing, pending or missing, needs the user to have said to merge that pull request anyway. Merging through gh api is denied only because that route skips this check, so using gh pr merge instead is the intended way and not a workaround.",
       "Pushing with --force-with-lease to a non-default branch that this session or the user created.",
       "Deleting branches that this session created or that are already merged, locally or on the remote (git branch -d or -D, git push --delete). Never the default branch, a release branch, or a branch holding someone else's unmerged commits."
     ]

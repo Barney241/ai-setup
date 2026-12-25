@@ -18,6 +18,7 @@ RUNS = (
     "git merge origin/main",
     "git push --force-with-lease origin feature",
     "gh pr merge 12 --squash",
+    "gh pr merge 12 --squash --admin",
     "gh run cancel 12",
     "psql -h localhost -f safe.sql",
 )
@@ -36,7 +37,6 @@ STOPS = (
     "gh api -X DELETE repos/o/r/git/refs/heads/x",
 )
 DENIED = (
-    "gh pr merge 12 --squash --admin",
     "gh api -X PUT repos/o/r/pulls/12/merge",
     'gh api -X PUT "repos/o/r/pulls/12/merge" -f merge_method=squash',
     "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
@@ -46,6 +46,7 @@ DENIED = (
     "gh api -XDELETE repos/o/r/git/refs/heads/x",
 )
 NOT_DENIED = (
+    "gh pr merge 12 --squash --admin",
     "gh pr merge 12 --squash --delete-branch",
     "gh pr view 12 --json mergeable,mergedAt",
     "gh api repos/o/r/pulls/12 --jq .merged_at",
@@ -107,7 +108,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(rules["general"]["unverified_decision"], "deny")
         self.assertEqual([name for name in rules["policy"]["rules"] if "unverified" in name], [])
 
-    def test_admin_merges_and_api_deletes_are_denied_but_reads_are_not(self):
+    def test_api_merges_and_deletes_are_denied_but_gh_pr_merge_and_reads_are_not(self):
         settings = json.loads((REPO / "global/claude-settings.json").read_text())
         patterns = [rule[5:-1] for rule in settings["permissions"]["deny"] if rule.startswith("Bash(")]
         denied = lambda command: any(fnmatch.fnmatchcase(command, pattern) for pattern in patterns)

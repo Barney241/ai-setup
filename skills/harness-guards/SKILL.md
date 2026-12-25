@@ -119,9 +119,10 @@ shared `/tmp/claude/` is used by every session: fixed names collide, and
   `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`.
 - Delete only branches you created or that are merged, by literal name.
   Deleting an unmerged branch orphans its commits.
-- Merge with `gh pr merge`, delete a remote branch with
-  `git push origin --delete <branch>`. Merges and deletes through `gh api`,
-  and `gh pr merge --admin`, are blocked.
+- When the user asked for or allowed a merge, run `gh pr merge`. `--admin` or
+  red checks need the user to say so for that PR. Delete a remote branch with
+  `git push origin --delete <branch>`. Merges and deletes through `gh api` are
+  blocked because nothing checks them, so use these two instead.
 - Worktrees share refs, so fetch from your own. `FETCH_HEAD: Read-only file
   system` means you fetched in a sibling worktree or another checkout. For
   another repository, run that fetch with the bypass.
