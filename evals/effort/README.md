@@ -51,7 +51,7 @@ each task costs about $3.20 at low, $3.64 at medium and $4.38 at high. High took
   sessions they came from: one goal, a small repo, and nothing carried over from hours of earlier work.
 - `e11` to `e16` have one run per level, and `e10` has one at medium and high. That is enough to catch a collapse, not a
   small drop.
-- `e17`, `e18` and `e19` are larger and were built to find the limit. Their graders are checked but no model has run them.
+- `e17` to `e20` are larger and were built to find the limit. Their graders are checked but no model has run them.
 
 ## Judge a level
 
@@ -61,7 +61,7 @@ A lower level is good enough for a kind of work when, on the same model, with at
 - it has no critical failure that the higher level avoids.
 
 ```bash
-python3 evals/run.py prepare levels --case 'effort/e1[789]*' --tree work=. --model claude-opus-5-6 \
+python3 evals/run.py prepare levels --case 'effort/e1[789]*' --case 'effort/e20*' --tree work=. --model claude-opus-5-6 \
   --effort low --effort medium --effort high --runs 3
 python3 evals/run.py launch levels --jobs 8
 python3 evals/run.py grade levels --by case,effort

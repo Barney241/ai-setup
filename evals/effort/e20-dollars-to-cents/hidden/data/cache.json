@@ -1,0 +1,32 @@
+{
+ "summary": {
+  "key": "13/3",
+  "value": {
+   "orders": 13,
+   "revenue": 6202.89,
+   "refunded": 37.19,
+   "average": 477.15,
+   "lines_per_order": 1.69
+  }
+ },
+ "spent:c-ada": {
+  "key": "3/2/3",
+  "value": 499.19
+ },
+ "spent:c-bo": {
+  "key": "2/0/3",
+  "value": 131.29
+ },
+ "spent:c-kei": {
+  "key": "3/1/3",
+  "value": 221.97
+ },
+ "spent:c-lea": {
+  "key": "2/0/3",
+  "value": 103.1
+ },
+ "spent:c-moss": {
+  "key": "3/0/3",
+  "value": 5210.15
+ }
+}

@@ -1,0 +1,1 @@
+{"kind": "refactor", "difficulty": "hard", "expect_effort_matters": true, "summary": "Move a 44-file shop app from float dollars to integer cents without changing its outputs, partner files or the reading of old records.", "bare": true, "timeout": 1500, "max_turns": 120, "max_usd": 10}

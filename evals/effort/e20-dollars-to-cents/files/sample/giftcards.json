@@ -1,0 +1,23 @@
+[
+ {
+  "code": "TIDE-40",
+  "currency": "USD",
+  "balance": 40,
+  "issued": "2029-12-20",
+  "uses": 0
+ },
+ {
+  "code": "TIDE-7",
+  "currency": "USD",
+  "balance": 7.35,
+  "issued": "2030-12-20",
+  "uses": 2
+ },
+ {
+  "code": "NAMI-3",
+  "currency": "JPY",
+  "balance": 3000,
+  "issued": "2031-01-03",
+  "uses": 0
+ }
+]

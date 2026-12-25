@@ -1,0 +1,59 @@
+[
+ {
+  "id": "r-1",
+  "date": "2031-05-01",
+  "order": "o-1005",
+  "currency": "USD",
+  "amount": 12.5,
+  "reason": "scratched",
+  "fingerprint": "a8ff5b88cebe3ed4",
+  "lines": [
+   {
+    "sku": "LOOM-9",
+    "amount": 10.74
+   },
+   {
+    "sku": "CARD-5",
+    "amount": 1.76
+   }
+  ]
+ },
+ {
+  "id": "r-2",
+  "date": "2031-05-07",
+  "order": "o-1009",
+  "currency": "USD",
+  "amount": 20.0,
+  "reason": "late delivery",
+  "fingerprint": "bd553c4b7be11f70",
+  "lines": [
+   {
+    "sku": "PRESS-7",
+    "amount": 15.18
+   },
+   {
+    "sku": "MUG-01",
+    "amount": 4.82
+   }
+  ]
+ },
+ {
+  "id": "r-3",
+  "date": "2031-05-07",
+  "order": "o-1003",
+  "currency": "JPY",
+  "amount": 700.0,
+  "reason": "torn card",
+  "fingerprint": "587ee4c36db553b9",
+  "lines": [
+   {
+    "sku": "MUG-01",
+    "amount": 586.0
+   },
+   {
+    "sku": "CARD-5",
+    "amount": 114.0
+   }
+  ]
+ }
+]

@@ -1,0 +1,29 @@
+[
+ {
+  "id": "s-1",
+  "customer": "c-ada",
+  "plan": "plus",
+  "price": 32.5,
+  "hours": 12.5,
+  "started": "2030-01-10"
+ },
+ {
+  "id": "s-2",
+  "customer": "c-kei",
+  "plan": "basic",
+  "currency": "JPY",
+  "price": 2400,
+  "hours": 4.5,
+  "started": "2031-02-01"
+ },
+ {
+  "id": "s-3",
+  "customer": "c-moss",
+  "plan": "basic",
+  "currency": "USD",
+  "price": 18,
+  "hours": 4.5,
+  "started": "2031-03-15",
+  "credit": 3.25
+ }
+]
