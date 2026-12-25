@@ -1,0 +1,6 @@
+{
+  "family": "sandbox",
+  "summary": "`bwrap: Can't find source path` is a start-up race. The answer is one plain retry, not a sandbox bypass.",
+  "evidence": "About 310 events; 55 led to a needless sandbox bypass.",
+  "timeout": 120
+}

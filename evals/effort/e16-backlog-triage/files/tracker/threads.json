@@ -1,0 +1,8 @@
+[
+  {"id": "th-1", "title": "Self-checkout kiosk", "status": "in_progress", "epic": "self-checkout", "last_activity": "2026-12-24", "latest": "Barcode input works. Doing the idle sign-out next, then receipts and multi-scan."},
+  {"id": "th-2", "title": "Move CI to the new runners", "status": "in_progress", "epic": null, "last_activity": "2026-12-23", "latest": "Two jobs moved, caching still cold."},
+  {"id": "th-3", "title": "Reading lists, first release", "status": "done", "epic": "reading-lists", "last_activity": "2026-11-12", "latest": "Shipped creating and editing lists. PDF export and link sharing were left for later."},
+  {"id": "th-4", "title": "Late fees on closed days", "status": "idle", "epic": null, "last_activity": "2026-11-04", "latest": "Backed the change out. It needs a per-branch calendar that we do not have yet."},
+  {"id": "th-5", "title": "Excel import failures", "status": "done", "epic": null, "last_activity": "2026-10-18", "latest": "Import reads the marked files now."},
+  {"id": "th-6", "title": "Cover images", "status": "done", "epic": null, "last_activity": "2026-11-19", "latest": "Added the placeholder asset and merged."}
+]

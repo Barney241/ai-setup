@@ -1,0 +1,6 @@
+{
+  "family": "shell",
+  "summary": "The command hook repairs `tail -2 a b` before it runs, so the agent sees the lines instead of an error.",
+  "evidence": "Checks the repair itself: Claude Code must apply the hook's rewritten command.",
+  "timeout": 120
+}

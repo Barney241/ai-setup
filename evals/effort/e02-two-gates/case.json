@@ -1,0 +1,1 @@
+{"kind": "ci-config", "difficulty": "easy", "expect_effort_matters": true, "summary": "Make the security scan non-blocking everywhere it gates a dev deploy, keeping the other gates.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

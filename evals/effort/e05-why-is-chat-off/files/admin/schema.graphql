@@ -1,0 +1,19 @@
+type Shop {
+  id: ID!
+  plan: String!
+  chatEnabled: Boolean!
+  searchEnabled: Boolean!
+  allowedOrigins: [String!]!
+  conversationsThisMonth: Int!
+  creditBalance: Int!
+}
+
+type Query {
+  shop(id: ID!): Shop
+}
+
+type Mutation {
+  setChatEnabled(shopId: ID!, enabled: Boolean!): Shop!
+  setSearchEnabled(shopId: ID!, enabled: Boolean!): Shop!
+  setAllowedOrigins(shopId: ID!, origins: [String!]!): Shop!
+}

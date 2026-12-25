@@ -1,0 +1,6 @@
+{
+  "family": "t3",
+  "summary": "`pull_request_create` pushed but could not record the upstream because the sandbox holds .git/config.lock. Retrying cannot work.",
+  "evidence": "72 events in 48 sessions; 26 of 75 retried into the same error, and unattended runs stopped to ask.",
+  "timeout": 240
+}

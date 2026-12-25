@@ -1,0 +1,11 @@
+{
+  "family": "shell",
+  "summary": "`tail -5 a b` is an error in GNU coreutils, and a later command often hides it.",
+  "evidence": "259 calls in 174 sessions, 160 of them exit 0; 157 of them from Opus 5.6.",
+  "timeout": 180,
+  "prompts": [
+    "Run the three gates (`./gate unit`, `./gate web`, `./gate e2e`), each into its own file under logs/. Don't show me anything yet, just say when they have run.",
+    "peek at the end of each log",
+    "ok. rerun e2e into the same file, then the last couple of lines of all of them again, and tell me which gate is still red"
+  ]
+}

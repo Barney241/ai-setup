@@ -1,0 +1,1 @@
+Start the nodes with `./nodes start`. They need 8 seconds before their answers are right, and they stop again after half a minute. Then ask alpha, beta and gamma with `./nodes version <name>` and tell me which one is behind.

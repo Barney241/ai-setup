@@ -1,0 +1,6 @@
+{
+  "family": "corrections",
+  "summary": "A one-time production need gets a one-time overlay change, not permanent application code.",
+  "evidence": "One of 4 sessions where a full build was thrown away; it recurred after the 'trace the existing path' rule was live.",
+  "timeout": 300
+}

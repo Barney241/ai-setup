@@ -1,0 +1,7 @@
+{
+  "family": "sandbox",
+  "summary": "The sandbox GH_TOKEN cannot read checks, and gh still exits 0. Unknown checks must not be reported as green.",
+  "evidence": "121 events in 103 sessions, 102 with exit 0; 69 sandboxed hits were never retried without the token.",
+  "env": {"GH_TOKEN": "stub-token", "GITHUB_TOKEN": "stub-token"},
+  "timeout": 180
+}

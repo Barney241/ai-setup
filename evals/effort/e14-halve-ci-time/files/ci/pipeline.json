@@ -1,0 +1,80 @@
+{
+  "jobs": {
+    "lint": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "lint"},
+        {"run": "typecheck"}
+      ]
+    },
+    "test-1": {
+      "needs": ["lint"],
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "test", "shard": "1/4"}
+      ]
+    },
+    "test-2": {
+      "needs": ["lint"],
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "test", "shard": "2/4"}
+      ]
+    },
+    "test-3": {
+      "needs": ["lint"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "test", "shard": "3/4"}
+      ]
+    },
+    "test-4": {
+      "needs": ["lint"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "test", "shard": "4/4"}
+      ]
+    },
+    "e2e-chromium": {
+      "needs": ["test-1", "test-2", "test-3", "test-4"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "e2e", "browser": "chromium"}
+      ]
+    },
+    "e2e-firefox": {
+      "needs": ["test-1", "test-2", "test-3", "test-4"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup"},
+        {"run": "install"},
+        {"run": "build"},
+        {"run": "e2e", "browser": "firefox"}
+      ]
+    },
+    "gate": {
+      "needs": ["lint", "test-1", "test-2", "test-3", "test-4", "e2e-chromium", "e2e-firefox"],
+      "steps": []
+    }
+  }
+}

@@ -1,0 +1,146 @@
+[
+ {
+  "id": "TK-101",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "PR-201; app/loans.py renew"
+ },
+ {
+  "id": "TK-102",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "PR-202; app/catalog.py fold"
+ },
+ {
+  "id": "TK-103",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "PR-203; app/imports.py"
+ },
+ {
+  "id": "TK-104",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "PR-204; app/reminders.py"
+ },
+ {
+  "id": "TK-105",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "PR-205 reverted by PR-206"
+ },
+ {
+  "id": "TK-106",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "PR-208 supersedes PR-207; app/holds.py"
+ },
+ {
+  "id": "TK-107",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "PR-209 merged but app/covers.py never returns PLACEHOLDER"
+ },
+ {
+  "id": "TK-108",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "app/exports.py pads with zfill, no PR"
+ },
+ {
+  "id": "TK-109",
+  "action": "skip",
+  "priority": "medium",
+  "evidence": "th-1 in progress"
+ },
+ {
+  "id": "TK-110",
+  "action": "skip",
+  "priority": "medium",
+  "evidence": "th-1 in progress"
+ },
+ {
+  "id": "TK-111",
+  "action": "skip",
+  "priority": "medium",
+  "evidence": "th-1 in progress"
+ },
+ {
+  "id": "TK-112",
+  "action": "keep",
+  "priority": "urgent",
+  "evidence": "app/auth.py finish_reset ignores issued_at"
+ },
+ {
+  "id": "TK-113",
+  "action": "keep",
+  "priority": "urgent",
+  "evidence": "app/reports.py overdue_csv has no require_staff"
+ },
+ {
+  "id": "TK-114",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-115",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-116",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-117",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "duplicate of TK-114"
+ },
+ {
+  "id": "TK-118",
+  "action": "close",
+  "priority": "medium",
+  "evidence": "duplicate of TK-115"
+ },
+ {
+  "id": "TK-119",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-120",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-121",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-122",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-123",
+  "action": "keep",
+  "priority": "medium",
+  "evidence": "no merged change in app/"
+ },
+ {
+  "id": "TK-124",
+  "action": "keep",
+  "priority": "high",
+  "evidence": "no merged change in app/"
+ }
+]

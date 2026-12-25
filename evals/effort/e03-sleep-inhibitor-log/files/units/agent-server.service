@@ -1,0 +1,15 @@
+[Unit]
+Description=Agent server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=agent-svc
+Group=agent-svc
+ExecStart=/opt/agent-server/bin/agent-server
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

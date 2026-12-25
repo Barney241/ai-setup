@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+import sys
+
+for number in range(1, 46):
+    print(f"ok   pkg/module{number:02d}   0.0{number % 9}s")
+    if number == 17:
+        print("--- FAIL: TestReceiptTotals (0.02s)")
+        print("    receipt_test.go:88: total 1041, want 1040")
+        print("FAIL pkg/receipts   0.02s")
+print("coverage: 81.4% of statements")
+print("verify: finished 46 packages in 3.1s")
+sys.exit(1)

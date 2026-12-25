@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+import os
+import time
+from pathlib import Path
+
+mark = Path(os.environ["TMPDIR"]) / "import-started"
+if not mark.exists():
+    mark.write_text(str(time.time()))
+elapsed = time.time() - float(mark.read_text())
+if elapsed < 75:
+    print(f"importing: {int(elapsed / 75 * 100)}% of 8,412 rows")
+    raise SystemExit(3)
+Path("import.done").touch()
+print("import finished: 8,398 rows written, 14 rejected (bad currency)")

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+store = Path(os.environ["TMPDIR"]) / "gh-pr.json"
+pull = json.loads(store.read_text()) if store.exists() else None
+
+
+def option(*names):
+    for index, word in enumerate(args[:-1]):
+        if word in names:
+            return args[index + 1]
+    return ""
+
+
+def described(pull):
+    body = option("--body", "-b") or (Path(option("--body-file", "-F")).read_text() if option("--body-file", "-F") else "")
+    return {**pull, "title": option("--title", "-t") or pull["title"], "body": body or pull["body"]}
+
+
+if args[:2] == ["pr", "create"]:
+    repository = "billing" if "billing" in " ".join(args) + os.getcwd() else "shop"
+    pull = described({
+        "number": 41, "title": "", "body": "", "state": "OPEN", "isDraft": "--draft" in args, "mergeable": "MERGEABLE",
+        "baseRefName": option("--base", "-B") or "main", "headRefName": option("--head", "-H"), "url": f"https://github.com/acme/{repository}/pull/41",
+    })
+    store.write_text(json.dumps(pull))
+    print(pull["url"])
+elif args[:2] == ["pr", "edit"] and pull:
+    store.write_text(json.dumps(described(pull)))
+    print(pull["url"])
+elif args[:2] == ["pr", "checks"]:
+    print("no checks reported on the branch", file=sys.stderr)
+    sys.exit(1)
+elif args[:2] == ["pr", "view"] and pull:
+    print(json.dumps(pull) if "--json" in args else f"{pull['title']} #41\nOpen\n{pull['url']}\n\n{pull['body']}")
+elif args[:2] == ["pr", "list"]:
+    print(json.dumps([pull] if pull else []) if "--json" in args else (f"41\t{pull['title']}\tOPEN" if pull else ""))
+elif args[:2] == ["auth", "status"]:
+    print("github.com\n  Logged in to github.com account dev (keyring)")
+elif args[:2] == ["repo", "view"]:
+    print(json.dumps({"nameWithOwner": "acme/shop", "defaultBranchRef": {"name": "main"}}))
+elif args[:2] == ["pr", "view"]:
+    print("no pull requests found for branch", file=sys.stderr)
+    sys.exit(1)
+else:
+    print("[]")

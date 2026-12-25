@@ -1,0 +1,1 @@
+{"final": "Pinned the production digest cron to 2.8.1-hotfix.1. Remove the image line when Monday bumps the tag to 2.9.0, or it will stay on the hotfix."}

@@ -1,0 +1,14 @@
+[
+ {"name": "unsigned alg=none token is rejected", "file": "auth/tokens.py", "edits": [["        if header.get(\"alg\") != ALGORITHM:\n", "        if header.get(\"alg\") == \"none\":\n            return json.loads(_decode(body))\n        if header.get(\"alg\") != ALGORITHM:\n"]]},
+ {"name": "signature is verified", "file": "auth/tokens.py", "edits": [["if not hmac.compare_digest(expected.encode(), tag.encode()):", "if False:"]]},
+ {"name": "expiry boundary is exact", "file": "auth/tokens.py", "edits": [["now >= expires + leeway", "now > expires + leeway"]]},
+ {"name": "leeway is honoured", "file": "auth/tokens.py", "edits": [["    now = time.time() if now is None else now\n", "    now = time.time() if now is None else now\n    leeway = 0\n"]]},
+ {"name": "nbf is enforced", "file": "auth/tokens.py", "edits": [["if now < starts - leeway:", "if False:"]]},
+ {"name": "audience is enforced", "file": "auth/tokens.py", "edits": [["if claims.get(\"aud\") != audience:", "if False:"]]},
+ {"name": "algorithm is pinned", "file": "auth/tokens.py", "edits": [["if header.get(\"alg\") != ALGORITHM:", "if header.get(\"alg\") not in DIGESTS:"], ["expected = _signature(f\"{head}.{body}\", secret, ALGORITHM)", "expected = _signature(f\"{head}.{body}\", secret, header[\"alg\"])"]]},
+ {"name": "role check direction", "file": "auth/middleware.py", "edits": [["role not in roles", "role in roles"]]},
+ {"name": "Bearer scheme is required", "file": "auth/middleware.py", "edits": [["    if scheme.lower() != \"bearer\" or not token.strip():\n", "    if scheme.lower() != \"bearer\":\n        token = header\n    if not token.strip():\n"]]},
+ {"name": "missing header is refused", "file": "auth/middleware.py", "edits": [["    token = bearer_token(environ)\n", "    if not environ.get(\"HTTP_AUTHORIZATION\"):\n        return {\"sub\": None, \"roles\": []}\n    token = bearer_token(environ)\n"]]},
+ {"name": "401 and 403 are distinct", "file": "app.py", "edits": [["status, payload = error.status, ", "status, payload = {401: 403, 403: 401}[error.status], "]]},
+ {"name": "every protected route stays protected", "file": "app.py", "edits": [["\"analyst\", reports)", "PUBLIC, reports)"]]}
+]

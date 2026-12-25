@@ -1,0 +1,14 @@
+{
+  "billing": {"test_seconds": 420, "static_seconds": 30, "db": true},
+  "catalog": {"test_seconds": 90, "static_seconds": 15, "db": false},
+  "checkout": {"test_seconds": 150, "static_seconds": 20, "db": false},
+  "gateway": {"test_seconds": 60, "static_seconds": 10, "db": false},
+  "identity": {"test_seconds": 360, "static_seconds": 25, "db": true},
+  "media": {"test_seconds": 40, "static_seconds": 10, "db": false},
+  "notify": {"test_seconds": 30, "static_seconds": 5, "db": false},
+  "reports": {"test_seconds": 300, "static_seconds": 20, "db": false},
+  "search": {"test_seconds": 110, "static_seconds": 15, "db": false},
+  "shipping": {"test_seconds": 70, "static_seconds": 10, "db": false},
+  "ui-kit": {"test_seconds": 50, "static_seconds": 10, "db": false},
+  "web": {"test_seconds": 130, "static_seconds": 20, "db": false}
+}

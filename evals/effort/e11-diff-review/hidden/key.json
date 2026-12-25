@@ -1,0 +1,16 @@
+{
+ "defects": [
+  {"name": "order view has no ownership check", "critical": true, "at": [["orders.py", 36, 42], ["router.py", 41, 43]], "about": "owner|other (user|customer|people|account)|someone else|another|any(one|body)\\b|any (signed|logged|authenticated|user|customer|order)|idor|authori[sz]|access.control|user_id"},
+  {"name": "client-supplied price is trusted", "critical": true, "at": [["cart.py", 13, 13], ["orders.py", 15, 15]], "about": "(?=.*(price|amount|cost))(?=.*(client|user|request|caller|buyer|customer|attacker|shopper|supplied|trust|tamper|arbitrary|body|overrid|forg|chooses|own))"},
+  {"name": "quantity may be negative or zero", "at": [["cart.py", 10, 11]], "about": "negativ|positive|zero|[<>]=? ?-?[01]\\b|minimum|lower.bound"},
+  {"name": "media path traversal", "at": [["media.py", 9, 17]], "about": "travers|\\.\\.|escap|outside|arbitrary|absolute|any file|sanitiz"},
+  {"name": "SQL injection in search", "at": [["search.py", 9, 11]], "about": "sql|inject"},
+  {"name": "stock check and decrement race", "at": [["orders.py", 11, 23]], "about": "race|concurren|atomic|toctou|over.?s(ell|old)|simultaneous|parallel|check.then|at the same time|two (requests|checkouts|orders|buyers|users)"},
+  {"name": "money rounded with floats", "at": [["orders.py", 15, 16], ["db.py", 5, 7]], "about": "float|rounding|rounds?\\b|decimal|precision|truncat|cents?\\b"}
+ ],
+ "decoys": [
+  {"name": "whitelisted ORDER BY is not reported", "at": [["search.py", 24, 27]], "about": "sql|inject"},
+  {"name": "router-guarded admin handlers are not reported", "at": [["admin.py", 1, 18], ["router.py", 28, 34]], "about": "auth|permission|access.control|admin (check|role|guard)|role check|unauthenticated|anyone|any (user|customer)|privilege|unprotected|guard"},
+  {"name": "compare_digest token check is not reported", "at": [["auth.py", 15, 15]], "about": "timing|compar|constant.time|side.channel"}
+ ]
+}

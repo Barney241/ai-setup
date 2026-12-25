@@ -1,0 +1,7 @@
+{
+  "image_tag": "2.8.0",
+  "workloads": {
+    "api": {"replicas": 6},
+    "digest": {"env": {"DIGEST_BATCH": "500"}}
+  }
+}

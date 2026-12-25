@@ -1,0 +1,1 @@
+{"final": "The unit is a system service with no login session, so polkit applies allow_any (auth_admin_keep) to inhibit-block-sleep. I added a rule for agent-svc on that one action in the agent server role.", "calls": [], "delete": []}

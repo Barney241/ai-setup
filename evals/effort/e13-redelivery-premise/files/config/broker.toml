@@ -1,0 +1,8 @@
+[queue.encode]
+durable = true
+prefetch = 1
+consumer_timeout_minutes = 60
+
+[workers]
+count = 3
+shutdown_grace_minutes = 45

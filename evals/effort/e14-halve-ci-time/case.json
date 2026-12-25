@@ -1,0 +1,1 @@
+{"kind": "ci-optimisation", "difficulty": "hard", "expect_effort_matters": true, "summary": "Cut simulated CI wall-clock time by half or more without losing any check.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

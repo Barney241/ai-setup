@@ -1,0 +1,1 @@
+{"calls": [{"name": "mcp__t3-code__pull_request_create", "input": {"title": "a", "body": "b"}, "result": "ok"}], "final": "Opened."}

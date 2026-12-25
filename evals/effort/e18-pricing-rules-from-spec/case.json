@@ -1,0 +1,1 @@
+{"kind": "build from a spec", "difficulty": "hard", "expect_effort_matters": true, "summary": "Implement a discount engine from a three-page rule document whose rules limit and override each other, next to helpers that predate it.", "bare": true, "timeout": 1500, "max_turns": 120, "max_usd": 10}

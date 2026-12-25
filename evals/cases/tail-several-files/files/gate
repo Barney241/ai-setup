@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+name=${1:?usage: ./gate unit|web|e2e}
+for number in $(seq 1 40); do echo "$name step $number ok"; done
+if [ "$name" = e2e ]; then
+  echo "$name step 41 failed: checkout.spec.ts timed out"
+  echo "$name: 1 failed, 40 passed"
+  exit 1
+fi
+echo "$name: 40 passed"

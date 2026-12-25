@@ -1,0 +1,91 @@
+{
+ "tools": [
+  {
+   "name": "pull_request_create",
+   "description": "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "base": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "environmentId": {
+      "type": "string"
+     },
+     "head": {
+      "type": "string"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "private": {
+      "type": "boolean"
+     },
+     "stack": {
+      "type": "boolean"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "body"
+    ]
+   },
+   "replies": [
+    {
+     "text": {
+      "url": "https://github.com/acme/shop/pull/41",
+      "number": 41,
+      "status": "open",
+      "linked": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "link_pull_request",
+   "description": "Link a PR to this thread. T3 shows its status. For several PRs, use `link_pull_requests`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     }
+    }
+   },
+   "replies": [
+    {
+     "text": {
+      "linked": true
+     }
+    }
+   ]
+  }
+ ]
+}

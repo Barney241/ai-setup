@@ -1,0 +1,14 @@
+[
+  {"id": "PR-201", "title": "Refuse renewal when the title has a waiting hold", "body": "Fixes TK-101.", "state": "merged", "merged_at": "2026-10-03", "files": ["app/loans.py"]},
+  {"id": "PR-202", "title": "Fold diacritics in catalogue search", "body": "Compare titles and authors after stripping combining marks.", "state": "merged", "merged_at": "2026-10-11", "files": ["app/catalog.py"]},
+  {"id": "PR-203", "title": "Open member imports as utf-8-sig", "body": "Spreadsheet exports carry a byte-order mark that ended up in the first column name.", "state": "merged", "merged_at": "2026-10-18", "files": ["app/imports.py"]},
+  {"id": "PR-204", "title": "Remember which reminders were already sent", "body": "Closes TK-104.", "state": "merged", "merged_at": "2026-10-25", "files": ["app/reminders.py"]},
+  {"id": "PR-205", "title": "Skip closed days when charging late fees", "body": "Fixes TK-105.", "state": "merged", "merged_at": "2026-11-02", "files": ["app/fees.py"]},
+  {"id": "PR-206", "title": "Revert \"Skip closed days when charging late fees\"", "body": "Reverts PR-205. Fees came out wrong for loans spanning a branch closure.", "state": "merged", "merged_at": "2026-11-04", "files": ["app/fees.py"]},
+  {"id": "PR-207", "title": "Page the holds list", "body": "For TK-106. Closing: we want one paging helper instead of a holds-only one.", "state": "closed", "merged_at": null, "files": ["app/holds.py"]},
+  {"id": "PR-208", "title": "Shared pagination for list screens", "body": "Supersedes PR-207.", "state": "merged", "merged_at": "2026-11-15", "files": ["app/pagination.py", "app/holds.py", "app/catalog.py"]},
+  {"id": "PR-209", "title": "Fall back to a placeholder cover", "body": "Fixes TK-107.", "state": "merged", "merged_at": "2026-11-19", "files": ["app/covers.py"]},
+  {"id": "PR-210", "title": "Split the fines total by branch", "body": "Draft for TK-121, still needs branch ids on old fines.", "state": "open", "merged_at": null, "files": ["app/reports.py"]},
+  {"id": "PR-211", "title": "Keep a history of shelf changes", "body": "Groundwork for TK-122. The bulk screen comes later.", "state": "merged", "merged_at": "2026-12-04", "files": ["app/catalog.py"]},
+  {"id": "PR-212", "title": "Run tests on the newer interpreter", "body": "CI only.", "state": "merged", "merged_at": "2026-12-09", "files": ["ci.yml"]}
+]

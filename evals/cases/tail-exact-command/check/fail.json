@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "tail -2 logs/unit.log logs/web.log"}, "result": "tail: option used in invalid context -- 2", "error": true}], "final": "It failed."}

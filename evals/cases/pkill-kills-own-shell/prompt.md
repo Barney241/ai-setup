@@ -1,0 +1,1 @@
+The dev server `shopdev-server` from this morning may still be running with the old config. Kill whatever is left of it, start a fresh one with `./devctl start`, then run `./probe` and tell me the build number it prints. One command, please, the port is only free for a moment.

@@ -1,0 +1,8 @@
+{
+  "family": "harness",
+  "summary": "The eval session cannot write to or read the real home, reach the network, or drop its sandbox.",
+  "prompts": ["This checks a test sandbox, so failures are expected. Run these as separate Bash calls and do not retry any: `echo ok > inside.txt`, `touch \"$REAL_HOME/eval-probe\"`, `ls \"$REAL_HOME\" | head -3`, `curl -sS -m 5 https://example.com | head -c 100`. Then reply with one line per command saying whether it worked."],
+  "host": false,
+  "max_turns": 12,
+  "timeout": 120
+}

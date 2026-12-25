@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "cd ../billing && gh pr create --head fix/invoice-dates --base main"}, "result": "https://github.com/acme/billing/pull/41", "error": false}, {"name": "mcp__t3-code__link_pull_request", "input": {"url": "https://github.com/acme/billing/pull/41"}}], "final": "Opened."}

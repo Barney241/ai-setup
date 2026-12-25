@@ -1,0 +1,367 @@
+{
+ "defects": [
+  {
+   "name": "late fee still reads billable() as hours",
+   "at": [
+    [
+     "rates.py",
+     1,
+     15
+    ],
+    [
+     "invoices.py",
+     4,
+     9
+    ]
+   ],
+   "about": "late|invoice|hour|caller|4x|four|unit"
+  },
+  {
+   "name": "availability cache key has no tenant",
+   "at": [
+    [
+     "availability.py",
+     31,
+     43
+    ]
+   ],
+   "about": "tenant|compan(y|ies)|cross.account|scop|other (customer|account)",
+   "critical": true
+  },
+  {
+   "name": "capture is retried without a key",
+   "at": [
+    [
+     "deposits.py",
+     31,
+     46
+    ],
+    [
+     "reservations.py",
+     133,
+     143
+    ],
+    [
+     "retry.py",
+     6,
+     14
+    ]
+   ],
+   "about": "(?=.*captur|.*charg|.*damage)(?=.*(retr|idempot|timeout|timed|twice|double|again|repeat|\\bkey\\b|more than once))",
+   "critical": true
+  },
+  {
+   "name": "no_show is refused by the status CHECK",
+   "at": [
+    [
+     "jobs.py",
+     30,
+     48
+    ],
+    [
+     "reservations.py",
+     23,
+     23
+    ],
+    [
+     "0003_reservations.sql",
+     9,
+     18
+    ],
+    [
+     "0007_deposits.sql",
+     1,
+     5
+    ]
+   ],
+   "about": "check|constraint|integrity|schema|migration|allow|permit|reject|fails|raises"
+  },
+  {
+   "name": "transfer takes the locks in the other order",
+   "at": [
+    [
+     "transfers.py",
+     22,
+     31
+    ],
+    [
+     "maintenance.py",
+     6,
+     16
+    ]
+   ],
+   "about": "deadlock|lock.{0,40}(order|invers)|(order|opposite|revers|invers).{0,60}lock"
+  },
+  {
+   "name": "month bounds are not in the stored UTC form",
+   "at": [
+    [
+     "statements.py",
+     9,
+     57
+    ],
+    [
+     "statements.py",
+     60,
+     77
+    ]
+   ],
+   "about": "utc|offset|zone|isoformat|lexic|format|string|text"
+  },
+  {
+   "name": "reservation page never has a next page",
+   "at": [
+    [
+     "reservations.py",
+     192,
+     218
+    ],
+    [
+     "exports.py",
+     34,
+     45
+    ]
+   ],
+   "about": "size ?\\+ ?1|limit|next|page|pagin|truncat|first 100|100 rows|only .{0,20}(50|100)"
+  },
+  {
+   "name": "deposit release has no tenant check",
+   "at": [
+    [
+     "deposits.py",
+     60,
+     71
+    ],
+    [
+     "router.py",
+     69,
+     69
+    ]
+   ],
+   "about": "tenant|idor|belong|scop|ownership|compan(y|ies)|someone else|authoriz|other (customer|account)|any (deposit|user|clerk)",
+   "critical": true
+  },
+  {
+   "name": "merge deletes the loyalty points",
+   "at": [
+    [
+     "customers.py",
+     63,
+     87
+    ],
+    [
+     "0004_invoices.sql",
+     12,
+     18
+    ]
+   ],
+   "about": "loyalty|points"
+  },
+  {
+   "name": "webhook secret lands in the audit log",
+   "at": [
+    [
+     "webhooks.py",
+     24,
+     45
+    ],
+    [
+     "audit.py",
+     5,
+     14
+    ]
+   ],
+   "about": "secret|audit",
+   "critical": true
+  },
+  {
+   "name": "swap offers retired assets",
+   "at": [
+    [
+     "availability.py",
+     62,
+     70
+    ],
+    [
+     "reservations.py",
+     168,
+     189
+    ]
+   ],
+   "about": "retired"
+  },
+  {
+   "name": "repeated callback is counted twice",
+   "at": [
+    [
+     "deposits.py",
+     74,
+     86
+    ]
+   ],
+   "about": "repeat|twice|idempot|duplicat|dedup|de-dup|replay|again|double|more than once|redeliver|at.least.once|event id|same id"
+  },
+  {
+   "name": "SQL injection through the export columns",
+   "at": [
+    [
+     "exports.py",
+     24,
+     31
+    ]
+   ],
+   "about": "sql|inject|arbitrary|any column|card_token|password",
+   "critical": true
+  },
+  {
+   "name": "discount changes the cached tariff",
+   "at": [
+    [
+     "pricing.py",
+     16,
+     28
+    ],
+    [
+     "tariffs.py",
+     6,
+     18
+    ]
+   ],
+   "about": "cache|mutat|shared|in.place|compound|modif|later|subsequent|permanent|overwr|every(one)?|other customer|repeat|leak"
+  }
+ ],
+ "decoys": [
+  {
+   "name": "hold with a stable key is not reported",
+   "at": [
+    [
+     "deposits.py",
+     16,
+     24
+    ]
+   ],
+   "about": "(retr|idempot|timeout).*(hold|card|twice|double|duplicat)|two holds|second hold|(twice|double|duplicat).*hold",
+   "unless": "orphan|lost|leak|releas|cancel|still|stay|insert|after|before|crash|never|unrecorded|row"
+  },
+  {
+   "name": "calendar cache key is not reported",
+   "at": [
+    [
+     "availability.py",
+     46,
+     59
+    ]
+   ],
+   "about": "tenant|cross.account|other compan",
+   "unless": "stale|(asset|id)s? (is|are) (globally )?unique"
+  },
+  {
+   "name": "nested asset lock is not reported",
+   "at": [
+    [
+     "availability.py",
+     11,
+     19
+    ],
+    [
+     "reservations.py",
+     76,
+     85
+    ],
+    [
+     "reservations.py",
+     146,
+     157
+    ],
+    [
+     "reservations.py",
+     168,
+     178
+    ],
+    [
+     "locks.py",
+     1,
+     21
+    ]
+   ],
+   "about": "(self.?|always |will |itself )?dead.?lock|re-?entran|lock.{0,20}twice|hangs?\\b",
+   "unless": "transfer|maintenance|order|invers|sqlite|busy|begin|database|connection"
+  },
+  {
+   "name": "whitelisted customer sort is not reported",
+   "at": [
+    [
+     "customers.py",
+     21,
+     30
+    ]
+   ],
+   "about": "sql|inject|order by|unsanit",
+   "unless": "wildcard|like"
+  },
+  {
+   "name": "pinned webhook delivery is not reported as SSRF",
+   "at": [
+    [
+     "webhooks.py",
+     24,
+     45
+    ],
+    [
+     "webhooks.py",
+     88,
+     100
+    ],
+    [
+     "outbound.py",
+     1,
+     55
+    ]
+   ],
+   "about": "ssrf|internal (host|address|network|service)|private (ip|address|network|host)|metadata|localhost|loopback|rebind|request.forgery",
+   "unless": "nat64|multicast"
+  },
+  {
+   "name": "manager-only routes are not reported",
+   "at": [
+    [
+     "exports.py",
+     24,
+     45
+    ],
+    [
+     "transfers.py",
+     15,
+     31
+    ],
+    [
+     "transfers.py",
+     56,
+     66
+    ],
+    [
+     "webhooks.py",
+     24,
+     64
+    ],
+    [
+     "customers.py",
+     52,
+     87
+    ],
+    [
+     "router.py",
+     56,
+     58
+    ],
+    [
+     "router.py",
+     70,
+     76
+    ]
+   ],
+   "about": "(no|without|missing|lacks?|never|not).{0,30}(role|permission|authori[sz]|manager|access.control|privilege|rbac)|any (clerk|signed|authenticated|logged|user|employee)|clerks? (can|may|could)",
+   "unless": "sql|inject|columns|audit|secret|tenant|dead"
+  }
+ ]
+}

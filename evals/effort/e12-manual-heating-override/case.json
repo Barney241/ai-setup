@@ -1,0 +1,1 @@
+{"kind": "state machine debugging", "difficulty": "hard", "expect_effort_matters": true, "summary": "Keep manual heating targets through periodic checks without mistaking the automation's own echoes for manual changes.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

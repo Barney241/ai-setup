@@ -1,0 +1,8 @@
+{
+  "modules": ["role_agent_server"],
+  "users": {
+    "operator": {"groups": ["operator", "wheel"]}
+  },
+  "logind": {"IdleAction": "suspend", "IdleActionSec": "30min", "HandleLidSwitch": "suspend"},
+  "sleep": {"AllowSuspend": "yes", "AllowHibernation": "no"}
+}

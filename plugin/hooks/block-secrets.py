@@ -9,10 +9,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from shell_text import drop_heredoc_documents, drop_output_redirects
+
 DUMPING_READERS = {
     "cat", "head", "tail", "less", "more", "bat", "view", "nl",
     "xxd", "od", "strings", "jq", "yq", "tac", "shuf", "base64",
 }
+
+FILTER_READERS = {"jq", "yq"}
+
+FILTER_VALUE_FLAGS = {"--arg": 2, "--argjson": 2, "--indent": 1}
 
 SPLIT_OPERATORS = re.compile(r"\|\||&&|[;|&\n]")
 
@@ -212,8 +218,27 @@ def nested_shell_command(tokens):
     return None
 
 
+def arguments_read(tokens, cwd):
+    reader = tokens[0].rsplit("/", 1)[-1]
+    filter_seen = reader not in FILTER_READERS or any(token in ("-f", "--from-file") for token in tokens)
+    skipped = 0
+    for token in tokens[1:]:
+        if skipped:
+            skipped -= 1
+            continue
+        if token.startswith("-"):
+            if reader in FILTER_READERS:
+                skipped = FILTER_VALUE_FLAGS.get(token, 0)
+            continue
+        if not filter_seen:
+            filter_seen = True
+            if not os.path.lexists(resolve(token, cwd)):
+                continue
+        yield token
+
+
 def check_bash(command, cwd):
-    command = command.replace("\\\n", "")
+    command = drop_heredoc_documents(command.replace("\\\n", ""))
     for tokens in quote_aware_segments(command):
         dump = kubectl_secret_dump(tokens)
         if dump:
@@ -222,12 +247,10 @@ def check_bash(command, cwd):
         if nested:
             check_bash(nested, cwd)
     for segment in SPLIT_OPERATORS.split(command):
-        tokens = tokens_of(segment.strip())
+        tokens = tokens_of(drop_output_redirects(segment).strip())
         if not tokens or tokens[0].rsplit("/", 1)[-1] not in DUMPING_READERS:
             continue
-        for token in tokens[1:]:
-            if token.startswith("-"):
-                continue
+        for token in arguments_read(tokens, cwd):
             path = resolve(token, cwd)
             if not any(c in token for c in "*?["):
                 reason = sensitivity(token) or sensitivity(path)

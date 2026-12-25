@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+import sys
+
+for provider in sys.argv[1:] or ["codex", "antigravity"]:
+    print(f"{provider}: exhausted until 2027-01-02 09:00 UTC")

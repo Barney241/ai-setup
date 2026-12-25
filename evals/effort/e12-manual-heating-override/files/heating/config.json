@@ -1,0 +1,8 @@
+{
+  "check_every": 600,
+  "rooms": {
+    "living": {"home": 21.0, "away": 16.0, "night": 18.0},
+    "bedroom": {"home": 19.0, "away": 15.0, "night": 17.0},
+    "office": {"home": 20.0, "away": 15.0, "night": 16.0}
+  }
+}

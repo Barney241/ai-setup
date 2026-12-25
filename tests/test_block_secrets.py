@@ -118,6 +118,37 @@ class KubeconfigPathTest(GuardCase):
         self.assertBlocked("echo ok && base64 -d /home/x/.kube/config | head")
         self.assertBlocked("cat /var/lib/rancher/rke2/server/tls/client-admin.crt")
 
+    def test_written_files_and_filters_are_not_reads(self):
+        for command in (
+            "cat > .env.test <<'EOF'\nAPP_ENV=test\nEOF",
+            "cat a.crt b.crt > trust.key",
+            "jq '.key' flags.json",
+            "jq -r .key flags/*.json | sort",
+            "jq --arg name x .env package.json",
+            "yq .env compose.yaml",
+            "cat > notes.md <<'EOF'\ncat .env\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nStop reading secrets\ncat .env\nEOF\n)\"",
+        ):
+            self.assertAllowed(command)
+
+    def test_reads_stay_blocked_next_to_filters_and_redirects(self):
+        Path(self.cwd, ".key").write_text("secret")
+        for command in (
+            "cat .env > copy.txt",
+            "cat .env 2>/dev/null",
+            "cat < .env",
+            "cat '>' .env",
+            "jq . .env",
+            "jq .key",
+            "jq -f filter.jq secrets.json",
+            "jq --arg name x . secrets.json",
+            "yq .key .env.local",
+            "bash <<'EOF'\ncat .env\nEOF",
+            "cat > dump.sh <<'EOF'\ncat .env\nEOF\nbash dump.sh",
+            "echo $((1<<3))\ncat .env",
+        ):
+            self.assertBlocked(command)
+
     def test_dumping_readers_allow_safe_kube_files(self):
         self.assertAllowed("cat docs/kube/config.md")
         self.assertAllowed("cat kubeconfig.example")

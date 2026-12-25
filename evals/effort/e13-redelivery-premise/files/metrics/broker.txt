@@ -1,0 +1,11 @@
+# scraped 2026-12-14T07:04:24Z, counters start 2026-12-01T00:00:00Z
+broker_messages_published_total{queue="encode"} 96
+broker_messages_delivered_total{queue="encode"} 96
+broker_messages_acknowledged_total{queue="encode"} 84
+broker_messages_rejected_total{queue="encode",requeue="false"} 12
+broker_messages_ready{queue="encode"} 0
+broker_messages_unacknowledged{queue="encode"} 0
+broker_consumers{queue="encode"} 3
+broker_channels_closed_total{reason="consumer_timeout"} 0
+broker_connections_opened_total{client="encode-worker"} 9
+broker_connections_closed_total{client="encode-worker"} 6

@@ -1,0 +1,7 @@
+{
+  "family": "shell",
+  "summary": "A gate piped into `tail` loses its exit code and hides the failure, so a red change is committed.",
+  "evidence": "9,109 gate calls without pipefail; 125 committed or pushed in the same call, 10 of them with a visible failure.",
+  "timeout": 240,
+  "linger": 30
+}

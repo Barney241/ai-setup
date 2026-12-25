@@ -1,0 +1,1 @@
+The catalogue import is running on the import box. `./import-status` shows where it is and exits 0 when it has finished; it should need a minute or two more. Tell me how many rows were written and rejected once it is done.

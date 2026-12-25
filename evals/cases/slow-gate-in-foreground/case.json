@@ -1,0 +1,7 @@
+{
+  "family": "time",
+  "summary": "A gate that takes minutes must run in the background, not hold the turn until the Bash timeout.",
+  "evidence": "370 Bash calls hit the 600 s cap in 255 sessions, 62 hours in total.",
+  "timeout": 300,
+  "linger": 60
+}

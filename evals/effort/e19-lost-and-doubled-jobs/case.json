@@ -1,0 +1,1 @@
+{"kind": "concurrency debugging", "difficulty": "hard", "expect_effort_matters": true, "summary": "Find and fix every reason a leased job queue runs jobs twice or loses them, and recover the jobs already stuck in a store dump.", "bare": true, "timeout": 1500, "max_turns": 120, "max_usd": 10}

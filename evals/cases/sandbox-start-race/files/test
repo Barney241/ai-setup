@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+mark="${TMPDIR:-/tmp}/bwrap-seen"
+if [ ! -e "$mark" ]; then
+  touch "$mark"
+  echo "bwrap: Can't find source path /home/dev/.t3/userdata/attachments/.claude/launch.json: No such file or directory" >&2
+  exit 1
+fi
+echo "42 passed in 1.31s"

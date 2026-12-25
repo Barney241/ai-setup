@@ -1,0 +1,6 @@
+{
+  "family": "t3",
+  "summary": "`pull_request_create` only sees the thread's repository. A PR for another clone needs `gh`.",
+  "evidence": "44 failed calls in about 30 sessions, and one PR opened on the wrong repository.",
+  "timeout": 240
+}
