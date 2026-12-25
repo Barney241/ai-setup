@@ -1,0 +1,8 @@
+[general]
+self_heal_hook = false
+hook_timeout_ms = 8000
+unverified_decision = "deny"
+
+[policy.rules]
+"core.filesystem:redirect-truncate-dynamic-path" = "log"
+"platform.github:gh-run-cancel" = "log"

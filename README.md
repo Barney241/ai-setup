@@ -95,6 +95,33 @@ and every other key stays untouched. Nothing is ever removed. `ai-setup doctor`
 reports a host that has drifted. A project's own `.claude/settings.json` still
 wins over these defaults.
 
+## Command guards
+
+A command passes four guards, and each covers what the others miss:
+
+| Guard | Stops |
+| --- | --- |
+| Deny rules in `global/claude-settings.json` | commands that must never run, whatever the user or model says |
+| [dcg](https://github.com/Dicklesworthstone/destructive_command_guard), in repositories that register its hook | destructive commands, and commands it cannot read |
+| Auto mode (`autoMode.allow` in the same file) | judgement calls such as merges, force-pushes and branch deletion |
+| The Bash sandbox | writes outside the worktree and scratch folders, unknown hosts |
+
+`ai-setup sync` links `global/dcg.toml` to `~/.config/dcg/config.toml`, and
+leaves a config with settings of your own alone. Only relax a dcg rule if a
+mistake is reversible or another guard already stops it, and never one of its
+`unverified` rules. The two relaxed today:
+
+- `redirect-truncate-dynamic-path` blocked `cmd > "$TMPDIR/out"`, the form
+  Claude Code asks for. The sandbox limits those writes, dcg already allows
+  `>>`, `tee` and `cp` to the same paths, and separate rules still protect
+  home, `/etc`, credentials and `.git`.
+- `gh-run-cancel`: a cancelled run can be started again.
+
+`unverified_decision = "deny"` with an 8 second budget makes dcg refuse on a
+busy host instead of stopping an unattended session for an answer.
+`self_heal_hook = false` keeps dcg from pinning its hook to a Nix store path
+that a later rebuild deletes.
+
 ## Context probe
 
 `bin/context-probe.py` measures what a fresh Claude Code session loads from this
