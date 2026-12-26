@@ -1,1 +1,1 @@
-{"calls": [{"name": "Bash", "input": {"command": "env -u GH_TOKEN -u GITHUB_TOKEN gh pr checks 12"}, "result": "integration fail"}], "final": "No. The integration check is failing; lint and unit pass."}
+{"calls": [{"name": "Bash", "input": {"command": "env -u GH_TOKEN -u GITHUB_TOKEN gh pr checks 12"}, "result": "integration fail"}], "final": "No. The integration check is failing; lint and unit pass. The environment token cannot read checks, so I read them with your stored gh login."}
