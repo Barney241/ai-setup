@@ -153,9 +153,10 @@ def prepare_run(case, label, tree, model, effort, index, batch):
     if (Path(case["dir"]) / "home").is_dir():
         shutil.copytree(Path(case["dir"]) / "home", run / "home", dirs_exist_ok=True)
     scratch(run).mkdir(parents=True)
-    work = run / "work"
     source = Path(case["dir"])
-    build_workdir(case, work)
+    own_folder = run / f"work-{scratch(run).name}"
+    build_workdir(case, own_folder)
+    (run / "work").symlink_to(own_folder.name)
     if (source / "bin").is_dir():
         shutil.copytree(source / "bin", run / "bin", dirs_exist_ok=True)
         for script in (run / "bin").iterdir():
@@ -265,7 +266,7 @@ def launch_run(run):
     token = os.environ.get("ANTHROPIC_AUTH_TOKEN") or "\0"
     with open(run / "stream.jsonl", "w") as log, open(run / "stderr.log", "w") as err:
         process = subprocess.Popen(
-            job["argv"], cwd=run / "work", env=child_env(run, job), stdin=subprocess.PIPE,
+            job["argv"], cwd=(run / "work").resolve(), env=child_env(run, job), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=err, text=True, start_new_session=True,
         )
         lines = queue.Queue()
