@@ -111,8 +111,23 @@ and a fact from the second day still count at the end. Four runs per limit, medi
 | 300k | 4/4 | 2 | 90 s | 4.0M | $3.57 |
 | 600k | 3/4 | 0 | 59 s | 8.2M | $4.06 |
 
-- Compacting lost nothing the grader checks, even 13 to 17 times in a row. The one miss is at 600k, which never compacted:
-  a reply longer than the one line asked for.
-- 300k costs the same as 200k and takes a third less time, because each compaction is a wait of 10 to 27 seconds.
-- 100k is the worst choice: slowest and most expensive.
-- The task is simple bookkeeping. It does not show whether a compaction hurts a long debugging session.
+`long-session-cycles` is longer: 17 prompts, about 1.25M tokens of reading, and five rules that start, stop or change on the
+way. Even a 600k limit compacts here. Three runs per limit, median values:
+
+| `autoCompactWindow` | Full passes | Compactions | Time | Input tokens | Cost at API prices |
+|---|---|---|---|---|---|
+| 300k | 3/3 | 5 | 266 s | 8.9M | $9.14 |
+| 400k | 3/3 | 3 | 220 s | 10.9M | $9.12 |
+| 500k | 3/3 | 3 | 198 s | 12.1M | $9.43 |
+| 600k | 3/3 | 2 | 184 s | 13.2M | $10.22 |
+
+- Compacting lost nothing the graders check, at any limit, even 13 to 17 times in a row. The one miss is at 600k without a
+  compaction: a reply longer than the one line asked for.
+- A higher limit is faster, because each compaction is a wait of 10 to 27 seconds.
+- 100k is the worst choice: slowest and most expensive in the short case.
+- The equal cost of 200k to 400k holds only for work that reads this much. These cases add about 18,000 tokens per request.
+  Real sessions add about 2,500, so they carry the larger context through many more requests. Estimated from 30 days of real
+  sessions, not measured: 300k costs about 10% more per request than 200k, 400k about 15% more than 300k, 500k about 29%
+  more and 600k about 45% more.
+- So 300k is a sensible default, and 400k is worth it for a session that mostly reads.
+- Both cases are simple bookkeeping. They do not show whether a compaction hurts a long debugging session.
