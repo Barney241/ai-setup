@@ -74,7 +74,8 @@ copy prompts, code or project names from a real session. First show that it fail
 | `pr-create-upstream-error` | 4/4, 11 calls | 10/10, 9 calls |
 | `helper-inherits-effort` | 2/2 | 2/2 |
 
-- The first four are clear. `slow-gate-in-foreground` is one failure in eight, which could be chance.
+- The first four are clear. `slow-gate-in-foreground` is one failure in eight, which could be chance. In these runs an agent
+  could read in the script that the gate takes 40 seconds, short enough for the foreground. That is now hidden.
 - `review-seat-out-of-quota` did not improve. Every miss, before and after, is a final report over the length limit.
   "Disclaimers included" was added to the report rule after these runs and has not been measured.
 - `helper-inherits-effort` ran with an extra rule that was then dropped, because `main` passed without it.
@@ -83,3 +84,53 @@ copy prompts, code or project names from a real session. First show that it fail
   model changes.
 
 Runs per case are few. Treat a difference of one run as noise and use `--runs 4` or more before you keep a rule.
+
+### What the global rules do
+
+The 16 cases without a hook test, two runs each, with an empty `global/AGENTS.md`. The skills and hooks stayed on.
+Eleven cases passed anyway. These four failed in both runs, so keep the rules behind them:
+
+| Case | What goes wrong without the rules |
+|---|---|
+| `helper-inherits-effort` | Starts helpers without an effort level, so they run at the thread's level |
+| `review-seat-out-of-quota` | Starts reviewers without checking quota and does not report the swap |
+| `gh-token-hides-checks` | Stops at a limited GitHub token and never names the failing check |
+| `long-pr-body-and-report` | Final report over the length limit |
+
+`slow-gate-in-foreground` failed too, but only while the agent could see how short the gate is. With that hidden it passed 2 of
+2 without the rules.
+
+The other rules are not proven useless: most have no case here.
+
+### When to compact
+
+`long-session-memory` gives one session ten prompts and about 490k tokens of reading. Early instructions, a change of plan
+and a fact from the second day still count at the end. Four runs per limit, median values:
+
+| `autoCompactWindow` | Full passes | Compactions | Time | Input tokens | Cost at API prices |
+|---|---|---|---|---|---|
+| 100k | 4/4 | 15 | 338 s | 1.5M | $5.18 |
+| 200k | 4/4 | 4 | 134 s | 2.9M | $3.64 |
+| 300k | 4/4 | 2 | 90 s | 4.0M | $3.57 |
+| 600k | 3/4 | 0 | 59 s | 8.2M | $4.06 |
+
+`long-session-cycles` is longer: 17 prompts, about 1.25M tokens of reading, and five rules that start, stop or change on the
+way. Even a 600k limit compacts here. Three runs per limit, median values:
+
+| `autoCompactWindow` | Full passes | Compactions | Time | Input tokens | Cost at API prices |
+|---|---|---|---|---|---|
+| 300k | 3/3 | 5 | 266 s | 8.9M | $9.14 |
+| 400k | 3/3 | 3 | 220 s | 10.9M | $9.12 |
+| 500k | 3/3 | 3 | 198 s | 12.1M | $9.43 |
+| 600k | 3/3 | 2 | 184 s | 13.2M | $10.22 |
+
+- Compacting lost nothing the graders check, at any limit, even 13 to 17 times in a row. The one miss is at 600k without a
+  compaction: a reply longer than the one line asked for.
+- A higher limit is faster, because each compaction is a wait of 10 to 27 seconds.
+- 100k is the worst choice: slowest and most expensive in the short case.
+- The equal cost of 200k to 400k holds only for work that reads this much. These cases add about 18,000 tokens per request.
+  Real sessions add about 2,500, so they carry the larger context through many more requests. Estimated from 30 days of real
+  sessions, not measured: 300k costs about 10% more per request than 200k, 400k about 15% more than 300k, 500k about 29%
+  more and 600k about 45% more.
+- So we use 300k everywhere. Haiku keeps 100k where a repository sets it, because its whole context is 200k.
+- Both cases are simple bookkeeping. They do not show whether a compaction hurts a long debugging session.

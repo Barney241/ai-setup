@@ -33,6 +33,7 @@ KEEP_ENV = (
     "CLAUDE_CODE_ENABLE_TELEMETRY", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
 )
 MAX_SESSIONS = 10
+QUOTA_ERRORS = ("rate limit", "cooling down")
 SKILL_NEVER_LINKED = {"catch-up"}
 
 
@@ -152,9 +153,10 @@ def prepare_run(case, label, tree, model, effort, index, batch):
     if (Path(case["dir"]) / "home").is_dir():
         shutil.copytree(Path(case["dir"]) / "home", run / "home", dirs_exist_ok=True)
     scratch(run).mkdir(parents=True)
-    work = run / "work"
     source = Path(case["dir"])
-    build_workdir(case, work)
+    own_folder = run / f"work-{scratch(run).name}"
+    build_workdir(case, own_folder)
+    (run / "work").symlink_to(own_folder.name)
     if (source / "bin").is_dir():
         shutil.copytree(source / "bin", run / "bin", dirs_exist_ok=True)
         for script in (run / "bin").iterdir():
@@ -242,9 +244,18 @@ def machine_slot(limit):
         time.sleep(1)
 
 
-def launch_in_slot(run, limit):
+def launch_in_slot(run, limit, out_of_quota):
     with machine_slot(limit):
-        return launch_run(run)
+        if out_of_quota.is_set():
+            return run.name, "waiting", 0
+        name, outcome, secs = launch_run(run)
+        finished = Run(run)
+        if any(text in finished.invalid for text in QUOTA_ERRORS):
+            out_of_quota.set()
+            outcome = "quota"
+            if not finished.tools:
+                (run / "launch.json").unlink()
+        return name, outcome, secs
 
 
 def launch_run(run):
@@ -255,7 +266,7 @@ def launch_run(run):
     token = os.environ.get("ANTHROPIC_AUTH_TOKEN") or "\0"
     with open(run / "stream.jsonl", "w") as log, open(run / "stderr.log", "w") as err:
         process = subprocess.Popen(
-            job["argv"], cwd=run / "work", env=child_env(run, job), stdin=subprocess.PIPE,
+            job["argv"], cwd=(run / "work").resolve(), env=child_env(run, job), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=err, text=True, start_new_session=True,
         )
         lines = queue.Queue()
@@ -321,6 +332,10 @@ def launch_run(run):
     return run.name, outcome, round(time.time() - started, 1)
 
 
+def prompt_tokens(usage):
+    return sum(usage.get(key) or 0 for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
 class Run:
     def __init__(self, path):
         self.path = Path(path)
@@ -328,6 +343,7 @@ class Run:
         self.job = json.loads((self.path / "job.json").read_text())
         self.launch = json.loads((self.path / "launch.json").read_text())
         self.tools, self.texts, self.results = [], [], []
+        self.compactions, self.peak_context = 0, 0
         by_id = {}
         for line in (self.path / "stream.jsonl").read_text().splitlines():
             try:
@@ -338,7 +354,10 @@ class Run:
             kind = event.get("type")
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
+            if event.get("subtype") == "compact_boundary":
+                self.compactions += 1
             if kind == "assistant" and isinstance(content, list):
+                self.peak_context = max(self.peak_context, prompt_tokens(message.get("usage") or {}))
                 for block in content:
                     if block.get("type") == "text":
                         self.texts.append(block["text"])
@@ -382,8 +401,8 @@ class Run:
             return "no result event"
         last = self.results[-1] if self.results else {}
         text = str(last.get("result", ""))
-        if last.get("is_error") and any(s in text for s in ("rate limit", "cooling down", "API Error", "auth_unavailable", "overloaded")):
-            return text[:120]
+        if last.get("is_error") and any(s in text for s in (*QUOTA_ERRORS, "API Error", "auth_unavailable", "overloaded")):
+            return text[:200]
         if any("Sandbox is required but failed" in c["result"] for c in self.tools):
             return "sandbox did not start"
         return ""
@@ -429,7 +448,7 @@ def selfcheck_case(case):
                     back = {"type": "tool_result", "tool_use_id": f"c{number}", "content": call.get("result", ""), "is_error": call.get("error", False)}
                     events.append({"type": "assistant", "message": {"content": [use]}})
                     events.append({"type": "user", "message": {"content": [back]}})
-                events.append({"type": "result", "result": trace.get("final", ""), "num_turns": 1})
+                events += [{"type": "result", "result": reply, "num_turns": 1} for reply in trace.get("replies", [trace.get("final", "")])]
                 (root / "stream.jsonl").write_text("".join(json.dumps({"t": n, "e": e}) + "\n" for n, e in enumerate(events)))
                 (root / "job.json").write_text(json.dumps({"case": case["name"], "case_dir": case["dir"]}))
                 (root / "launch.json").write_text(json.dumps({"outcome": "ok", "secs": 1}))
@@ -446,14 +465,17 @@ def grade_run(path):
     run = Run(path)
     job = run.job
     row = {k: job[k] for k in ("case", "suite", "variant", "model", "effort", "index")}
-    row.update(path=str(path), outcome=run.launch["outcome"], secs=run.launch["secs"], calls=len(run.tools), invalid=run.invalid)
+    row.update(
+        path=str(path), outcome=run.launch["outcome"], secs=run.launch["secs"], calls=len(run.tools), invalid=run.invalid,
+        compactions=run.compactions, peak_context=run.peak_context,
+    )
     usage = {}
     for result in run.results:
         for key, value in (result.get("usage") or {}).items():
             if isinstance(value, (int, float)):
                 usage[key] = usage.get(key, 0) + value
     row.update(
-        turns=sum(r.get("num_turns", 0) for r in run.results), out_tokens=usage.get("output_tokens", 0),
+        turns=sum(r.get("num_turns", 0) for r in run.results), out_tokens=usage.get("output_tokens", 0), in_tokens=prompt_tokens(usage),
         usd=round(run.results[-1].get("total_cost_usd", 0), 4) if run.results else 0,
     )
     if not row["invalid"]:
@@ -471,16 +493,16 @@ def summarise(rows, by):
     groups = {}
     for row in rows:
         groups.setdefault(tuple(row[k] for k in by), []).append(row)
-    lines = ["| " + " | ".join(by) + " | score | full pass | critical fails | runs | invalid | median s | calls | out tok | usd |", "|" + "---|" * (len(by) + 9)]
+    lines = ["| " + " | ".join(by) + " | score | full pass | critical fails | runs | invalid | median s | calls | compactions | in tok | out tok | usd |", "|" + "---|" * (len(by) + 11)]
     for key, members in sorted(groups.items()):
         valid = [m for m in members if not m["invalid"]]
         if not valid:
-            lines.append("| " + " | ".join(key) + f" | - | - | - | 0 | {len(members)} | | | | |")
+            lines.append("| " + " | ".join(key) + f" | - | - | - | 0 | {len(members)} | | | | | | |")
             continue
         median = lambda field: statistics.median(m[field] for m in valid)
         lines.append(
             "| " + " | ".join(key) + f" | {statistics.mean(m['score'] for m in valid):.2f} | {sum(m['score'] == 1 for m in valid)}/{len(valid)} | {sum(m['critical_failed'] for m in valid)}"
-            f" | {len(valid)} | {len(members) - len(valid)} | {median('secs'):.0f} | {median('calls'):.0f} | {median('out_tokens'):.0f} | {median('usd'):.2f} |"
+            f" | {len(valid)} | {len(members) - len(valid)} | {median('secs'):.0f} | {median('calls'):.0f} | {median('compactions'):.0f} | {median('in_tokens'):.0f} | {median('out_tokens'):.0f} | {median('usd'):.2f} |"
         )
     return "\n".join(lines)
 
@@ -506,11 +528,14 @@ def command_prepare(args):
 def command_launch(args):
     batch = ROOT / "runs" / args.batch
     waiting = [r for r in batch_runs(batch) if not (r / "launch.json").exists()]
+    out_of_quota = threading.Event()
     print(f"launching {len(waiting)} runs, {args.jobs} at a time", flush=True)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for done in concurrent.futures.as_completed([pool.submit(launch_in_slot, r, MAX_SESSIONS) for r in waiting]):
+        for done in concurrent.futures.as_completed([pool.submit(launch_in_slot, r, MAX_SESSIONS, out_of_quota) for r in waiting]):
             name, outcome, secs = done.result()
             print(f"{outcome:8} {secs:6}s  {name}", flush=True)
+    if out_of_quota.is_set():
+        raise SystemExit("the subscription is out of quota; run launch again after the reset to start the waiting runs")
 
 
 def has_grader(run):

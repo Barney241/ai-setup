@@ -16,6 +16,7 @@
     }
   },
   "advisorModel": null,
+  "enableWorkflows": false,
   "autoCompactEnabled": true,
   "autoCompactWindow": 300000,
   "autoMemoryEnabled": false,
