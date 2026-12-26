@@ -8,6 +8,14 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/unanswered-prompt.py\"", "timeout": 900 }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Bash",

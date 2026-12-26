@@ -13,6 +13,9 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-setup"
 SKILL_TARGETS=("$HOME/.claude/skills" "$HOME/.agents/skills")
 AGENT_TARGET="$HOME/.claude/agents"
 GLOBAL_RULES="$AI_SETUP_DIR/global/AGENTS.md"
+DCG_RULES="$AI_SETUP_DIR/global/dcg.toml"
+DCG_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dcg/config.toml"
+SUPERSEDED_DCG_SETTINGS=$'[general]\nself_heal_hook = false'
 MANAGED_CLAUDE_SETTINGS="$AI_SETUP_DIR/global/claude-settings.json"
 MANAGED_SETTINGS_MERGE="$AI_SETUP_DIR/global/merge-settings.jq"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
@@ -170,11 +173,25 @@ link_global_rules() {
   link_rules_file "$HOME/.gemini/GEMINI.md"
 }
 
+has_superseded_dcg_config() {
+  [ -f "$DCG_CONFIG_FILE" ] && [ ! -L "$DCG_CONFIG_FILE" ] &&
+    [ "$(grep -vE '^[[:space:]]*(#|$)' "$DCG_CONFIG_FILE")" = "$SUPERSEDED_DCG_SETTINGS" ]
+}
+
+link_dcg_rules() {
+  [ -f "$DCG_RULES" ] || return 0
+  if has_superseded_dcg_config; then
+    unlink "$DCG_CONFIG_FILE"
+  fi
+  place_link "$DCG_RULES" "$DCG_CONFIG_FILE"
+}
+
 cmd_link() {
   [ -d "$AI_SETUP_DIR/.git" ] || die "no checkout at $AI_SETUP_DIR; run 'ai-setup sync'"
   link_skills
   link_agents
   link_global_rules
+  link_dcg_rules
 }
 
 ensure_checkout() {
@@ -904,6 +921,7 @@ cmd_doctor() {
   check "claude imports global rules" grep -qxF "@$GLOBAL_RULES" "$HOME/.claude/CLAUDE.md"
   check "codex global rules" points_into_checkout "$HOME/.codex/AGENTS.md"
   check "gemini global rules" points_into_checkout "$HOME/.gemini/GEMINI.md"
+  has dcg && check "dcg rules" points_into_checkout "$DCG_CONFIG_FILE"
   has claude && check "claude plugin" sh -c 'claude plugin list 2>/dev/null | grep -q ai-setup@ai-setup'
   [ ! -f "$MANAGED_CLAUDE_SETTINGS" ] || check "claude managed settings" \
     claude_settings_in_sync

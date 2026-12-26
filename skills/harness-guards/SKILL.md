@@ -29,14 +29,19 @@ and literal absolute paths for reads are fine.
 
 ## dcg (destructive-command guard)
 
-dcg blocks by what a command would destroy, and sees only the outer command
-string.
+dcg blocks by what a command would destroy, and blocks what it cannot read.
+It sees the outer command string, and the file behind `psql -f`.
 
-- `rm -rf`, `git restore`, `git checkout -- <path>`, `git reset --hard` are
-  blocked. Reach the same state another way: re-run the generator, write
-  into a fresh directory, or hand the user the exact command.
-- A truncating redirect to a dynamic path (`> "$VAR/out"`) or anywhere under
-  `$HOME` is blocked. Use the Write tool, a literal scratch path, or `>>`.
+- `rm -rf`, `git checkout -- <path>` and `git reset --hard` are blocked.
+  Reach the same state another way: re-run the generator, write into a fresh
+  directory, commit first, or hand the user the exact command.
+- `cmd > "$TMPDIR/out"` works. A truncating redirect under `$HOME` or `/etc`
+  or into `.git` stays blocked.
+- A rule ending in `unverified` or `dynamic` means dcg could not read the
+  command. Spell it out: literal paths and branch names, the script in a file
+  written with the Write tool, SQL in a file that exists before `psql -f`.
+- `DCG could not complete safety evaluation` means the host was busy. Run the
+  same command once more.
 - Everything dcg forbids stays forbidden inside a script.
 
 ## Kubeconfigs and secret output
@@ -106,13 +111,28 @@ Use the Write tool or a per-session scratch path (`$TMPDIR/<task>/`). The
 shared `/tmp/claude/` is used by every session: fixed names collide, and
 `python /tmp/claude/x.py` imports any module another session left there.
 
+## Approval prompts
+
+A prompt nobody answers within 10 minutes is refused. Do the work that does not
+depend on it and end with the exact command that needs a yes.
+
 ## Git
 
+- `git -C <dir> …` for another checkout. `cd <dir> && git …` can stop the session
+  for an approval, because Claude Code distrusts hooks in a new directory.
 - Never bare `git stash` / `git stash pop`. The stash stack is shared across
   every worktree. Prefer a WIP commit. If you must stash:
   `git stash push -u -m "<unique-tag>"`, capture the SHA from
   `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`.
-- Never `git branch -D` after a push. It orphans commits.
+- Delete only branches you created or that are merged, by literal name.
+  Deleting an unmerged branch orphans its commits.
+- When the user asked for or allowed a merge, run `gh pr merge`. `--admin` or
+  red checks need the user to say so for that PR. Delete a remote branch with
+  `git push origin --delete <branch>`. Merges and deletes through `gh api` are
+  blocked because nothing checks them, so use these two instead.
+- Worktrees share refs, so fetch from your own. `FETCH_HEAD: Read-only file
+  system` means you fetched in a sibling worktree or another checkout. For
+  another repository, run that fetch with the bypass.
 - After a PR squash-merges, branch follow-ups from the updated base.
 - Before copying files across branches, check `git diff origin/<base>`.
 - Push over HTTPS when SSH fails, without repointing `origin`.
