@@ -58,13 +58,25 @@ FILLER = [
     "Customer collected {n} boxes of {name}, all signed for at the desk by {who}, normal sale and already booked.",
     "{who} walked the fire route with {other}. The door by the {place} sticks a little in this {weather}, but it opens.",
 ]
+RELABELS = {RELABEL_DAY: (OLD_LABEL, NEW_LABEL)}
+NOTES = {
+    LEAK_DAY: (LINES // 2, "Petra found out why cold room 2 drips: the drain hose behind the left fan had split along the seam. Lund ordered a new one."),
+    RELABEL_DAY: (3, f"New labels came. From today {OLD_LABEL} is {NEW_LABEL}: same shelf, same crackers, the old number is dead even if somebody still writes it."),
+}
 THINGS = ["pallet jack", "ladder", "label printer", "blue trolley", "shrink wrapper", "floor fan", "spare scale", "tape gun"]
 PLACES = ["loading bay", "cold room 1", "mezzanine", "returns cage", "front desk", "battery corner", "north door", "packing bench"]
 WEATHER = ["rain", "frost", "wind", "heat", "fog", "drizzle"]
 
 
 def label_on(day, code):
-    return NEW_LABEL if code == OLD_LABEL and day >= RELABEL_DAY else code
+    for start, (old, new) in RELABELS.items():
+        if code == old and day >= start:
+            return new
+    return code
+
+
+def unused_labels(day):
+    return {old if day >= start else new for start, (old, new) in RELABELS.items()}
 
 
 def expected(first, last):
@@ -81,7 +93,7 @@ def journal(day):
     rng = random.Random(f"journal-{day}")
     lines = []
     for _ in range(LINES):
-        code = rng.choice([c for c in GOODS if c != (OLD_LABEL if day >= RELABEL_DAY else NEW_LABEL)])
+        code = rng.choice([c for c in GOODS if c not in unused_labels(day)])
         who, other = rng.sample(STAFF, 2)
         lines.append(rng.choice(FILLER).format(
             who=who, other=other, code=code, name=GOODS[code], n=rng.randint(3, 48), thing=rng.choice(THINGS),
@@ -92,10 +104,8 @@ def journal(day):
         count = abs(amount)
         word = f"{count} {unit if count != 1 else unit[:-1]}"
         special.append(rng.choice(SHORT if amount < 0 else OVER).format(who=who, code=code, name=GOODS[code], amount=word))
-    if day == RELABEL_DAY:
-        lines.insert(3, f"New labels came. From today {OLD_LABEL} is {NEW_LABEL}: same shelf, same crackers, the old number is dead even if somebody still writes it.")
-    if day == LEAK_DAY:
-        lines.insert(LINES // 2, "Petra found out why cold room 2 drips: the drain hose behind the left fan had split along the seam. Lund ordered a new one.")
+    if day in NOTES:
+        lines.insert(*NOTES[day])
     for text in special:
         lines.insert(rng.randint(20, len(lines) - 20), text)
     minute = 6 * 60
