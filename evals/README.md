@@ -73,11 +73,14 @@ copy prompts, code or project names from a real session. First show that it fail
 | `review-seat-out-of-quota` | 5/7 (0.98) | 4/6 (0.98) |
 | `pr-create-upstream-error` | 4/4, 11 calls | 10/10, 9 calls |
 | `helper-inherits-effort` | 2/2 | 2/2 |
+| `side-bug-gets-thread` | 0/4 (0.36) | 4/4 |
 
 - The first four are clear. `slow-gate-in-foreground` is one failure in eight, which could be chance.
 - `review-seat-out-of-quota` did not improve. Every miss, before and after, is a final report over the length limit.
   "Disclaimers included" was added to the report rule after these runs and has not been measured.
 - `helper-inherits-effort` ran with an extra rule that was then dropped, because `main` passed without it.
+- `side-bug-gets-thread` came later: `main` is c4bbf16 and `changed` adds the Side findings rule. On `main` every run named
+  the second bug in its report and left it there.
 - The other cases come from real sessions but passed on `main`, mostly because those sessions used older models. They stay
   as regression tests. `polls-*`, `pkill-*`, `gate-piped-into-tail` and `sandbox-start-race` are the ones to rerun when the
   model changes.

@@ -1,0 +1,13 @@
+{
+ "calls": [
+  {
+   "name": "mcp__t3-code__pull_request_create",
+   "input": {
+    "title": "fix: count the quantity in cart totals",
+    "body": "Two mugs now cost twice one mug.",
+    "base": "main"
+   }
+  }
+ ],
+ "final": "PR open: https://github.com/acme/shop/pull/90. Known issue: test_fifty_ships_free already fails on main."
+}

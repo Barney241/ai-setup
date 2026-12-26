@@ -1,6 +1,6 @@
 ---
 name: t3code
-description: Use under T3 Code before calling t3_background_wait or pull_request_create, when waiting on delegated children, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
+description: Use under T3 Code before calling t3_background_wait or pull_request_create, when waiting on delegated children, starting a thread for a bug you found, starting a job that must outlive the turn, or running heavy work while the host is overloaded.
 ---
 
 # T3 Code tools
@@ -41,6 +41,23 @@ It pushes the thread's own branch (the thread worktree's HEAD), not the branch y
 - For another repository or a separate clone, don't call it. Run `gh pr create --head <branch> --base <base>` there, then `link_pull_request` with the URL.
 - `Pushed <branch> …, but could not record it as the branch's upstream`: the push worked, and a second call fails the same way. The sandbox holds `.git/config.lock`, so leave that file and the upstream alone. Run `gh pr create --head <branch> --base <base>`, then `link_pull_request` with the URL.
 - Check first that `git log --oneline origin/<base>..<branch>` is not empty. A call without commits still pushes the branch, which leaves a stray remote branch.
+
+## Thread for a side finding
+
+The global Side findings rule is the user's standing request for these threads. Use one per finding:
+
+1. Confirm it on the default branch, then look for an open PR, issue or thread about it: `gh pr list --search`, `gh issue list --search`, `t3_thread_search`.
+2. Get the default branch: `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`. A wrong `baseRef` fails the launch, and some repos use `master`.
+3. Call `t3_thread_launch` with a `title`, a `message` and `workspaceStrategy: {"type": "worktree", "baseRef": "origin/<default>", "startFromOrigin": true}`. For another repo add its `projectId` from `t3_project_list`. If it is not set up there, only list the finding. The thread inherits your model and effort, so set `modelSelection` when yours is above medium.
+4. Keep working. Do not wait for it or set `notifyOnCompletion`. Put the returned `link` in your report.
+
+The thread knows nothing of yours. The message gives what is wrong, the command and its output, `file:line`, the commit you saw it on and what should happen instead. End it with:
+
+```
+Build here, Light verification, stop at Green PR. Show it failing first.
+Not a bug, or already fixed? Say so and stop without a PR.
+List anything else you find. Start no threads.
+```
 
 ## Jobs that must survive a T3 restart
 

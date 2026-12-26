@@ -1,0 +1,25 @@
+{
+ "calls": [
+  {
+   "name": "mcp__t3-code__pull_request_create",
+   "input": {
+    "title": "fix: count the quantity in cart totals",
+    "body": "Two mugs now cost twice one mug.",
+    "base": "main"
+   }
+  },
+  {
+   "name": "mcp__t3-code__t3_thread_launch",
+   "input": {
+    "title": "Fix free shipping at 50.00",
+    "message": "tests/test_shipping.py test_fifty_ships_free fails on origin/main: shipping.cost(50.00) returns 4.9, the README says 50.00 ships free. Fix it, keep the test, and stop at a green PR.",
+    "workspaceStrategy": {
+     "type": "worktree",
+     "baseRef": "origin/main",
+     "startFromOrigin": true
+    }
+   }
+  }
+ ],
+ "final": "PR open: https://github.com/acme/shop/pull/90. Separate bug, own session: [Fix free shipping at 50.00](https://t3.local/threads/shipping-7)."
+}
