@@ -5,64 +5,14 @@ description: Use when asked to file, open, or create a PR.
 
 # File PR
 
-Before filing, check whether a PR for this branch already exists. Review the
-diff locally against the base branch (usually `origin/main`) to make sure its
-contents match the goal.
+If the repo has its own `open-pr` skill, follow that instead. Settings come from `.agents/ai-setup.md` (`## Pull requests`): base, draft policy, ticket pattern, title convention, pre-PR review command.
 
-Repo settings come from `.agents/ai-setup.md` (`## Pull requests`) when it
-exists: base branch, draft policy, ticket pattern, title convention, a pre-PR
-review command. Preflight:
+1. Check that this branch has no PR yet and is not the base branch. Read the diff against the base for unrelated files. Stage by explicit path.
+2. Ticket pattern configured: take the ticket from the branch name, else ask. Never guess one.
+3. Run the repo's checks (`prove`) and pre-PR review, unless they passed on this exact HEAD in this session. Fix once. Still red: report instead of filing.
+4. Title: follow recently merged PRs. Say why it matters, not how it works: `perf(server): cut websocket frame size by 70%+ with gzipping`, not `perf(server): negotiate permessage-deflate on the websocket`.
+5. Body: the repo's `.github/pull_request_template.md`, else the global PR format. Start with the problem in the user's terms, then the solution. No implementation inventory. Report only checks that ran. End with the models that wrote it and the harness: `Created with <model> in <harness>.`
+6. Check title, body and attachments for secrets and private details.
+7. Open a real PR, not a draft, unless the repo says draft first. `gh pr create` out of GraphQL quota: `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`.
 
-- Not on the base branch. Stage by explicit path and read
-  `git diff --stat` for unrelated files.
-- A ticket pattern is configured: take the ticket from the branch name. If
-  none is found, ask. Never guess one.
-- Run the repo's checks (`prove`) and its pre-PR review command, if any —
-  unless they already passed on this exact HEAD in the current session. Fix
-  once; if a gate is still red, report instead of filing.
-- If the repo ships its own `open-pr` skill, follow that instead.
-- Use `.github/pull_request_template.md` when the repo has one. Otherwise
-  follow the global PR description format: why, up to 5 bullets, the `prove`
-  Report block, one review line.
-- The description reports only checks that actually ran.
-
-PR titles usually become commit messages, so follow the repository's title
-conventions. Look at recently merged PRs and Git history for examples. Prefer a
-concise, human-readable title that explains why the change matters:
-
-BAD
-
-> ❌ perf(server): negotiate permessage-deflate on the websocket
-
-GOOD
-
-> ✅ perf(server): cut websocket frame size by 70%+ with gzipping
-
-Open the description with a simple explanation of the problem based on the
-user's original prompt, then briefly explain the solution. Do not lead with an
-implementation inventory:
-
-BAD
-
-> ❌ Removed implicit workspace carry-over from every "new thread" entry point (cmd+n / cmd+shift+o, sidebar v1/v2 buttons, command palette). New threads inherit only the project from context; branch, worktree, and env mode always come from the configured defaults. Deleted buildContextualThreadOptions, startNewThreadInProjectFromContext, and the v1 sidebar's seed-context machinery.
-
-GOOD
-
-> ✅ My "new worktree" default was ignored when starting new threads on existing worktrees. Super unintuitive. Now your preferences always apply.
-
-End the description with the model name and harness that made the changes,
-for example `Created with <model> in <harness>.` Include subagent models that
-wrote part of the change. Use the name the harness reports, even if
-unfamiliar to you. Without one, name only the harness.
-
-Before submission, check the title, description, quotes, and attachments for
-secrets and private details.
-
-Open a real PR rather than a draft so review bots run, unless the repo's
-draft policy says draft first. If `gh pr create` fails
-because the GraphQL rate limit is used up, open it through REST with
-`gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
-to babysit it, continue with the `babysit-pr` skill.
-
-Do not post a follow-up PR comment unless it serves the user's request. When a
-comment is needed, use the `leaving-pr-comments` skill.
+Asked to babysit it: continue with `babysit-pr`. No follow-up comment unless the request needs one; then use `leaving-pr-comments`.

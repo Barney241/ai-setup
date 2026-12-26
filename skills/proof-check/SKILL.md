@@ -5,47 +5,21 @@ description: Use after `prove` in full-send/full-stop, or when asked for a "proo
 
 # Proof check
 
-The builder graded its own proof. A checker from another provider now tries to
-reproduce it from the user's request alone. It never sees the builder's
-summary, PR description or reasoning, only what is on disk.
+A checker from another provider reproduces the proof from the user's request alone. It never sees your summary, PR description or reasoning.
 
-Skip it only for docs-only or format/rename diffs, and say so in the report.
-A diff that touches tests, CI config or gates is never skipped: that is where
-assertions get deleted and gates get faked.
+Skip it only for docs-only or format/rename diffs, and say so. Never skip it for a diff that touches tests, CI config or gates.
 
 ## 1. Evidence folder
 
-`prove` leaves one folder, `/tmp/claude/<worktree>/proof/`:
-
-- `request.md`: the request and relevant ticket criteria, with sensitive data redacted.
-- One file per claim, `NN-<slug>.txt`, headed `claim: <C-id> base: <sha> head:
-  <sha>` as in `prove`, then the command and its output on base (or with the fix
-  reverted) and on head. A claim with no base run says why.
-- `qa.md`: each flow driven live, with its result, and each flow not driven
-  with its reason.
-- `diff.patch`: the committed change, written after the last commit with
-  `git diff --binary -M --no-ext-diff --no-textconv --ignore-submodules=none
-  <base> <head>`. `lead-check --final` compares it byte for byte. Commit before
-  the check; a dirty tree is not proof.
-  Do not edit the tree while the checker runs.
+`/tmp/claude/<worktree>/proof/`, as `prove` leaves it. Commit first: a dirty tree is not proof. Then write `diff.patch` with `git diff --binary -M --no-ext-diff --no-textconv --ignore-submodules=none <base> <head>`, because `lead-check --final` compares it byte for byte. A claim with no base run says why. Do not edit the tree while the checker runs.
 
 ## 2. Start the checker
 
-Use the global review and test authorization. Keep evidence scoped to the
-task and remove secrets and customer records before sharing it. A denial,
-quota failure, timeout or setup error is not a verdict or a consumed attempt.
-On a quota failure, cancel and fill the seat per global Models, with the
-disclaimer. Resolve setup issues locally. Report other unavailable coverage and respect provider
-limits. Never count the builder's checks as independent proof.
+Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute path) without `--final`.
 
-Under `orch`, first run `scripts/lead-check` (this skill's directory, absolute
-path) without `--final` (works on uncommitted work: scope and base only). In T3, call
-`orchestrator_capabilities`, then `delegate_task` with `role: "review"`,
-`mode: "async"`. Use the first review seat (global Models). Check its
-quota first and fill it per those rules, with the disclaimer in the result line.
-No route at all: report `Proof check: not run (<reason>)`.
+Use the first review seat (global Models): check quota and substitute as described there, with the disclaimer in the result line. In T3, `orchestrator_capabilities`, then `delegate_task` with `role: "review"`, `mode: "async"`. Remove secrets and customer records from the evidence. No route: report `Proof check: not run (<reason>)`.
 
-Brief, and nothing more:
+Send this brief and nothing more:
 
 ```
 Proof check. You did not build this. Do not edit tracked files, commit, push,
@@ -73,23 +47,12 @@ WEAKENED: <tests or assertions loosened, or none>
 SKIPS: <each skip: justified | not justified, why>
 ```
 
-Wait for the notice. Do not poll. A timeout or error is not a pass.
+Wait for the notice, don't poll. A denial, quota failure, timeout or setup error is not a verdict and not a used attempt. Your own checks never count as independent proof.
 
 ## 3. Act on the verdict
 
 - **PROVEN:** go to review.
-- **GAPS / FAIL:** the lead reproduces findings, fixes real defects and adds
-  missing evidence together. Re-run affected tests before a fresh checker.
-  Send the brief, previous verdict, open ids and changed paths. Verify fixes
-  and affected claims. Retain unaffected evidence with its original revision.
-- Count the initial verdict and up to two re-checks per task across commits
-  and handoffs. Record the head, verdict and open claims after each. On
-  unchanged findings or exhaustion, the lead compares each claim with the
-  request and observed results. Resolve factual disagreements with evidence,
-  finish feasible fixes and report remaining gaps under **Not proven**.
-  Never ask for another proof attempt or promote a prior verdict to a new head.
-  Escalate only a genuine product decision or a required merge exception.
+- **GAPS / FAIL:** reproduce the findings, fix real defects, add missing evidence, re-run affected tests, then send a fresh checker the brief, the previous verdict, open ids and changed paths.
+- At most two re-checks per task, across commits and handoffs. Record head, verdict and open claims each time. After that settle disagreements with evidence and report the rest under **Not proven**. Never carry a verdict to a new head. Escalate only a product decision or a merge exception.
 
-Record the result as one line for the report:
-
-`Proof check: <provider/model> PROVEN 4/4` or `GAPS 2/5: <ids, one phrase each>`.
+Report one line: `Proof check: <provider/model> PROVEN 4/4` or `GAPS 2/5: <ids, one phrase each>`.
