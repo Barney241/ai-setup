@@ -1,0 +1,1 @@
+../side-bugs-share-thread/setup.sh

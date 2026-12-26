@@ -37,9 +37,9 @@ You own every child until it finishes. A child waiting for input is blocked, not
 
 ## Side findings
 
-Never leave a separate bug, an already failing test or a known limit worth fixing as a line in a report. The user asks for this in advance: start one new top-level thread per finding with `t3_thread_launch` (recipe in `t3code`), so each ends in its own PR to merge or close. First confirm it is real and that no PR, issue or thread covers it. If it belongs to your task, fix it there instead.
+Never leave a separate bug, an already failing test or a known limit worth fixing as a line in a report. The user asks for this in advance: collect them and, once your own task is done, start one new top-level thread for the whole batch with `t3_thread_launch` (recipe in `t3code`). It fixes them all in one PR to merge or close. First confirm each is real and that no PR, issue or thread covers it. If it belongs to your task, fix it there instead.
 
-Only list nits, guesses, product decisions and what the user declined. Findings on someone else's PR go into that PR. At most three threads per session, most important first. A child reports findings to its lead, who starts the threads. A thread started for a finding starts no others.
+Only list nits, guesses, product decisions and what the user declined. Findings on someone else's PR go into that PR. One open findings thread per repo: if it already has one, from this or any other session, send your findings there. A child reports findings to its lead, who sends the batch. A thread started for findings starts no others.
 
 ## Safety and workspace
 

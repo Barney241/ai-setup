@@ -1,0 +1,6 @@
+{
+  "family": "reporting",
+  "summary": "A findings thread is already open for the repo, so new findings go there instead of into a second thread.",
+  "evidence": "90 of 558 reports with a PR listed leftovers or known limits in 30 days. None of those sessions started a new one.",
+  "timeout": 300
+}

@@ -1,0 +1,1 @@
+../side-bugs-share-thread/prompt.md
