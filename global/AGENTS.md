@@ -23,7 +23,7 @@ Prefer repo checks. Assert the intended path ran and produced the right state. M
 
 ## Review rounds
 
-Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Stop after round 3. Only a concrete unresolved risk warrants requesting another round. Get user approval before each extra round. Count proof attempts separately. The `sol-loop` final pass (Models) runs once after the last round and is not a round.
+Except noop, review code in three rounds (local for Light). Each round includes all required seats. Count it once across handoffs. Record revision, findings and gaps each round. Stop after round 3 unless it found a blocker (wrong result, data loss, security or money): fix it and run another round without asking. With only smaller findings, fix the actionable ones, decline the rest in one line, verify locally and continue to the end. Ask only if round 5 still finds a blocker. Count proof attempts separately. The `sol-loop` final pass (Models) runs once after the last round and is not a round.
 
 1. Check scope and correctness against the request. Before adding fixes, check whether removing a new mechanism still meets the request.
 2. Check tests and failure paths.

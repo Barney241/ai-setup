@@ -106,7 +106,7 @@ If review grew the diff, cut first. Do not agree just to end the loop.
 
 ## 4. Next round
 
-For rounds 2 and 3 use a fresh
+For each later round use a fresh
 `delegate_task` in T3, or follow up the saved native ID. Send the round 1 brief,
 the ledger (`fixed:` / `disagree:` / `declined:` + evidence), the same base
 diff, and the change since last round. Include the round’s focus and open ids.
@@ -118,8 +118,8 @@ After the last round and its fixes, run the global Models final pass once:
 Claude Fable low and GPT Astra low, in parallel, fresh `delegate_task` each.
 Check quota first. Send the round 1 brief, the ledger and the full final diff,
 and ask for anything the rounds missed. Answer findings as in section 3 and
-verify fixes locally. Do not start another round for them. An unresolved
-blocker is reported as open and needs the user's approval for more review.
+verify fixes locally. Only a blocker starts another Sol round, under the global
+Review rounds policy. Do not repeat the final pass.
 
 ## 6. Stop and ship
 

@@ -50,9 +50,9 @@ Run the code review rounds like this:
 
 Judge a disputed finding by its evidence, not by the number of votes. Check the
 code yourself before you drop or fix it. Fix supported round 3 findings and
-verify them locally without another round. Report unresolved blockers and
-disagreements as open. The big models sit in the last round, so council has no
-separate final pass.
+verify them locally. Only a blocker starts another round, under the global
+Review rounds policy. Report unresolved blockers and disagreements as open. The
+big models sit in the last round, so council has no separate final pass.
 
 If the work ends in a pull request, put the results in the PR description.
 Put this section before the model and harness line at the end:
