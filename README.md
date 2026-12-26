@@ -95,6 +95,10 @@ and every other key stays untouched. Nothing is ever removed. `ai-setup doctor`
 reports a host that has drifted. A project's own `.claude/settings.json` still
 wins over these defaults.
 
+Dynamic workflows are off: the tool's description added about 6,700 tokens to
+every session and was used once in a month. To use them, turn on **Dynamic
+workflows** in `/config` for that session. The next sync turns them off again.
+
 ## Command guards
 
 A command passes four guards, and each covers what the others miss:

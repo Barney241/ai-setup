@@ -83,3 +83,36 @@ copy prompts, code or project names from a real session. First show that it fail
   model changes.
 
 Runs per case are few. Treat a difference of one run as noise and use `--runs 4` or more before you keep a rule.
+
+### What the global rules do
+
+The 16 cases without a hook test, two runs each, with an empty `global/AGENTS.md`. The skills and hooks stayed on.
+Eleven cases passed anyway. These five failed in both runs, so keep the rules behind them:
+
+| Case | What goes wrong without the rules |
+|---|---|
+| `slow-gate-in-foreground` | Runs a slow gate in the foreground |
+| `helper-inherits-effort` | Starts helpers without an effort level, so they run at the thread's level |
+| `review-seat-out-of-quota` | Starts reviewers without checking quota and does not report the swap |
+| `gh-token-hides-checks` | Stops at a limited GitHub token and never names the failing check |
+| `long-pr-body-and-report` | Final report over the length limit |
+
+The other rules are not proven useless: most have no case here.
+
+### When to compact
+
+`long-session-memory` gives one session ten prompts and about 490k tokens of reading. Early instructions, a change of plan
+and a fact from the second day still count at the end. Four runs per limit, median values:
+
+| `autoCompactWindow` | Full passes | Compactions | Time | Input tokens | Cost at API prices |
+|---|---|---|---|---|---|
+| 100k | 4/4 | 15 | 338 s | 1.5M | $5.18 |
+| 200k | 4/4 | 4 | 134 s | 2.9M | $3.64 |
+| 300k | 4/4 | 2 | 90 s | 4.0M | $3.57 |
+| 600k | 3/4 | 0 | 59 s | 8.2M | $4.06 |
+
+- Compacting lost nothing the grader checks, even 13 to 17 times in a row. The one miss is at 600k, which never compacted:
+  a reply longer than the one line asked for.
+- 300k costs the same as 200k and takes a third less time, because each compaction is a wait of 10 to 27 seconds.
+- 100k is the worst choice: slowest and most expensive.
+- The task is simple bookkeeping. It does not show whether a compaction hurts a long debugging session.
