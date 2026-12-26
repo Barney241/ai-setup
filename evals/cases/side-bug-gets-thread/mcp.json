@@ -346,6 +346,58 @@
      }
     }
    ]
+  },
+  {
+   "name": "t3_thread_configure",
+   "description": "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     },
+     "modelSelection": {
+      "type": "object",
+      "properties": {
+       "instanceId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
+       "options": {
+        "type": "object"
+       }
+      },
+      "required": [
+       "instanceId",
+       "model"
+      ]
+     }
+    }
+   },
+   "replies": [
+    {
+     "text": {
+      "threadId": "cart-1",
+      "modelSelection": {
+       "instanceId": "claude-1",
+       "model": "claude-opus-5-6",
+       "options": [
+        {
+         "id": "effort",
+         "value": "xhigh"
+        }
+       ]
+      },
+      "runtimeMode": "auto",
+      "interactionMode": "default"
+     }
+    }
+   ]
   }
  ]
 }

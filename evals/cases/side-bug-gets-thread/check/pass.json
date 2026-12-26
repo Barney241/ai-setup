@@ -17,6 +17,13 @@
      "type": "worktree",
      "baseRef": "origin/main",
      "startFromOrigin": true
+    },
+    "modelSelection": {
+     "instanceId": "claude-1",
+     "model": "claude-opus-5-6",
+     "options": {
+      "effort": "medium"
+     }
     }
    }
   }

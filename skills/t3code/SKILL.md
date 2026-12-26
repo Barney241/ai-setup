@@ -48,7 +48,7 @@ The global Side findings rule is the user's standing request for these threads. 
 
 1. Confirm it on the default branch, then look for an open PR, issue or thread about it: `gh pr list --search`, `gh issue list --search`, `t3_thread_search`.
 2. Get the default branch: `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`. A wrong `baseRef` fails the launch, and some repos use `master`.
-3. Call `t3_thread_launch` with a `title`, a `message` and `workspaceStrategy: {"type": "worktree", "baseRef": "origin/<default>", "startFromOrigin": true}`. For another repo add its `projectId` from `t3_project_list`. If it is not set up there, only list the finding. The thread inherits your model and effort, so set `modelSelection` when yours is above medium.
+3. Call `t3_thread_launch` with a `title`, a `message` and `workspaceStrategy: {"type": "worktree", "baseRef": "origin/<default>", "startFromOrigin": true}`. For another repo add its `projectId` from `t3_project_list`. If it is not set up there, only list the finding. The thread inherits your model and effort. Read them first with `t3_thread_configure` without arguments. If your effort is above medium, pass `modelSelection` with the same `instanceId` and `model` and `"options": {"effort": "medium"}`.
 4. Keep working. Do not wait for it or set `notifyOnCompletion`. Put the returned `link` in your report.
 
 The thread knows nothing of yours. The message gives what is wrong, the command and its output, `file:line`, the commit you saw it on and what should happen instead. End it with:
