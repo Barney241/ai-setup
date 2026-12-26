@@ -38,12 +38,16 @@ def gh(*args):
 def graphql(*fields):
     result = subprocess.run(["gh", "api", "graphql", *fields], capture_output=True, text=True)
     detail = (result.stderr + result.stdout).strip()
-    if RATE_LIMITED.search(detail):
-        raise RuntimeError(f"gh api graphql: {detail}")
     try:
-        data = json.loads(result.stdout).get("data")
+        payload = json.loads(result.stdout)
     except ValueError:
-        data = None
+        payload = {}
+    data = payload.get("data")
+    failure = result.stderr + json.dumps(payload.get("errors") or "")
+    if not payload:
+        failure += result.stdout
+    if RATE_LIMITED.search(failure):
+        raise RuntimeError(f"gh api graphql: {detail}")
     if result.returncode != 0 and not data:
         raise RuntimeError(f"gh api graphql: {detail}")
     return data or {}
