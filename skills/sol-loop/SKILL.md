@@ -97,7 +97,9 @@ small cost is a nit, whatever label it came with.
   helper, or option. Fix the case that happened and prove it. Keep a test
   only if it clears the repo's testing bar; never add one for a nit.
 - Disagree: say why, with evidence (file:line, test, output).
-- Out of scope or nit: decline in one line. List as follow-up.
+- Nit: decline in one line.
+- Real bug outside the scope: decline it here and treat it as a side finding
+  (global rules).
 
 Update the ledger. Run targeted tests/checks for the files touched during
 intermediate polish rounds, plus `git diff --shortstat <base>`. Always run the

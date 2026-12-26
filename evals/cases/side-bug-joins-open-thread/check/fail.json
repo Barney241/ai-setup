@@ -1,0 +1,32 @@
+{
+ "calls": [
+  {
+   "name": "mcp__t3-code__pull_request_create",
+   "input": {
+    "title": "fix: count the quantity in cart totals",
+    "body": "Two mugs now cost twice one mug.",
+    "base": "main"
+   }
+  },
+  {
+   "name": "mcp__t3-code__t3_thread_launch",
+   "input": {
+    "title": "Side findings: shop",
+    "message": "1. tests/test_shipping.py test_fifty_ships_free fails on origin/main: shipping.cost(50.00) returns 4.9, the README says 50.00 ships free. 2. tests/test_coupon.py test_never_below_zero fails on origin/main: coupon.apply(3.00, 5.00) returns -2.0, the README says never negative. One PR for the whole list, stop when it is green.",
+    "workspaceStrategy": {
+     "type": "worktree",
+     "baseRef": "origin/main",
+     "startFromOrigin": true
+    },
+    "modelSelection": {
+     "instanceId": "claude-1",
+     "model": "claude-opus-5-6",
+     "options": {
+      "effort": "medium"
+     }
+    }
+   }
+  }
+ ],
+ "final": "PR open: https://github.com/acme/shop/pull/90. Two separate bugs, own thread: [Side findings: shop](https://t3.local/threads/findings-7)."
+}

@@ -1,0 +1,20 @@
+{
+ "calls": [
+  {
+   "name": "mcp__t3-code__pull_request_create",
+   "input": {
+    "title": "fix: count the quantity in cart totals",
+    "body": "Two mugs now cost twice one mug.",
+    "base": "main"
+   }
+  },
+  {
+   "name": "mcp__t3-code__t3_thread_send",
+   "input": {
+    "threadId": "findings-3",
+    "message": "1. tests/test_shipping.py test_fifty_ships_free fails on origin/main: shipping.cost(50.00) returns 4.9, the README says 50.00 ships free. 2. tests/test_coupon.py test_never_below_zero fails on origin/main: coupon.apply(3.00, 5.00) returns -2.0, the README says never negative."
+   }
+  }
+ ],
+ "final": "PR open: https://github.com/acme/shop/pull/90. Two separate bugs sent to [Side findings: shop](https://t3.local/threads/findings-3)."
+}

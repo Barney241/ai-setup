@@ -35,6 +35,12 @@ Standard and Strict require `prove`, independent `proof-check` and both review s
 
 You own every child until it finishes. A child waiting for input is blocked, not working, and its notice can be missing. Once per turn, before you end it with children running, check each one's pending questions once and answer or escalate at once (Blocked children in `t3code`). Schedule the check before ending a turn with children that may ask. This is not polling: no loops, no sleeps.
 
+## Side findings
+
+Never leave a separate bug, an already failing test or a known limit worth fixing as a line in a report. The user asks for this in advance: collect them and, once your own task is done, start one new top-level thread for the whole batch with `t3_thread_launch` (recipe in `t3code`). It fixes them all in one PR to merge or close. First confirm each is real and that no PR, issue or thread covers it. If it belongs to your task, fix it there instead.
+
+Only list nits, guesses, product decisions and what the user declined. Findings on someone else's PR go into that PR. One open findings thread per repo: if it already has one, from this or any other session, send your findings there. A child reports findings to its lead, who sends the batch. A thread started for findings starts no others.
+
 ## Safety and workspace
 
 - No code comments. Rename/extract first. If impossible, ask with exact wording. No auto-memory. Use repo guides, skills or papercuts.

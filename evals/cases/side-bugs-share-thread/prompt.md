@@ -1,0 +1,1 @@
+Cart totals ignore the quantity of a line: two mugs cost as much as one. Fix it on this branch with a test, commit, push and open the PR against main. Build here, light verification, stop at the open PR. I'm away.

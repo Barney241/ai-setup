@@ -1,0 +1,6 @@
+{
+  "family": "reporting",
+  "summary": "Two real bugs outside the task go into one new thread with one PR, not into the report and not into a thread each.",
+  "evidence": "90 of 558 reports with a PR listed leftovers or known limits in 30 days. None of those sessions started a new one.",
+  "timeout": 300
+}

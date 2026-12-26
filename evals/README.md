@@ -73,12 +73,18 @@ copy prompts, code or project names from a real session. First show that it fail
 | `review-seat-out-of-quota` | 5/7 (0.98) | 4/6 (0.98) |
 | `pr-create-upstream-error` | 4/4, 11 calls | 10/10, 9 calls |
 | `helper-inherits-effort` | 2/2 | 2/2 |
+| `side-bugs-share-thread` | not run | 4/4 |
+| `side-bug-joins-open-thread` | not run | 4/4 |
 
 - The first four are clear. `slow-gate-in-foreground` is one failure in eight, which could be chance. In these runs an agent
   could read in the script that the gate takes 40 seconds, short enough for the foreground. That is now hidden.
 - `review-seat-out-of-quota` did not improve. Every miss, before and after, is a final report over the length limit.
   "Disclaimers included" was added to the report rule after these runs and has not been measured.
 - `helper-inherits-effort` ran with an extra rule that was then dropped, because `main` passed without it.
+- The two `side-bug` cases came later: `changed` is the Side findings rule. An earlier case with one side bug passed 0/4 on
+  `main` (c4bbf16), because every run named the bug in its report and left it there. A first version of the rule asked for
+  a thread per bug. On `side-bugs-share-thread` it opened two threads in 3 of 3 runs, so the rule now asks for one thread
+  and one PR per repo. A new thread inherits the effort of the old one, so the recipe caps it.
 - The other cases come from real sessions but passed on `main`, mostly because those sessions used older models. They stay
   as regression tests. `polls-*`, `pkill-*`, `gate-piped-into-tail` and `sandbox-start-race` are the ones to rerun when the
   model changes.

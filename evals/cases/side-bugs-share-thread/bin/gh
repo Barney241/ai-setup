@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr list" | "issue list" | "search prs" | "search issues") [[ "$*" == *--json* ]] && echo "[]" || echo "no results" >&2 ;;
+  "pr view") echo "no pull requests found for this branch" >&2; exit 1 ;;
+  "auth status") echo "Logged in to github.com" ;;
+  *) echo "gh: not available here" >&2; exit 1 ;;
+esac
