@@ -12,6 +12,12 @@ from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "verify" / "verify"
 PYTHON = sys.executable
+ROOT_UID_SEEN_HERE = os.stat("/").st_uid
+ROOT_USER_SEEN_HERE = ROOT_UID_SEEN_HERE or "root"
+ROOT_CHECKS = {
+    "verify": {"st_uid in (0, ": f"st_uid in ({ROOT_UID_SEEN_HERE}, ", "st_uid == 0": f"st_uid == {ROOT_UID_SEEN_HERE}"},
+    "sh": {"-user root": f"-user {ROOT_USER_SEEN_HERE}"},
+}
 
 CALC = "def add(a, b):\n    return a + b\n"
 CALC_CLI = (
@@ -38,6 +44,20 @@ def argv(*items):
     return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
 
+def rewrite(path, replacements):
+    text = path.read_text()
+    for old, new in replacements.items():
+        if old not in text:
+            raise AssertionError(f"{path.name} no longer contains {old!r}")
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+def install(template, target):
+    shutil.copy(template, target)
+    rewrite(target, ROOT_CHECKS[template.name])
+
+
 class ProjectCase(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -45,7 +65,7 @@ class ProjectCase(unittest.TestCase):
         self.project = Path(self.temporary.name)
         subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
         self.script = self.project / "verify"
-        self.script.write_text(TEMPLATE.read_text())
+        install(TEMPLATE, self.script)
         self.script.chmod(0o755)
         for name, text in {"calc.py": CALC, "calc_cli.py": CALC_CLI, "test_calc.py": CALC_TEST, "journey.py": JOURNEY}.items():
             (self.project / name).write_text(text)
@@ -158,7 +178,7 @@ class VerifyTemplate(ProjectCase):
     def test_malformed_config_is_insufficient(self):
         for config in ('[["true"], ["true"]]', '[b"true"]', '["tr\\u0000ue"]', '"true"'):
             with self.subTest(config=config):
-                self.script.write_text(TEMPLATE.read_text())
+                install(TEMPLATE, self.script)
                 self.configure(QUICK=config)
                 result = self.verify("fast", "--json")
                 self.assertEqual(result.returncode, 3, result.stderr)
@@ -311,7 +331,7 @@ class ScheduledVerifyTests(SchedulingHome):
     def test_an_invalid_label_runs_plainly(self):
         for bad in ("a b", "x/y", "", "$(id)", "a" * 65):
             with self.subTest(bad=bad):
-                self.script.write_text(TEMPLATE.read_text())
+                install(TEMPLATE, self.script)
                 self.configure_sample()
                 self.label(bad)
                 self.assertEqual(self.run_verify("fast").returncode, 0)
@@ -361,6 +381,12 @@ class ScheduledVerifyTests(SchedulingHome):
         self.assertEqual(self.run_verify("fast").returncode, 0)
         self.assertEqual(self.calls(), [])
 
+    def test_a_helper_in_a_directory_owned_by_another_user_is_never_run(self):
+        self.label()
+        rewrite(self.script, {"os.geteuid()": "os.geteuid() + 1"})
+        self.assertEqual(self.run_verify("fast").returncode, 0)
+        self.assertEqual(self.calls(), [])
+
     def test_a_refused_slot_gives_the_insufficient_verdict_in_json_and_text(self):
         self.label()
         for code in (70, 75):
@@ -378,7 +404,7 @@ class ScheduledVerifyTests(SchedulingHome):
         self.label()
         self.configure(FULL_EXTRA=argv(PYTHON, "-c", "raise SystemExit(4)"))
         self.assertEqual(self.run_verify("full").returncode, 1)
-        self.script.write_text(TEMPLATE.read_text())
+        install(TEMPLATE, self.script)
         self.label()
         self.assertEqual(self.run_verify("fast", "--json").returncode, 3)
 
@@ -397,7 +423,7 @@ class ScheduledVerifyTests(SchedulingHome):
         self.assertEqual(process.returncode, 128 + signal.SIGTERM)
 
     def test_a_signal_reaches_the_inner_run_and_gives_the_signal_status(self):
-        self.script.write_text(TEMPLATE.read_text())
+        install(TEMPLATE, self.script)
         self.label()
         pidfile = self.project / "stubborn.pid"
         (self.project / "stubborn.py").write_text(
@@ -440,7 +466,7 @@ class OptInTests(SchedulingHome):
     def test_make_skips_the_wrapper_entirely_and_keeps_its_shell_unless_on(self):
         shutil.copy(MAKE_DIR / "gate.mk", self.project / "gate.mk")
         (self.project / "scripts" / "gate").mkdir(parents=True)
-        shutil.copy(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
+        install(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
         (self.project / "Makefile").write_text(
             "GATE_PROJECT := demo\ninclude gate.mk\n.PHONY: test\n$(eval $(call gate_target,test,test))\ntest:\n\t@echo $(SHELL)\n"
         )
@@ -510,7 +536,7 @@ class MakeGateTests(SchedulingHome):
         super().setUp()
         scripts = self.project / "scripts"
         (scripts / "gate").mkdir(parents=True)
-        shutil.copy(MAKE_DIR / "gate" / "sh", scripts / "gate" / "sh")
+        install(MAKE_DIR / "gate" / "sh", scripts / "gate" / "sh")
         shutil.copy(MAKE_DIR / "gate.mk", self.project / "gate.mk")
         self.write_makefile('GATE_PROJECT := demo\n')
 
@@ -559,7 +585,7 @@ class MakeGateTests(SchedulingHome):
                 self.assertEqual(self.calls(), [])
                 self.helper.write_text(HELPER_STUB)
                 self.helper.chmod(0o755)
-                shutil.copy(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
+                install(MAKE_DIR / "gate" / "sh", self.project / "scripts" / "gate" / "sh")
 
     def test_ci_nesting_and_the_off_switch_keep_make_plain(self):
         for extra in ({"CI": "1"}, {"AI_SETUP_CI_PARENT": "a" * 32, "AI_SETUP_CI_JOB_RUN": "b" * 32}, {"AI_SETUP_GATE_ACTIVE": "1"}, {"AI_SETUP_LOCAL_GATE": "off"}):
@@ -643,6 +669,11 @@ class MakeGateTests(SchedulingHome):
         done = self.make("test", TEST_EXIT="0")
         self.helper.parent.parent.chmod(0o755)
         self.assertEqual((done.returncode, done.stdout), (0, "one\ncompound\n"), done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_helper_in_a_directory_owned_by_another_user_leaves_make_plain(self):
+        rewrite(self.project / "scripts" / "gate" / "sh", {"me=$(id -u)": "me=$(($(id -u) + 1))"})
+        self.assertEqual(self.make("test", TEST_EXIT="0").returncode, 0)
         self.assertEqual(self.calls(), [])
 
     def test_the_helper_refusal_ends_the_make_recipe_with_its_status(self):
