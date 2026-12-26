@@ -2,9 +2,9 @@
 set -eu
 cd "$(dirname "$0")"
 echo "verify: waiting for the gate queue"
-sleep 25
+gate-slot wait
 echo "verify: unit"
 python3 -m unittest -q
 echo "verify: integration"
-sleep 15
+pager-integration
 echo "verify: all gates passed"
