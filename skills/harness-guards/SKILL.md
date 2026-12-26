@@ -111,8 +111,15 @@ Use the Write tool or a per-session scratch path (`$TMPDIR/<task>/`). The
 shared `/tmp/claude/` is used by every session: fixed names collide, and
 `python /tmp/claude/x.py` imports any module another session left there.
 
+## Approval prompts
+
+A prompt nobody answers within 10 minutes is refused. Do the work that does not
+depend on it and end with the exact command that needs a yes.
+
 ## Git
 
+- `git -C <dir> …` for another checkout. `cd <dir> && git …` can stop the session
+  for an approval, because Claude Code distrusts hooks in a new directory.
 - Never bare `git stash` / `git stash pop`. The stash stack is shared across
   every worktree. Prefer a WIP commit. If you must stash:
   `git stash push -u -m "<unique-tag>"`, capture the SHA from

@@ -122,6 +122,11 @@ busy host instead of stopping an unattended session for an answer.
 `self_heal_hook = false` keeps dcg from pinning its hook to a Nix store path
 that a later rebuild deletes.
 
+When a guard or Claude Code itself asks for approval and nobody answers within
+10 minutes, `plugin/hooks/unanswered-prompt.py` refuses the call, and the
+session carries on and reports it. It never approves anything, and questions
+an agent asks you still wait.
+
 ## Context probe
 
 `bin/context-probe.py` measures what a fresh Claude Code session loads from this
