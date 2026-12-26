@@ -17,7 +17,7 @@
   },
   "advisorModel": null,
   "autoCompactEnabled": true,
-  "autoCompactWindow": 200000,
+  "autoCompactWindow": 300000,
   "autoMemoryEnabled": false,
   "autoDreamEnabled": false,
   "claudeMdExcludes": [

@@ -407,7 +407,7 @@ configure_codex_settings() {
 import re, sys
 src, dst = sys.argv[1], sys.argv[2]
 text = open(src).read()
-line = "model_auto_compact_token_limit = 200000"
+line = "model_auto_compact_token_limit = 300000"
 if re.search(r"^model_auto_compact_token_limit\s*=", text, re.M):
     new_text = re.sub(r"^model_auto_compact_token_limit\s*=.*$", line, text, count=1, flags=re.M)
 else:
