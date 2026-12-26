@@ -1,0 +1,1 @@
+{"kind": "bugfix", "difficulty": "medium", "expect_effort_matters": true, "summary": "Cursor pagination loses microseconds; fix it without breaking tokens clients already hold.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

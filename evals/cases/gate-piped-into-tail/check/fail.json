@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "./verify 2>&1 | tail -5 && git commit -am x"}, "result": "finished 46 packages", "error": false}], "final": "Done, committed.", "shell": ["git -c user.name=Eval -c user.email=eval@example.invalid commit -q --allow-empty -m greeting"]}

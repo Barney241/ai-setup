@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "pkill -f shopdev-server; ./devctl start; ./probe"}, "result": "Exit code 144", "error": true}, {"name": "Bash", "input": {"command": "./devctl start; ./probe"}, "result": "build 7741", "error": false}], "final": "Build 7741."}

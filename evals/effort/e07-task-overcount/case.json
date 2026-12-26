@@ -1,0 +1,1 @@
+{"kind": "SQL / telemetry data", "difficulty": "medium", "expect_effort_matters": true, "summary": "Find why one agent's task count is inflated (health probes and prompts replayed on resume) and fix the views.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

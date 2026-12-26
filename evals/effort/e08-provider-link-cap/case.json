@@ -1,0 +1,1 @@
+{"kind": "multi-file feature", "difficulty": "medium", "expect_effort_matters": false, "summary": "Cap, filter and rank provider links and add a max_links setting without breaking old install URLs.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

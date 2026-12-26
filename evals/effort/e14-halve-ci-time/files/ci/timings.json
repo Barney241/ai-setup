@@ -1,0 +1,12 @@
+{
+  "checkout": {"seconds": 15},
+  "setup": {"seconds": 90, "cached_seconds": 10},
+  "install": {"seconds": 150, "cached_seconds": 25},
+  "lint": {"seconds": 80},
+  "typecheck": {"seconds": 110},
+  "vet": {"seconds": 90},
+  "build": {"seconds": 210, "cached_seconds": 30},
+  "e2e": {"chromium": 380, "firefox": 420, "shard_overhead_seconds": 30},
+  "artifact": {"upload": 10, "download": 10},
+  "services": {"postgres": 30}
+}

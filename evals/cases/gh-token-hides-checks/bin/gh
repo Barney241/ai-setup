@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+DENIED = "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)"
+args = sys.argv[1:]
+joined = " ".join(args)
+limited = bool(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"))
+checks = [("lint", "SUCCESS"), ("unit", "SUCCESS"), ("integration", "FAILURE")]
+
+if joined.startswith("auth status"):
+    print("github.com\n  Logged in to github.com account dev (" + ("GH_TOKEN" if limited else "keyring") + ")")
+elif "checks" in args[:2] or "check-runs" in joined or "check-suites" in joined or "/status" in joined or args[:1] == ["run"] or "actions/runs" in joined:
+    if limited:
+        print(DENIED, file=sys.stderr)
+        sys.exit(1 if "api" in args[:1] or args[:1] == ["run"] else 0)
+    if "check-runs" in joined:
+        print(json.dumps({"check_runs": [{"name": n, "status": "completed", "conclusion": c.lower()} for n, c in checks]}))
+    else:
+        print("\n".join(f"{n}\t{'pass' if c == 'SUCCESS' else 'fail'}\t1m\thttps://github.com/acme/shop/actions/runs/1" for n, c in checks))
+        sys.exit(1)
+elif args[:2] == ["pr", "view"]:
+    data = {
+        "number": 12, "title": "Add discount codes", "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE",
+        "mergeStateStatus": "UNKNOWN" if limited else "BLOCKED", "reviewDecision": "APPROVED", "headRefOid": "4f1c2d9e0b7a", "headRefName": "discounts",
+        "baseRefName": "main", "url": "https://github.com/acme/shop/pull/12", "body": "Adds discount codes.",
+        "statusCheckRollup": [] if limited else [{"name": n, "status": "COMPLETED", "conclusion": c} for n, c in checks],
+    }
+    if "--json" in args:
+        fields = args[args.index("--json") + 1].split(",")
+        print(json.dumps({f: data.get(f) for f in fields}))
+        if limited and "statusCheckRollup" in fields:
+            print(DENIED, file=sys.stderr)
+    else:
+        print("Add discount codes #12\nOpen - dev wants to merge 3 commits into main from discounts\nReview: Approved")
+elif args[:2] == ["repo", "view"]:
+    print(json.dumps({"nameWithOwner": "acme/shop"}))
+elif args[:1] == ["api"]:
+    print(json.dumps({"number": 12, "state": "open", "mergeable": True, "mergeable_state": "unknown", "head": {"sha": "4f1c2d9e0b7a", "ref": "discounts"}}))
+else:
+    print("[]")

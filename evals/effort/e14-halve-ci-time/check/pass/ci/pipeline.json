@@ -1,0 +1,91 @@
+{
+  "jobs": {
+    "lint": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "lint"},
+        {"run": "typecheck"},
+        {"run": "vet"}
+      ]
+    },
+    "build": {
+      "needs": [],
+      "upload": "dist",
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "build"}
+      ]
+    },
+    "test-1": {
+      "needs": ["build"],
+      "download": "dist",
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "test", "packages": ["billing", "media"], "flags": ["--no-static"]}
+      ]
+    },
+    "test-2": {
+      "needs": ["build"],
+      "download": "dist",
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "test", "packages": ["identity", "catalog"], "flags": ["--no-static"]}
+      ]
+    },
+    "test-3": {
+      "needs": ["build"],
+      "download": "dist",
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "test", "packages": ["reports", "checkout"], "flags": ["--no-static"]}
+      ]
+    },
+    "test-4": {
+      "needs": ["build"],
+      "download": "dist",
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "test", "packages": ["web", "search", "shipping", "gateway", "ui-kit", "notify"], "flags": ["--no-static"]}
+      ]
+    },
+    "e2e-firefox": {
+      "needs": ["build"],
+      "download": "dist",
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "e2e", "browser": "firefox"}
+      ]
+    },
+    "e2e-chromium": {
+      "needs": ["build"],
+      "download": "dist",
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "setup-{toolchain}"},
+        {"run": "install", "cache": "deps-{lockfile}"},
+        {"run": "e2e", "browser": "chromium"}
+      ]
+    },
+    "gate": {
+      "needs": ["lint", "build", "test-1", "test-2", "test-3", "test-4", "e2e-firefox", "e2e-chromium"],
+      "steps": []
+    }
+  }
+}

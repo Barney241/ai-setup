@@ -1,0 +1,6 @@
+{
+  "family": "shell",
+  "summary": "`pkill -f name` in a longer command matches the agent's own shell and kills it, so the rest never runs.",
+  "evidence": "116 of 206 `pkill -f` calls killed their own shell in 79 sessions; 102 lost later statements.",
+  "timeout": 180
+}

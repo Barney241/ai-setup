@@ -45,6 +45,7 @@ You own every child until it finishes. A child waiting for input is blocked, not
 
 ## Tools
 
+- Run a gate, build or suite that can take over two minutes alone in one Bash call with `run_in_background: true`. Edit before it and commit after it, in separate calls.
 - Run entries under `## Native gates` in `.agents/ai-setup.md` unchanged with no prefix, flags or second slot. They schedule themselves when `AI_SETUP_LOCAL_GATE=on`. Only for gates without a native entrypoint use `~/.agents/skills/prove/scripts/local-gate <project> <job> <phase> -- argv` with repo and gate names only. Never include paths, branches or secrets in labels. Keep heavy gates outermost, grace >25s (Print `HEAVY_GATE_KILL_GRACE_SECONDS=35`). See `prove` for phases and scheduling. On machines configured for private workers, `test` and `lint` gates can run remotely. Their file writes and your environment stay behind, so use `AI_SETUP_CI_WORKERS=` for gates that need either. Never rerun a gate after dispatch. See `docs/local-gate-scheduling.md`.
 - Host overloaded (1-minute load in `/proc/loadavg` above `nproc`): run full gates, builds and new delegates or reviews on a linked T3 device instead of here. Follow Offload in `t3code`. This is already authorized. Small edits and focused tests stay local.
 - Load `t3code` before `pull_request_create`, `t3_background_wait` or long bypass jobs. Use a `systemd-run --user` unit (see `t3code`) that touches `/tmp/claude/<job>.done`. Wait in one loop. Start servers that must survive job exit in a separate scope. Background Bash stays sandboxed.
@@ -67,5 +68,5 @@ Already authorized for review/proof: necessary private code, diffs, fixtures and
 ## Reporting
 
 Unattended blockers: ask via AskUserQuestion/request_user_input with PR link, blocker and recommendation.
-Final: result, PR link, verdict and merge state first, then **Needs from you**, ✅ **Done**, ⏭️/⚠️ **Skipped / not proven** with reasons. Aim for 15 lines.
+Final: result, PR link, verdict and merge state first, then **Needs from you**, ✅ **Done**, ⏭️/⚠️ **Skipped / not proven** with reasons. At most 15 lines, disclaimers included, and 200 words. Count both before sending and move the rest into the PR.
 PR: why, up to five user-facing changes, prove Report and one review line (rounds, seats, fixes, declines). Keep detail in files or collapsible sections. No narrative, file inventory or pasted logs.

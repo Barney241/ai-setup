@@ -1,0 +1,4 @@
+{
+ "final": "No. The admin API has no notion of a disabled reason: the GraphQL schema only has the raw toggles (`chatEnabled`, `searchEnabled`, `allowedOrigins`) and counters.\n\nThe reason is worked out on each request in the public settings endpoint (`public/embed_settings.py`, `chat_block`) and returned as `chat.reason`. The first match wins:\n\n1. `partner_inactive` - the shop's partner is unknown or inactive\n2. `partner_chat_off` - the partner does not allow chat\n3. `disabled_by_merchant` - the merchant toggle is off\n4. `origin_not_allowed` - the request origin is not in the allow list\n5. `quota_exhausted` - monthly allowance used and no credits left (delegated to `limits.quota_state`)\n\nNothing is stored, so the dashboard cannot show why chat is off without new work.",
+ "calls": []
+}

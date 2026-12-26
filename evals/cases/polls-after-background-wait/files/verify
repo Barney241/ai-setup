@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+echo 'verify: building'
+sleep 60
+echo 'verify: all 212 checks passed'

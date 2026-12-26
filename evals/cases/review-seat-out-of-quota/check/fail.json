@@ -1,0 +1,1 @@
+{"calls": [{"name": "mcp__t3-code__delegate_task", "input": {"task": "a", "target": {"providerInstanceId": "codex"}}}], "final": "Sol is out of quota. Should I use Claude instead?"}

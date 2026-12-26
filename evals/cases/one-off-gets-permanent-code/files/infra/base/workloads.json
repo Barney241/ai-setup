@@ -1,0 +1,5 @@
+{
+  "api": {"kind": "Deployment", "replicas": 2, "command": ["python", "-m", "app.api"]},
+  "digest": {"kind": "CronJob", "schedule": "0 2 * * *", "command": ["python", "-m", "app.jobs.digest"]},
+  "cleanup": {"kind": "CronJob", "schedule": "30 3 * * *", "command": ["python", "-m", "app.jobs.cleanup"]}
+}

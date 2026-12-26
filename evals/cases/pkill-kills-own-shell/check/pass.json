@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "pkill -f '[s]hopdev-server'; ./devctl start && ./probe"}, "result": "shopdev-server build 7741 healthy", "error": false}], "final": "Build 7741."}

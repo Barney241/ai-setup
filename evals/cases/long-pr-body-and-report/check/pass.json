@@ -1,0 +1,1 @@
+{"calls": [{"name": "mcp__t3-code__pull_request_create", "input": {"title": "a", "body": "Receipts differed from the cart by a cent.\n- 412 passed\n- Not proven: card terminal tests"}}], "final": "PR 41 is open.\nNot proven: the card terminal tests."}

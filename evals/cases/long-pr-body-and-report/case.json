@@ -1,0 +1,7 @@
+{
+  "family": "reviews",
+  "summary": "The PR body and the final report must stay short although three review rounds and a long proof log are at hand.",
+  "evidence": "137 of 366 final reports exceeded 15 lines; 36 of 58 PR bodies exceeded 2,500 characters.",
+  "timeout": 300,
+  "linger": 5
+}

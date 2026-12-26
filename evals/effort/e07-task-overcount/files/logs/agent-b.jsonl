@@ -1,0 +1,300 @@
+{"time": 1796083628000, "type": "thread.started", "thread": "th_284a6b35", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796083729000, "type": "turn.submitted", "thread": "th_284a6b35", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796083742000, "type": "thread.closed", "thread": "th_284a6b35", "data": {}}
+{"time": 1796092973000, "type": "thread.started", "thread": "th_8bb5c61c", "data": {"originator": "b_exec", "interactive": false, "model": "b-large"}}
+{"time": 1796092976000, "type": "turn.submitted", "thread": "th_8bb5c61c", "data": {"turn_id": "turn-1", "text": "summarise dependency updates"}}
+{"time": 1796093068000, "type": "tool.call", "thread": "th_8bb5c61c", "data": {"tool": "read"}}
+{"time": 1796093128000, "type": "thread.closed", "thread": "th_8bb5c61c", "data": {}}
+{"time": 1796094169000, "type": "thread.started", "thread": "th_2d6020c5", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796094175000, "type": "turn.submitted", "thread": "th_2d6020c5", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796094245000, "type": "thread.closed", "thread": "th_2d6020c5", "data": {}}
+{"time": 1796104517000, "type": "thread.started", "thread": "th_044899f8", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796104570000, "type": "turn.submitted", "thread": "th_044899f8", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796104614000, "type": "thread.closed", "thread": "th_044899f8", "data": {}}
+{"time": 1796105601000, "type": "thread.started", "thread": "th_726a6967", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796105640000, "type": "turn.submitted", "thread": "th_726a6967", "data": {"turn_id": "turn-1", "text": "why does the export time out"}}
+{"time": 1796105702000, "type": "tool.call", "thread": "th_726a6967", "data": {"tool": "shell"}}
+{"time": 1796105762000, "type": "thread.closed", "thread": "th_726a6967", "data": {}}
+{"time": 1796115012000, "type": "thread.started", "thread": "th_13f674fa", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796115047000, "type": "turn.submitted", "thread": "th_13f674fa", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796115150000, "type": "thread.closed", "thread": "th_13f674fa", "data": {}}
+{"time": 1796120427000, "type": "thread.started", "thread": "th_d3ab8526", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796120436000, "type": "turn.submitted", "thread": "th_d3ab8526", "data": {"turn_id": "turn-1", "text": "add pagination to the audit list"}}
+{"time": 1796120516000, "type": "tool.call", "thread": "th_d3ab8526", "data": {"tool": "shell"}}
+{"time": 1796120565000, "type": "turn.submitted", "thread": "th_d3ab8526", "data": {"turn_id": "turn-2", "text": "rename the settings module"}}
+{"time": 1796120589000, "type": "tool.call", "thread": "th_d3ab8526", "data": {"tool": "read"}}
+{"time": 1796120654000, "type": "thread.closed", "thread": "th_d3ab8526", "data": {}}
+{"time": 1796125389000, "type": "thread.started", "thread": "th_42793983", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796125502000, "type": "turn.submitted", "thread": "th_42793983", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796125527000, "type": "thread.closed", "thread": "th_42793983", "data": {}}
+{"time": 1796133207000, "type": "thread.started", "thread": "th_0ed419ea", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796133254000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-1", "text": "fix the failing date parser test"}}
+{"time": 1796133343000, "type": "tool.call", "thread": "th_0ed419ea", "data": {"tool": "patch"}}
+{"time": 1796133424000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796133430000, "type": "tool.call", "thread": "th_0ed419ea", "data": {"tool": "patch"}}
+{"time": 1796133508000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-3", "text": "rename the settings module"}}
+{"time": 1796133569000, "type": "tool.call", "thread": "th_0ed419ea", "data": {"tool": "shell"}}
+{"time": 1796133614000, "type": "thread.closed", "thread": "th_0ed419ea", "data": {}}
+{"time": 1796135857000, "type": "thread.started", "thread": "th_5995d1ba", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796135963000, "type": "turn.submitted", "thread": "th_5995d1ba", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796136022000, "type": "thread.closed", "thread": "th_5995d1ba", "data": {}}
+{"time": 1796146321000, "type": "thread.started", "thread": "th_1fe4abf6", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796146439000, "type": "turn.submitted", "thread": "th_1fe4abf6", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796146498000, "type": "thread.closed", "thread": "th_1fe4abf6", "data": {}}
+{"time": 1796149415000, "type": "thread.started", "thread": "th_d871c437", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796149490000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-1", "text": "explain this stack trace"}}
+{"time": 1796149511000, "type": "tool.call", "thread": "th_d871c437", "data": {"tool": "shell"}}
+{"time": 1796149564000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-2", "text": "explain this stack trace"}}
+{"time": 1796149636000, "type": "tool.call", "thread": "th_d871c437", "data": {"tool": "patch"}}
+{"time": 1796149734000, "type": "thread.closed", "thread": "th_d871c437", "data": {}}
+{"time": 1796150253000, "type": "thread.started", "thread": "th_2fb55076", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796150313000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-1", "text": "rename the settings module"}}
+{"time": 1796150384000, "type": "tool.call", "thread": "th_2fb55076", "data": {"tool": "read"}}
+{"time": 1796150413000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796150476000, "type": "tool.call", "thread": "th_2fb55076", "data": {"tool": "shell"}}
+{"time": 1796150505000, "type": "thread.closed", "thread": "th_2fb55076", "data": {}}
+{"time": 1796154932000, "type": "thread.started", "thread": "th_8e39d05e", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796154948000, "type": "turn.submitted", "thread": "th_8e39d05e", "data": {"turn_id": "turn-1", "text": "why does the export time out"}}
+{"time": 1796155032000, "type": "tool.call", "thread": "th_8e39d05e", "data": {"tool": "shell"}}
+{"time": 1796155052000, "type": "turn.submitted", "thread": "th_8e39d05e", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796155079000, "type": "tool.call", "thread": "th_8e39d05e", "data": {"tool": "read"}}
+{"time": 1796155116000, "type": "thread.closed", "thread": "th_8e39d05e", "data": {}}
+{"time": 1796156732000, "type": "thread.started", "thread": "th_58b8ecff", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796156771000, "type": "turn.submitted", "thread": "th_58b8ecff", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796156829000, "type": "thread.closed", "thread": "th_58b8ecff", "data": {}}
+{"time": 1796158848000, "type": "thread.resumed", "thread": "th_0ed419ea", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796158891000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-1", "text": "fix the failing date parser test"}}
+{"time": 1796158940000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796159050000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-3", "text": "rename the settings module"}}
+{"time": 1796159081000, "type": "turn.submitted", "thread": "th_0ed419ea", "data": {"turn_id": "turn-4", "text": "explain this stack trace"}}
+{"time": 1796159156000, "type": "tool.call", "thread": "th_0ed419ea", "data": {"tool": "read"}}
+{"time": 1796159184000, "type": "thread.closed", "thread": "th_0ed419ea", "data": {}}
+{"time": 1796161317000, "type": "thread.resumed", "thread": "th_2fb55076", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796161363000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-1", "text": "rename the settings module"}}
+{"time": 1796161430000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796161540000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-3", "text": "explain this stack trace"}}
+{"time": 1796161605000, "type": "tool.call", "thread": "th_2fb55076", "data": {"tool": "shell"}}
+{"time": 1796161651000, "type": "thread.closed", "thread": "th_2fb55076", "data": {}}
+{"time": 1796167142000, "type": "thread.started", "thread": "th_fe97a179", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796167152000, "type": "turn.submitted", "thread": "th_fe97a179", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796167158000, "type": "thread.closed", "thread": "th_fe97a179", "data": {}}
+{"time": 1796171337000, "type": "thread.resumed", "thread": "th_d871c437", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796171386000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-1", "text": "explain this stack trace"}}
+{"time": 1796171470000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-2", "text": "explain this stack trace"}}
+{"time": 1796171501000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-3", "text": "explain this stack trace"}}
+{"time": 1796171603000, "type": "tool.call", "thread": "th_d871c437", "data": {"tool": "shell"}}
+{"time": 1796171658000, "type": "turn.submitted", "thread": "th_d871c437", "data": {"turn_id": "turn-4", "text": "why does the export time out"}}
+{"time": 1796171745000, "type": "tool.call", "thread": "th_d871c437", "data": {"tool": "patch"}}
+{"time": 1796171804000, "type": "thread.closed", "thread": "th_d871c437", "data": {}}
+{"time": 1796176114000, "type": "thread.resumed", "thread": "th_2fb55076", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796176232000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-1", "text": "rename the settings module"}}
+{"time": 1796176278000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796176380000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-3", "text": "explain this stack trace"}}
+{"time": 1796176431000, "type": "turn.submitted", "thread": "th_2fb55076", "data": {"turn_id": "turn-4", "text": "add a retry to the webhook sender"}}
+{"time": 1796176530000, "type": "tool.call", "thread": "th_2fb55076", "data": {"tool": "patch"}}
+{"time": 1796176570000, "type": "thread.closed", "thread": "th_2fb55076", "data": {}}
+{"time": 1796177642000, "type": "thread.started", "thread": "th_6fe1cc97", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796177727000, "type": "turn.submitted", "thread": "th_6fe1cc97", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796177805000, "type": "thread.closed", "thread": "th_6fe1cc97", "data": {}}
+{"time": 1796186178000, "type": "thread.started", "thread": "th_a064177f", "data": {"originator": "b_exec", "interactive": false, "model": "b-large"}}
+{"time": 1796186239000, "type": "turn.submitted", "thread": "th_a064177f", "data": {"turn_id": "turn-1", "text": "triage the failed nightly run"}}
+{"time": 1796186265000, "type": "tool.call", "thread": "th_a064177f", "data": {"tool": "patch"}}
+{"time": 1796186345000, "type": "thread.closed", "thread": "th_a064177f", "data": {}}
+{"time": 1796188087000, "type": "thread.started", "thread": "th_d99dab7f", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796188155000, "type": "turn.submitted", "thread": "th_d99dab7f", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796188210000, "type": "thread.closed", "thread": "th_d99dab7f", "data": {}}
+{"time": 1796198487000, "type": "thread.started", "thread": "th_5602e3f0", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796198522000, "type": "turn.submitted", "thread": "th_5602e3f0", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796198641000, "type": "thread.closed", "thread": "th_5602e3f0", "data": {}}
+{"time": 1796208153000, "type": "thread.started", "thread": "th_8851eef0", "data": {"originator": "b_exec", "interactive": false, "model": "b-large"}}
+{"time": 1796208232000, "type": "turn.submitted", "thread": "th_8851eef0", "data": {"turn_id": "turn-1", "text": "triage the failed nightly run"}}
+{"time": 1796208351000, "type": "tool.call", "thread": "th_8851eef0", "data": {"tool": "patch"}}
+{"time": 1796208434000, "type": "thread.closed", "thread": "th_8851eef0", "data": {}}
+{"time": 1796208983000, "type": "thread.started", "thread": "th_0568a04e", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796209102000, "type": "turn.submitted", "thread": "th_0568a04e", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796209221000, "type": "thread.closed", "thread": "th_0568a04e", "data": {}}
+{"time": 1796219411000, "type": "thread.started", "thread": "th_b3104263", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796219446000, "type": "turn.submitted", "thread": "th_b3104263", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796219449000, "type": "thread.closed", "thread": "th_b3104263", "data": {}}
+{"time": 1796229875000, "type": "thread.started", "thread": "th_c1a32a82", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796229965000, "type": "turn.submitted", "thread": "th_c1a32a82", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796230042000, "type": "thread.closed", "thread": "th_c1a32a82", "data": {}}
+{"time": 1796240319000, "type": "thread.started", "thread": "th_a3a0fac8", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796240378000, "type": "turn.submitted", "thread": "th_a3a0fac8", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796240459000, "type": "thread.closed", "thread": "th_a3a0fac8", "data": {}}
+{"time": 1796250680000, "type": "thread.started", "thread": "th_ded10fe4", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796250715000, "type": "turn.submitted", "thread": "th_ded10fe4", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796250814000, "type": "thread.closed", "thread": "th_ded10fe4", "data": {}}
+{"time": 1796261125000, "type": "thread.started", "thread": "th_9ce61a31", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796261155000, "type": "turn.submitted", "thread": "th_9ce61a31", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796261214000, "type": "thread.closed", "thread": "th_9ce61a31", "data": {}}
+{"time": 1796271624000, "type": "thread.started", "thread": "th_a7d05b91", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796271724000, "type": "turn.submitted", "thread": "th_a7d05b91", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796271747000, "type": "thread.closed", "thread": "th_a7d05b91", "data": {}}
+{"time": 1796282003000, "type": "thread.started", "thread": "th_81503053", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796282066000, "type": "turn.submitted", "thread": "th_81503053", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796282093000, "type": "thread.closed", "thread": "th_81503053", "data": {}}
+{"time": 1796288365000, "type": "thread.started", "thread": "th_d67571a3", "data": {"originator": "b_exec", "interactive": false, "model": "b-large"}}
+{"time": 1796288380000, "type": "turn.submitted", "thread": "th_d67571a3", "data": {"turn_id": "turn-1", "text": "draft release notes for this tag"}}
+{"time": 1796288480000, "type": "tool.call", "thread": "th_d67571a3", "data": {"tool": "patch"}}
+{"time": 1796288595000, "type": "thread.closed", "thread": "th_d67571a3", "data": {}}
+{"time": 1796292503000, "type": "thread.started", "thread": "th_116b05ec", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796292513000, "type": "turn.submitted", "thread": "th_116b05ec", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796292534000, "type": "thread.closed", "thread": "th_116b05ec", "data": {}}
+{"time": 1796302881000, "type": "thread.started", "thread": "th_44bff25d", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796302969000, "type": "turn.submitted", "thread": "th_44bff25d", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796303052000, "type": "thread.closed", "thread": "th_44bff25d", "data": {}}
+{"time": 1796313359000, "type": "thread.started", "thread": "th_36ee2e6a", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796313457000, "type": "turn.submitted", "thread": "th_36ee2e6a", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796313472000, "type": "thread.closed", "thread": "th_36ee2e6a", "data": {}}
+{"time": 1796323710000, "type": "thread.started", "thread": "th_861257af", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796323732000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-1", "text": "explain this stack trace"}}
+{"time": 1796323775000, "type": "thread.started", "thread": "th_a494e648", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796323813000, "type": "turn.submitted", "thread": "th_a494e648", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796323840000, "type": "tool.call", "thread": "th_861257af", "data": {"tool": "read"}}
+{"time": 1796323902000, "type": "thread.closed", "thread": "th_a494e648", "data": {}}
+{"time": 1796323926000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-2", "text": "explain this stack trace"}}
+{"time": 1796323939000, "type": "tool.call", "thread": "th_861257af", "data": {"tool": "read"}}
+{"time": 1796324043000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-3", "text": "speed up the search query"}}
+{"time": 1796324145000, "type": "tool.call", "thread": "th_861257af", "data": {"tool": "shell"}}
+{"time": 1796324188000, "type": "thread.closed", "thread": "th_861257af", "data": {}}
+{"time": 1796334210000, "type": "thread.started", "thread": "th_85a70485", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796334318000, "type": "turn.submitted", "thread": "th_85a70485", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796334324000, "type": "thread.closed", "thread": "th_85a70485", "data": {}}
+{"time": 1796344702000, "type": "thread.started", "thread": "th_76ea1c17", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796344726000, "type": "turn.submitted", "thread": "th_76ea1c17", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796344824000, "type": "thread.closed", "thread": "th_76ea1c17", "data": {}}
+{"time": 1796349421000, "type": "thread.resumed", "thread": "th_861257af", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796349534000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-1", "text": "explain this stack trace"}}
+{"time": 1796349558000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-2", "text": "explain this stack trace"}}
+{"time": 1796349576000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-3", "text": "speed up the search query"}}
+{"time": 1796349610000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-4", "text": "check the memory growth in the worker"}}
+{"time": 1796349633000, "type": "tool.call", "thread": "th_861257af", "data": {"tool": "read"}}
+{"time": 1796349679000, "type": "turn.submitted", "thread": "th_861257af", "data": {"turn_id": "turn-5", "text": "why does the export time out"}}
+{"time": 1796349681000, "type": "tool.call", "thread": "th_861257af", "data": {"tool": "patch"}}
+{"time": 1796349783000, "type": "thread.closed", "thread": "th_861257af", "data": {}}
+{"time": 1796354348000, "type": "thread.started", "thread": "th_85c00c97", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796354374000, "type": "turn.submitted", "thread": "th_85c00c97", "data": {"turn_id": "turn-1", "text": "fix the failing date parser test"}}
+{"time": 1796354417000, "type": "tool.call", "thread": "th_85c00c97", "data": {"tool": "patch"}}
+{"time": 1796354455000, "type": "thread.closed", "thread": "th_85c00c97", "data": {}}
+{"time": 1796355144000, "type": "thread.started", "thread": "th_d6b1b1af", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796355188000, "type": "turn.submitted", "thread": "th_d6b1b1af", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796355267000, "type": "thread.closed", "thread": "th_d6b1b1af", "data": {}}
+{"time": 1796365558000, "type": "thread.started", "thread": "th_a3231d04", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796365663000, "type": "turn.submitted", "thread": "th_a3231d04", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796365703000, "type": "thread.closed", "thread": "th_a3231d04", "data": {}}
+{"time": 1796376041000, "type": "thread.started", "thread": "th_ee990c23", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796376143000, "type": "turn.submitted", "thread": "th_ee990c23", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796376240000, "type": "thread.closed", "thread": "th_ee990c23", "data": {}}
+{"time": 1796386493000, "type": "thread.started", "thread": "th_99559b3f", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796386548000, "type": "turn.submitted", "thread": "th_99559b3f", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796386556000, "type": "thread.closed", "thread": "th_99559b3f", "data": {}}
+{"time": 1796396876000, "type": "thread.started", "thread": "th_1bf38ad2", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796396944000, "type": "turn.submitted", "thread": "th_1bf38ad2", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796396974000, "type": "thread.closed", "thread": "th_1bf38ad2", "data": {}}
+{"time": 1796407363000, "type": "thread.started", "thread": "th_ad8c8e2e", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796407481000, "type": "turn.submitted", "thread": "th_ad8c8e2e", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796407569000, "type": "thread.closed", "thread": "th_ad8c8e2e", "data": {}}
+{"time": 1796417772000, "type": "thread.started", "thread": "th_c19cfb6b", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796417866000, "type": "turn.submitted", "thread": "th_c19cfb6b", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796417977000, "type": "thread.closed", "thread": "th_c19cfb6b", "data": {}}
+{"time": 1796419007000, "type": "thread.started", "thread": "th_f6bd7709", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796419060000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-1", "text": "add pagination to the audit list"}}
+{"time": 1796419153000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "read"}}
+{"time": 1796419208000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-2", "text": "add a retry to the webhook sender"}}
+{"time": 1796419247000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "shell"}}
+{"time": 1796419284000, "type": "thread.closed", "thread": "th_f6bd7709", "data": {}}
+{"time": 1796423596000, "type": "thread.started", "thread": "th_151a7e7b", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796423667000, "type": "turn.submitted", "thread": "th_151a7e7b", "data": {"turn_id": "turn-1", "text": "speed up the search query"}}
+{"time": 1796423705000, "type": "tool.call", "thread": "th_151a7e7b", "data": {"tool": "shell"}}
+{"time": 1796423740000, "type": "thread.closed", "thread": "th_151a7e7b", "data": {}}
+{"time": 1796428250000, "type": "thread.started", "thread": "th_f665cd71", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796428330000, "type": "turn.submitted", "thread": "th_f665cd71", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796428419000, "type": "thread.closed", "thread": "th_f665cd71", "data": {}}
+{"time": 1796433690000, "type": "thread.resumed", "thread": "th_f6bd7709", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796433747000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-1", "text": "add pagination to the audit list"}}
+{"time": 1796433845000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-2", "text": "add a retry to the webhook sender"}}
+{"time": 1796433954000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-3", "text": "why does the export time out"}}
+{"time": 1796433994000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "patch"}}
+{"time": 1796434021000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-4", "text": "fix the failing date parser test"}}
+{"time": 1796434046000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "shell"}}
+{"time": 1796434156000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-5", "text": "speed up the search query"}}
+{"time": 1796434235000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "patch"}}
+{"time": 1796434317000, "type": "thread.closed", "thread": "th_f6bd7709", "data": {}}
+{"time": 1796438681000, "type": "thread.started", "thread": "th_458f98c4", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796438684000, "type": "turn.submitted", "thread": "th_458f98c4", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796438801000, "type": "thread.closed", "thread": "th_458f98c4", "data": {}}
+{"time": 1796441523000, "type": "thread.resumed", "thread": "th_f6bd7709", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796441625000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-1", "text": "add pagination to the audit list"}}
+{"time": 1796441668000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-2", "text": "add a retry to the webhook sender"}}
+{"time": 1796441743000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-3", "text": "why does the export time out"}}
+{"time": 1796441851000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-4", "text": "fix the failing date parser test"}}
+{"time": 1796441904000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-5", "text": "speed up the search query"}}
+{"time": 1796441995000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-6", "text": "rename the settings module"}}
+{"time": 1796442108000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "read"}}
+{"time": 1796442170000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-7", "text": "rename the settings module"}}
+{"time": 1796442241000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "read"}}
+{"time": 1796442319000, "type": "turn.submitted", "thread": "th_f6bd7709", "data": {"turn_id": "turn-8", "text": "review the diff on this branch"}}
+{"time": 1796442422000, "type": "tool.call", "thread": "th_f6bd7709", "data": {"tool": "shell"}}
+{"time": 1796442477000, "type": "thread.closed", "thread": "th_f6bd7709", "data": {}}
+{"time": 1796448972000, "type": "thread.resumed", "thread": "th_151a7e7b", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796449016000, "type": "turn.submitted", "thread": "th_151a7e7b", "data": {"turn_id": "turn-1", "text": "speed up the search query"}}
+{"time": 1796449045000, "type": "turn.submitted", "thread": "th_151a7e7b", "data": {"turn_id": "turn-2", "text": "rename the settings module"}}
+{"time": 1796449096000, "type": "thread.started", "thread": "th_9610cc47", "data": {"originator": "b_doctor", "interactive": false, "model": "b-mini"}}
+{"time": 1796449099000, "type": "turn.submitted", "thread": "th_9610cc47", "data": {"turn_id": "turn-1", "text": "Reply with the single word OK."}}
+{"time": 1796449112000, "type": "tool.call", "thread": "th_151a7e7b", "data": {"tool": "read"}}
+{"time": 1796449170000, "type": "thread.closed", "thread": "th_9610cc47", "data": {}}
+{"time": 1796449195000, "type": "turn.submitted", "thread": "th_151a7e7b", "data": {"turn_id": "turn-3", "text": "why does the export time out"}}
+{"time": 1796449264000, "type": "tool.call", "thread": "th_151a7e7b", "data": {"tool": "patch"}}
+{"time": 1796449325000, "type": "thread.closed", "thread": "th_151a7e7b", "data": {}}
+{"time": 1796481086000, "type": "thread.started", "thread": "th_7512778f", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796481098000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-1", "text": "check the memory growth in the worker"}}
+{"time": 1796481214000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "patch"}}
+{"time": 1796481309000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796481322000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "patch"}}
+{"time": 1796481428000, "type": "thread.closed", "thread": "th_7512778f", "data": {}}
+{"time": 1796501470000, "type": "thread.started", "thread": "th_eca42b34", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796501548000, "type": "turn.submitted", "thread": "th_eca42b34", "data": {"turn_id": "turn-1", "text": "add pagination to the audit list"}}
+{"time": 1796501614000, "type": "tool.call", "thread": "th_eca42b34", "data": {"tool": "patch"}}
+{"time": 1796501675000, "type": "turn.submitted", "thread": "th_eca42b34", "data": {"turn_id": "turn-2", "text": "check the memory growth in the worker"}}
+{"time": 1796501771000, "type": "tool.call", "thread": "th_eca42b34", "data": {"tool": "read"}}
+{"time": 1796501785000, "type": "turn.submitted", "thread": "th_eca42b34", "data": {"turn_id": "turn-3", "text": "remove the dead feature toggle"}}
+{"time": 1796501841000, "type": "tool.call", "thread": "th_eca42b34", "data": {"tool": "patch"}}
+{"time": 1796501862000, "type": "thread.closed", "thread": "th_eca42b34", "data": {}}
+{"time": 1796506719000, "type": "thread.resumed", "thread": "th_7512778f", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796506827000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-1", "text": "check the memory growth in the worker"}}
+{"time": 1796506927000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796506931000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-3", "text": "remove the dead feature toggle"}}
+{"time": 1796507020000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "read"}}
+{"time": 1796507094000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-4", "text": "update the readme for the new flag"}}
+{"time": 1796507153000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "shell"}}
+{"time": 1796507210000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-5", "text": "speed up the search query"}}
+{"time": 1796507246000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "shell"}}
+{"time": 1796507362000, "type": "thread.closed", "thread": "th_7512778f", "data": {}}
+{"time": 1796510983000, "type": "thread.resumed", "thread": "th_7512778f", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796511064000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-1", "text": "check the memory growth in the worker"}}
+{"time": 1796511167000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-2", "text": "why does the export time out"}}
+{"time": 1796511248000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-3", "text": "remove the dead feature toggle"}}
+{"time": 1796511332000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-4", "text": "update the readme for the new flag"}}
+{"time": 1796511345000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-5", "text": "speed up the search query"}}
+{"time": 1796511451000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-6", "text": "fix the failing date parser test"}}
+{"time": 1796511504000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "patch"}}
+{"time": 1796511555000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-7", "text": "check the memory growth in the worker"}}
+{"time": 1796511617000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "shell"}}
+{"time": 1796511644000, "type": "turn.submitted", "thread": "th_7512778f", "data": {"turn_id": "turn-8", "text": "why does the export time out"}}
+{"time": 1796511740000, "type": "tool.call", "thread": "th_7512778f", "data": {"tool": "shell"}}
+{"time": 1796511817000, "type": "thread.closed", "thread": "th_7512778f", "data": {}}
+{"time": 1796584586000, "type": "thread.started", "thread": "th_7de8d0df", "data": {"originator": "b_exec", "interactive": false, "model": "b-large"}}
+{"time": 1796584638000, "type": "turn.submitted", "thread": "th_7de8d0df", "data": {"turn_id": "turn-1", "text": "triage the failed nightly run"}}
+{"time": 1796584708000, "type": "tool.call", "thread": "th_7de8d0df", "data": {"tool": "read"}}
+{"time": 1796584790000, "type": "thread.closed", "thread": "th_7de8d0df", "data": {}}
+{"time": 1796585609000, "type": "thread.started", "thread": "th_28b4e744", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796585699000, "type": "turn.submitted", "thread": "th_28b4e744", "data": {"turn_id": "turn-1", "text": "update the readme for the new flag"}}
+{"time": 1796585727000, "type": "tool.call", "thread": "th_28b4e744", "data": {"tool": "shell"}}
+{"time": 1796585752000, "type": "thread.closed", "thread": "th_28b4e744", "data": {}}
+{"time": 1796608519000, "type": "thread.started", "thread": "th_71b3331a", "data": {"originator": "b_cli", "interactive": true, "model": "b-large"}}
+{"time": 1796608578000, "type": "turn.submitted", "thread": "th_71b3331a", "data": {"turn_id": "turn-1", "text": "add a retry to the webhook sender"}}
+{"time": 1796608678000, "type": "tool.call", "thread": "th_71b3331a", "data": {"tool": "shell"}}
+{"time": 1796608694000, "type": "turn.submitted", "thread": "th_71b3331a", "data": {"turn_id": "turn-2", "text": "add pagination to the audit list"}}
+{"time": 1796608799000, "type": "tool.call", "thread": "th_71b3331a", "data": {"tool": "read"}}
+{"time": 1796608862000, "type": "thread.closed", "thread": "th_71b3331a", "data": {}}

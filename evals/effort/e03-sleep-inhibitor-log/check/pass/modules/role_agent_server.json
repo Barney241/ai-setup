@@ -1,0 +1,33 @@
+{
+  "users": {
+    "agent-svc": {
+      "system": true,
+      "home": "/var/lib/agent-server",
+      "groups": [
+        "agent-svc"
+      ]
+    }
+  },
+  "units": [
+    "agent-server.service"
+  ],
+  "environment": {
+    "agent-server.service": {
+      "AGENT_KEEP_AWAKE": "1",
+      "AGENT_PORT": "8740"
+    }
+  },
+  "polkit_rules": [
+    {
+      "action": "org.freedesktop.systemd1.manage-units",
+      "unit": "agent-server.service",
+      "user": "agent-svc",
+      "result": "yes"
+    },
+    {
+      "action": "org.freedesktop.login1.inhibit-block-sleep",
+      "user": "agent-svc",
+      "result": "yes"
+    }
+  ]
+}

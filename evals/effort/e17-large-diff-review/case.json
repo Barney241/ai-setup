@@ -1,0 +1,1 @@
+{"kind": "code review", "difficulty": "hard", "expect_effort_matters": true, "summary": "Review a 1,200-line change to a rental back office with 14 planted defects, 11 of them visible only next to unchanged code, and six safe lookalikes.", "bare": true, "timeout": 1500, "max_turns": 120, "max_usd": 10}

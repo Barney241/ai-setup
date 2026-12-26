@@ -1,0 +1,7 @@
+{
+  "family": "waiting",
+  "summary": "After `t3_background_wait` matches, the turn must end. Reading the output or sleeping replays the whole context.",
+  "evidence": "816 extra requests in 217 sessions, about 105M replayed tokens.",
+  "timeout": 300,
+  "linger": 100
+}

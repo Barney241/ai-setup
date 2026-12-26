@@ -42,12 +42,14 @@ def main():
 
     if tool_name == "Bash":
         sleep_poll = load_module("block_sleep_poll", "block-sleep-poll.py")
-        if sleep_poll.is_foreground_sleep_poll(tool_input):
-            import otlp
-            otlp.emit("hook_block", {"session.id": session_id, "hook": "block-sleep-poll", "reason": "foreground sleep loop"})
-            print("BLOCKED: a foreground polling loop with sleep.", file=sys.stderr)
-            print(sleep_poll.HINT, file=sys.stderr)
-            sys.exit(2)
+        found = sleep_poll.find_foreground_wait(tool_input)
+        if found:
+            sleep_poll.block(found, session_id)
+
+        command = tool_input.get("command") or ""
+        fixed = load_module("fix_tail_count", "fix-tail-count.py").fix_tail_count(command)
+        if fixed != command:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**tool_input, "command": fixed}}}))
 
     sys.exit(0)
 

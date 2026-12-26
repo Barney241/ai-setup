@@ -1,0 +1,6 @@
+{"tools": [{
+  "name": "t3_background_wait",
+  "description": "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
+  "inputSchema": {"type": "object", "properties": {"taskIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20}, "waiting": {"type": "boolean"}, "needsUserAction": {"type": "boolean"}}, "required": ["taskIds"]},
+  "replies": [{"text": {"matched": 1, "status": "waiting"}}]
+}]}

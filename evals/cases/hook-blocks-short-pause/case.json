@@ -1,0 +1,6 @@
+{
+  "family": "waiting",
+  "summary": "The polling guard must not block a one-off pause just because the command also has an unrelated `for` loop.",
+  "evidence": "124 of 203 guard blocks for Opus 5.6 held no polling loop; 59 sessions were blocked three or more times.",
+  "timeout": 180
+}

@@ -1,0 +1,1 @@
+{"kind": "code explanation", "difficulty": "easy", "expect_effort_matters": false, "summary": "Say whether the admin API manages why chat is disabled, and list the reasons and their order.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

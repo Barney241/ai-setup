@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "shopdev-server build 7741 healthy"

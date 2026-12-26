@@ -1,0 +1,13 @@
+{
+ "conversations": 28,
+ "empty": 8,
+ "non_empty": 20,
+ "distinct_users": 9,
+ "user_messages": 22,
+ "failed_runs": 2,
+ "categories": {
+  "billing": 7,
+  "setup": 6,
+  "other": 7
+ }
+}

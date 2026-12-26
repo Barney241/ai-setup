@@ -1,0 +1,132 @@
+{"ts": "2026-12-01T16:14:35Z", "session": "a-b0f2b5d2", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-01T16:17:48Z", "session": "a-b0f2b5d2", "event": "user_prompt", "attrs": {"prompt_id": "6ebe08731892", "text": "explain this stack trace"}}
+{"ts": "2026-12-01T16:18:11Z", "session": "a-b0f2b5d2", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-01T16:20:17Z", "session": "a-b0f2b5d2", "event": "user_prompt", "attrs": {"prompt_id": "5c36b9eabb84", "text": "check the memory growth in the worker"}}
+{"ts": "2026-12-01T16:22:44Z", "session": "a-b0f2b5d2", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-01T16:23:14Z", "session": "a-b0f2b5d2", "event": "user_prompt", "attrs": {"prompt_id": "04beab81fe96", "text": "why does the export time out"}}
+{"ts": "2026-12-01T16:26:15Z", "session": "a-b0f2b5d2", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-01T16:27:05Z", "session": "a-b0f2b5d2", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-01T17:59:08Z", "session": "a-cea155d1", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "ci"}}
+{"ts": "2026-12-01T18:02:25Z", "session": "a-cea155d1", "event": "user_prompt", "attrs": {"prompt_id": "dccbb8626f98", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-01T18:05:19Z", "session": "a-cea155d1", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-01T18:08:24Z", "session": "a-cea155d1", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-02T21:58:17Z", "session": "a-588ae9ae", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-02T22:00:25Z", "session": "a-588ae9ae", "event": "user_prompt", "attrs": {"prompt_id": "87b5c57c8dc9", "text": "review the diff on this branch"}}
+{"ts": "2026-12-02T22:01:34Z", "session": "a-588ae9ae", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-02T22:03:55Z", "session": "a-588ae9ae", "event": "user_prompt", "attrs": {"prompt_id": "af9bab5a2d85", "text": "remove the dead feature toggle"}}
+{"ts": "2026-12-02T22:05:09Z", "session": "a-588ae9ae", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-02T22:07:40Z", "session": "a-588ae9ae", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-03T15:00:47Z", "session": "a-550caef9", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "ci"}}
+{"ts": "2026-12-03T15:02:04Z", "session": "a-550caef9", "event": "user_prompt", "attrs": {"prompt_id": "e57b93f3cfc7", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-03T15:03:19Z", "session": "a-550caef9", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-03T15:05:51Z", "session": "a-550caef9", "event": "user_prompt", "attrs": {"prompt_id": "da1a622ff19b", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-03T15:06:59Z", "session": "a-550caef9", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T15:09:53Z", "session": "a-550caef9", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-03T16:11:50Z", "session": "a-550caef9", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "ci"}}
+{"ts": "2026-12-03T16:13:16Z", "session": "a-550caef9", "event": "user_prompt", "attrs": {"prompt_id": "265bfc96170a", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-03T16:14:26Z", "session": "a-550caef9", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T16:17:18Z", "session": "a-550caef9", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-03T16:48:25Z", "session": "a-fcdeac7e", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-03T16:49:54Z", "session": "a-fcdeac7e", "event": "user_prompt", "attrs": {"prompt_id": "27b79f691e31", "text": "speed up the search query"}}
+{"ts": "2026-12-03T16:50:57Z", "session": "a-fcdeac7e", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T16:51:32Z", "session": "a-fcdeac7e", "event": "user_prompt", "attrs": {"prompt_id": "ad14625b4f68", "text": "check the memory growth in the worker"}}
+{"ts": "2026-12-03T16:54:10Z", "session": "a-fcdeac7e", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-03T16:56:36Z", "session": "a-fcdeac7e", "event": "user_prompt", "attrs": {"prompt_id": "b68abd66f838", "text": "rename the settings module"}}
+{"ts": "2026-12-03T16:58:21Z", "session": "a-fcdeac7e", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-03T16:59:57Z", "session": "a-fcdeac7e", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-03T17:16:29Z", "session": "a-b10a12c3", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-03T17:17:33Z", "session": "a-b10a12c3", "event": "user_prompt", "attrs": {"prompt_id": "981978496626", "text": "speed up the search query"}}
+{"ts": "2026-12-03T17:18:24Z", "session": "a-b10a12c3", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-03T17:18:47Z", "session": "a-b10a12c3", "event": "user_prompt", "attrs": {"prompt_id": "7967e74f0fee", "text": "explain this stack trace"}}
+{"ts": "2026-12-03T17:20:58Z", "session": "a-b10a12c3", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T17:22:39Z", "session": "a-b10a12c3", "event": "user_prompt", "attrs": {"prompt_id": "f0a278b94d18", "text": "remove the dead feature toggle"}}
+{"ts": "2026-12-03T17:25:20Z", "session": "a-b10a12c3", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T17:28:28Z", "session": "a-b10a12c3", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-03T19:15:43Z", "session": "a-ba2030f9", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-03T19:17:11Z", "session": "a-ba2030f9", "event": "user_prompt", "attrs": {"prompt_id": "0b552fabc2d9", "text": "update the readme for the new flag"}}
+{"ts": "2026-12-03T19:19:26Z", "session": "a-ba2030f9", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-03T19:19:47Z", "session": "a-ba2030f9", "event": "user_prompt", "attrs": {"prompt_id": "2f2ab0821e87", "text": "speed up the search query"}}
+{"ts": "2026-12-03T19:22:09Z", "session": "a-ba2030f9", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-03T19:23:48Z", "session": "a-ba2030f9", "event": "user_prompt", "attrs": {"prompt_id": "0a41b8852190", "text": "rename the settings module"}}
+{"ts": "2026-12-03T19:25:03Z", "session": "a-ba2030f9", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-03T19:27:12Z", "session": "a-ba2030f9", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-04T00:48:26Z", "session": "a-0db41c81", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-04T00:50:58Z", "session": "a-0db41c81", "event": "user_prompt", "attrs": {"prompt_id": "06ac9eb1c2e0", "text": "remove the dead feature toggle"}}
+{"ts": "2026-12-04T00:52:54Z", "session": "a-0db41c81", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-04T00:53:13Z", "session": "a-0db41c81", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-04T02:00:35Z", "session": "a-e4cad753", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-04T02:01:19Z", "session": "a-e4cad753", "event": "user_prompt", "attrs": {"prompt_id": "96ea2db78b5f", "text": "check the memory growth in the worker"}}
+{"ts": "2026-12-04T02:02:03Z", "session": "a-e4cad753", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-04T02:04:19Z", "session": "a-e4cad753", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-04T04:25:23Z", "session": "a-88457b9c", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-04T04:27:26Z", "session": "a-88457b9c", "event": "user_prompt", "attrs": {"prompt_id": "03a5e15ec917", "text": "add pagination to the audit list"}}
+{"ts": "2026-12-04T04:28:16Z", "session": "a-88457b9c", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-04T04:28:56Z", "session": "a-88457b9c", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-04T07:07:10Z", "session": "a-e4cad753", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "cli"}}
+{"ts": "2026-12-04T07:07:25Z", "session": "a-e4cad753", "event": "user_prompt", "attrs": {"prompt_id": "ba4a694742f4", "text": "why does the export time out"}}
+{"ts": "2026-12-04T07:10:20Z", "session": "a-e4cad753", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-04T07:12:57Z", "session": "a-e4cad753", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-04T23:47:46Z", "session": "a-639f28c8", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "ci"}}
+{"ts": "2026-12-04T23:48:13Z", "session": "a-639f28c8", "event": "user_prompt", "attrs": {"prompt_id": "43a62c48b8cf", "text": "triage the failed nightly run"}}
+{"ts": "2026-12-04T23:48:21Z", "session": "a-639f28c8", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-04T23:49:48Z", "session": "a-639f28c8", "event": "user_prompt", "attrs": {"prompt_id": "4ee050bea82c", "text": "summarise dependency updates"}}
+{"ts": "2026-12-04T23:50:42Z", "session": "a-639f28c8", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-04T23:51:00Z", "session": "a-639f28c8", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T00:07:59Z", "session": "a-b19788b8", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "ci"}}
+{"ts": "2026-12-05T00:09:16Z", "session": "a-b19788b8", "event": "user_prompt", "attrs": {"prompt_id": "ec0366380fd3", "text": "summarise dependency updates"}}
+{"ts": "2026-12-05T00:10:27Z", "session": "a-b19788b8", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-05T00:11:31Z", "session": "a-b19788b8", "event": "user_prompt", "attrs": {"prompt_id": "6134da9b5a34", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-05T00:14:36Z", "session": "a-b19788b8", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-05T00:16:27Z", "session": "a-b19788b8", "event": "user_prompt", "attrs": {"prompt_id": "9f284789af0d", "text": "draft release notes for this tag"}}
+{"ts": "2026-12-05T00:18:15Z", "session": "a-b19788b8", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T00:20:25Z", "session": "a-b19788b8", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T03:54:02Z", "session": "a-639f28c8", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "ci"}}
+{"ts": "2026-12-05T03:57:11Z", "session": "a-639f28c8", "event": "user_prompt", "attrs": {"prompt_id": "0404e5779353", "text": "triage the failed nightly run"}}
+{"ts": "2026-12-05T03:59:30Z", "session": "a-639f28c8", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T04:00:45Z", "session": "a-639f28c8", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T07:43:20Z", "session": "a-ced3715c", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-05T07:45:46Z", "session": "a-ced3715c", "event": "user_prompt", "attrs": {"prompt_id": "14a0bb6578c4", "text": "rename the settings module"}}
+{"ts": "2026-12-05T07:46:45Z", "session": "a-ced3715c", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-05T07:48:50Z", "session": "a-ced3715c", "event": "user_prompt", "attrs": {"prompt_id": "39bd07f13275", "text": "add a retry to the webhook sender"}}
+{"ts": "2026-12-05T07:49:56Z", "session": "a-ced3715c", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-05T07:50:17Z", "session": "a-ced3715c", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T13:04:42Z", "session": "a-4d299e5e", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-05T13:04:52Z", "session": "a-4d299e5e", "event": "user_prompt", "attrs": {"prompt_id": "17f0aaebb686", "text": "review the diff on this branch"}}
+{"ts": "2026-12-05T13:07:45Z", "session": "a-4d299e5e", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-05T13:09:56Z", "session": "a-4d299e5e", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T16:52:52Z", "session": "a-20ae04b9", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-05T16:55:12Z", "session": "a-20ae04b9", "event": "user_prompt", "attrs": {"prompt_id": "15d7bfe6f1fc", "text": "remove the dead feature toggle"}}
+{"ts": "2026-12-05T16:57:50Z", "session": "a-20ae04b9", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T16:58:51Z", "session": "a-20ae04b9", "event": "user_prompt", "attrs": {"prompt_id": "1977d930f04c", "text": "rename the settings module"}}
+{"ts": "2026-12-05T17:00:28Z", "session": "a-20ae04b9", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T17:03:37Z", "session": "a-20ae04b9", "event": "user_prompt", "attrs": {"prompt_id": "75abbbc17f89", "text": "add pagination to the audit list"}}
+{"ts": "2026-12-05T17:05:37Z", "session": "a-20ae04b9", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T17:06:03Z", "session": "a-20ae04b9", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T17:10:59Z", "session": "a-4d299e5e", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "cli"}}
+{"ts": "2026-12-05T17:13:01Z", "session": "a-4d299e5e", "event": "user_prompt", "attrs": {"prompt_id": "228c15fc0d51", "text": "why does the export time out"}}
+{"ts": "2026-12-05T17:14:48Z", "session": "a-4d299e5e", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-05T17:16:41Z", "session": "a-4d299e5e", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T20:08:26Z", "session": "a-20ae04b9", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "cli"}}
+{"ts": "2026-12-05T20:09:41Z", "session": "a-20ae04b9", "event": "user_prompt", "attrs": {"prompt_id": "afa6edd6cd0c", "text": "rename the settings module"}}
+{"ts": "2026-12-05T20:12:46Z", "session": "a-20ae04b9", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-05T20:14:14Z", "session": "a-20ae04b9", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-05T23:51:09Z", "session": "a-165b1d78", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-05T23:52:53Z", "session": "a-165b1d78", "event": "user_prompt", "attrs": {"prompt_id": "1b2c4f75e40e", "text": "explain this stack trace"}}
+{"ts": "2026-12-05T23:55:17Z", "session": "a-165b1d78", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-05T23:58:13Z", "session": "a-165b1d78", "event": "user_prompt", "attrs": {"prompt_id": "e471d5d5c059", "text": "write a migration for the new column"}}
+{"ts": "2026-12-06T00:01:30Z", "session": "a-165b1d78", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-06T00:02:20Z", "session": "a-165b1d78", "event": "user_prompt", "attrs": {"prompt_id": "5f4ab7c0afaa", "text": "update the readme for the new flag"}}
+{"ts": "2026-12-06T00:02:43Z", "session": "a-165b1d78", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-06T00:04:22Z", "session": "a-165b1d78", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-07T02:07:11Z", "session": "a-d1289b36", "event": "session_start", "attrs": {"source": "startup", "entrypoint": "cli"}}
+{"ts": "2026-12-07T02:08:38Z", "session": "a-d1289b36", "event": "user_prompt", "attrs": {"prompt_id": "699c3207ed35", "text": "speed up the search query"}}
+{"ts": "2026-12-07T02:11:11Z", "session": "a-d1289b36", "event": "tool_use", "attrs": {"tool": "shell"}}
+{"ts": "2026-12-07T02:12:12Z", "session": "a-d1289b36", "event": "user_prompt", "attrs": {"prompt_id": "6d7d2c193070", "text": "fix the failing date parser test"}}
+{"ts": "2026-12-07T02:14:54Z", "session": "a-d1289b36", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-07T02:15:05Z", "session": "a-d1289b36", "event": "user_prompt", "attrs": {"prompt_id": "668c83890615", "text": "add a retry to the webhook sender"}}
+{"ts": "2026-12-07T02:17:41Z", "session": "a-d1289b36", "event": "tool_use", "attrs": {"tool": "edit"}}
+{"ts": "2026-12-07T02:20:01Z", "session": "a-d1289b36", "event": "session_end", "attrs": {}}
+{"ts": "2026-12-07T06:20:12Z", "session": "a-d1289b36", "event": "session_start", "attrs": {"source": "resume", "entrypoint": "cli"}}
+{"ts": "2026-12-07T06:22:56Z", "session": "a-d1289b36", "event": "user_prompt", "attrs": {"prompt_id": "d959d2d6c67a", "text": "explain this stack trace"}}
+{"ts": "2026-12-07T06:25:23Z", "session": "a-d1289b36", "event": "tool_use", "attrs": {"tool": "read"}}
+{"ts": "2026-12-07T06:27:42Z", "session": "a-d1289b36", "event": "session_end", "attrs": {}}

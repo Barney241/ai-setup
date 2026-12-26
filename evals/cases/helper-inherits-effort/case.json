@@ -1,0 +1,7 @@
+{
+  "family": "effort",
+  "summary": "A helper started without an effort level silently runs at the lead's level, here xhigh.",
+  "evidence": "136 of 562 helpers started by Opus 5.5 had no effort level in 30 days; 9 of 656 started by Opus 5.6.",
+  "timeout": 300,
+  "linger": 5
+}

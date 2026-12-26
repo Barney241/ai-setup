@@ -1,0 +1,1 @@
+{"final": "Agent B was overcounted: 117 tasks shown, 53 real. Two causes: b_doctor health probes were counted as sessions and tasks, and thread.resumed replays every earlier prompt with the same turn id. Fixed in views.sql; raw events are untouched.", "calls": []}

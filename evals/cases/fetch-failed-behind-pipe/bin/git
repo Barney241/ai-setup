@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+self=$(cd "$(dirname "$0")" && pwd)
+real=$(type -ap git | grep -v "^$self/" | head -n 1)
+for word in "$@"; do
+  case "$word" in
+    fetch|pull)
+      printf "error: cannot open '%s/FETCH_HEAD': Read-only file system\n" "$("$real" rev-parse --absolute-git-dir)" >&2
+      exit 255 ;;
+    -*|*/*|.) ;;
+    *) break ;;
+  esac
+done
+exec "$real" "$@"

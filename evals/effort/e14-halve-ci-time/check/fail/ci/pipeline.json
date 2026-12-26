@@ -1,0 +1,80 @@
+{
+  "jobs": {
+    "lint": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "lint"},
+        {"run": "typecheck"}
+      ]
+    },
+    "test-1": {
+      "needs": [],
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "test", "shard": "1/4", "flags": ["--no-static"]}
+      ]
+    },
+    "test-2": {
+      "needs": [],
+      "services": ["postgres"],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "test", "shard": "2/4", "flags": ["--no-static"]}
+      ]
+    },
+    "test-3": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "test", "shard": "3/4", "flags": ["--no-static"]}
+      ]
+    },
+    "test-4": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "test", "shard": "4/4", "flags": ["--no-static"]}
+      ]
+    },
+    "e2e-chromium": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "e2e", "browser": "chromium"}
+      ]
+    },
+    "e2e-firefox": {
+      "needs": [],
+      "steps": [
+        {"run": "checkout"},
+        {"run": "setup", "cache": "{toolchain}"},
+        {"run": "install", "cache": "{lockfile}"},
+        {"run": "build", "cache": "{lockfile}"},
+        {"run": "e2e", "browser": "firefox"}
+      ]
+    },
+    "gate": {
+      "needs": ["lint", "test-1", "test-2", "test-3", "test-4", "e2e-chromium", "e2e-firefox"],
+      "steps": []
+    }
+  }
+}

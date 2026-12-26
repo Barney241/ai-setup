@@ -1,0 +1,11 @@
+[
+{"sku": "MUG-01", "name": "Speckled mug", "category": "craft", "unit": "each", "price": {"USD": 12.5, "EUR": 11.9, "JPY": 1800}, "weight": 0.35, "vendor": "Kiln Street", "cost": 5.2, "rating": 4.75, "fragile": false},
+{"sku": "BOWL-2", "name": "Tea bowl", "category": "craft", "unit": "each", "price": {"USD": 29.99, "EUR": 27.5, "JPY": 4300}, "weight": 0.6, "vendor": "Kiln Street", "cost": 14, "rating": 4.9, "fragile": true},
+{"sku": "BRUSH-3", "name": "Round brush", "category": "craft", "unit": "each", "price": {"USD": 10.65, "EUR": 9.95, "JPY": 1450}, "weight": 0.05, "vendor": "Fern & Loom", "cost": 3.1, "rating": 4.2},
+{"sku": "LOOM-9", "name": "Table loom", "category": "craft", "unit": "each", "price": {"USD": 289, "EUR": 265, "JPY": 42000}, "weight": 6.4, "vendor": "Fern & Loom", "cost": 170, "rating": 5},
+{"sku": "BEAD-G", "name": "Glass beads", "category": "craft", "unit": "g", "price": {"USD": 0.0375, "EUR": 0.035, "JPY": 5.5}, "weight": 0.001, "vendor": "Fern & Loom", "cost": 0.01, "rating": 3.95, "breaks": [[200, 5], [1000, 12.5]]},
+{"sku": "SAND-G", "name": "Quartz sand", "category": "craft", "unit": "g", "price": {"USD": 0.0425, "EUR": 0.0395, "JPY": 6.25}, "weight": 0.001, "vendor": "Fern & Loom", "cost": 0.004, "rating": 3.5},
+{"sku": "YARN-M", "name": "Linen yarn", "category": "craft", "unit": "m", "price": {"USD": 0.285, "EUR": 0.26, "JPY": 41}, "weight": 0.002, "vendor": "Fern & Loom", "cost": 0.1, "rating": 4.4, "breaks": [[50, 10], [100, 20]]},
+{"sku": "CARD-5", "name": "Postcard set", "category": "craft", "unit": "each", "price": {"USD": 5, "EUR": 4.6, "JPY": 700}, "weight": 0.08, "vendor": "Paper Tide", "cost": 1.25, "rating": 4.05, "breaks": [[10, 5], [50, 12.5]]},
+{"sku": "PRESS-7", "name": "Lino press", "category": "craft", "unit": "each", "price": {"USD": 118, "EUR": 109, "JPY": 17200}, "weight": 3.2, "vendor": "Paper Tide", "cost": 61, "rating": 4.6}
+]

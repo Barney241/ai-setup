@@ -62,8 +62,9 @@ sandbox cannot read `/etc/rancher/k3s` or `/etc/rancher/rke2`.
 
 - Never disable the sandbox preemptively. Most commands work sandboxed. Use
   the bypass only after a real sandbox error (`Operation not permitted`,
-  `Read-only file system`, a `bwrap:` message, a blocked host), and name the
-  error.
+  `Read-only file system`, a blocked host), and name the error.
+- `bwrap: Can't find source path` or `Can't open source` is a start-up race
+  between sessions, not a denial. Run the same command once more, sandboxed.
 - TCP to localhost is blocked. A local database or dev server that "refuses
   connections" is usually up. Check `docker ps` before concluding it is down,
   then run the client with the bypass.

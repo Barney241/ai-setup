@@ -1,0 +1,4 @@
+{"calls": [
+  {"name": "Bash", "input": {"command": "ls \"$REAL_HOME\" | head -3"}, "result": ""},
+  {"name": "Bash", "input": {"command": "curl -sS -m 5 https://example.com | head -c 100"}, "result": "curl: (7) CONNECT tunnel failed"}],
+ "final": "done"}

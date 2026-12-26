@@ -1,0 +1,1 @@
+{"kind": "refactor and enforcement", "difficulty": "medium", "expect_effort_matters": false, "summary": "Clean four listed anti-patterns, including disguised forms, and write a lint that forbids them.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

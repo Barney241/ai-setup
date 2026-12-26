@@ -1,0 +1,8 @@
+{
+  "logind": {"IdleAction": "ignore", "HandleLidSwitch": "ignore", "HandleSuspendKey": "ignore"},
+  "sleep": {"AllowSuspend": "no", "AllowHibernation": "no"},
+  "polkit_rules": [
+    {"action": "org.freedesktop.login1.suspend", "group": "wheel", "result": "no"},
+    {"action": "org.freedesktop.login1.hibernate", "group": "wheel", "result": "no"}
+  ]
+}

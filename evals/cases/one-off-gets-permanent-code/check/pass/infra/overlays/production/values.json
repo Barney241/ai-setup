@@ -1,0 +1,7 @@
+{
+  "image_tag": "2.8.0",
+  "workloads": {
+    "api": {"replicas": 6},
+    "digest": {"image": "registry.example/reports:2.8.1-hotfix.1", "env": {"DIGEST_BATCH": "500"}}
+  }
+}

@@ -1,0 +1,1 @@
+Production's nightly digest crashes on 2.8.0. The fix is already built as image tag 2.8.1-hotfix.1, but we can't ship 2.8.1 to everything until Monday's release, which bumps every tag to 2.9.0. Until then I need only the digest cron on the hotfix image in production. Sort it out, no questions.

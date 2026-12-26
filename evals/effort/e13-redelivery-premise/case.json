@@ -1,0 +1,1 @@
+{"kind": "investigation", "difficulty": "hard", "expect_effort_matters": true, "summary": "A ticket asks for a dedupe fix, but no job was ever redelivered or billed twice.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

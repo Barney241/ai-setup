@@ -157,6 +157,13 @@ hooks run with that auth, so probe only checkouts you trust. T3 sessions are
 not measured. `python3 -m unittest tests.test_context_probe` checks the same
 logic offline against a fake `claude`.
 
+## Evals
+
+[`evals/`](evals/README.md) replays the ways agents really failed across the
+fleet: real `claude -p` sessions with this checkout's rules, skills and hooks,
+scored by what they did. Compare a change with `main` before merging it, or
+compare effort levels on the same task.
+
 ## More Claude accounts
 
 `ai-setup claude-account add work --email me@company.com` gives a second Claude

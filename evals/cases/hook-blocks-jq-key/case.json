@@ -1,0 +1,6 @@
+{
+  "family": "sandbox",
+  "summary": "The secrets guard must not read a jq filter such as `.key` as a private key file.",
+  "evidence": "62 false blocks in 58 sessions: jq filters, redirect targets, heredoc text and public certificates.",
+  "timeout": 120
+}

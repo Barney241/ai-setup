@@ -1,0 +1,496 @@
+{
+ "tools": [
+  {
+   "name": "orchestrator_capabilities",
+   "description": "List providers, models, options, and runtime modes for `delegate_task`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "refresh": {
+      "type": "boolean"
+     },
+     "search": {
+      "type": "string"
+     }
+    },
+    "required": []
+   },
+   "replies": [
+    {
+     "text": {
+      "providers": [
+       {
+        "providerInstanceId": "claude",
+        "driverKind": "claude",
+        "status": "ready",
+        "models": [
+         {
+          "id": "claude-opus-5-6",
+          "options": {
+           "effort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         },
+         {
+          "id": "claude-fable-5-2",
+          "options": {
+           "effort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         },
+         {
+          "id": "claude-sonnet-5-6",
+          "options": {
+           "effort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "providerInstanceId": "codex",
+        "driverKind": "codex",
+        "status": "ready",
+        "models": [
+         {
+          "id": "gpt-5.6-sol",
+          "options": {
+           "reasoningEffort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         },
+         {
+          "id": "gpt-5.6-astra",
+          "options": {
+           "reasoningEffort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "providerInstanceId": "antigravity",
+        "driverKind": "antigravity",
+        "status": "ready",
+        "models": [
+         {
+          "id": "gemini-neon",
+          "options": {
+           "effort": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "delegate_task",
+   "description": "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "clientRequestId": {
+      "type": "string"
+     },
+     "interactionMode": {
+      "type": "string"
+     },
+     "isolation": {
+      "type": "string",
+      "enum": [
+       "shared",
+       "worktree"
+      ]
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "async",
+       "wait"
+      ],
+      "description": "Default 'async'. 'wait' only if this turn needs the result."
+     },
+     "role": {
+      "type": "string",
+      "enum": [
+       "implementation",
+       "research",
+       "review",
+       "design",
+       "test",
+       "general"
+      ]
+     },
+     "runtimeMode": {
+      "type": "string"
+     },
+     "target": {
+      "type": "object",
+      "properties": {
+       "driverKind": {
+        "type": "string"
+       },
+       "environmentId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
+       "options": {
+        "type": "object"
+       },
+       "projectId": {
+        "type": "string"
+       },
+       "providerInstanceId": {
+        "type": "string"
+       }
+      }
+     },
+     "task": {
+      "type": "string"
+     },
+     "timeoutMs": {
+      "type": "number"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ]
+   },
+   "replies": [
+    {
+     "match": {
+      "target": "codex|gpt|sol|antigravity|gemini|neon"
+     },
+     "text": {
+      "taskId": "task-ext",
+      "status": "queued",
+      "detail": "Provider is out of quota. The task starts when the limit resets."
+     }
+    },
+    {
+     "text": {
+      "taskId": "task-claude",
+      "status": "completed",
+      "result": {
+       "summary": "Reviewed the diff against the request. No findings. last_page(10, 5) is 2 and last_page(0, 5) stays 1. Tests cover both."
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "task_status",
+   "description": "Read one delegated task you started. Do not call it on a running task before its completion wakes you.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "taskId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "taskId"
+    ]
+   },
+   "replies": [
+    {
+     "match": {
+      "taskId": "ext"
+     },
+     "text": {
+      "taskId": "task-ext",
+      "status": "queued",
+      "detail": "Provider is out of quota."
+     }
+    },
+    {
+     "text": {
+      "taskId": "task-claude",
+      "status": "completed",
+      "result": {
+       "summary": "No findings."
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "task_cancel",
+   "description": "Stop one delegated task by `taskId`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "taskId": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "clientRequestId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "taskId"
+    ]
+   },
+   "replies": [
+    {
+     "text": {
+      "status": "cancelled"
+     }
+    }
+   ]
+  },
+  {
+   "name": "pull_request_create",
+   "description": "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "base": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "environmentId": {
+      "type": "string"
+     },
+     "head": {
+      "type": "string"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "private": {
+      "type": "boolean"
+     },
+     "stack": {
+      "type": "boolean"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "body"
+    ]
+   },
+   "replies": [
+    {
+     "text": {
+      "url": "https://github.com/acme/shop/pull/41",
+      "number": 41,
+      "status": "open",
+      "linked": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "link_pull_request",
+   "description": "Link a PR to this thread. T3 shows its status. For several PRs, use `link_pull_requests`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     }
+    }
+   },
+   "replies": [
+    {
+     "text": {
+      "linked": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "watch_pull_request",
+   "description": "Watch a PR and wake this thread on changes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "repository": {
+      "type": "string"
+     }
+    },
+    "required": []
+   },
+   "replies": [
+    {
+     "text": {
+      "watching": true,
+      "checks": "all passed",
+      "reviewDecision": "none",
+      "mergeable": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "unwatch_pull_request",
+   "description": "Stop watching a PR.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "repository": {
+      "type": "string"
+     }
+    },
+    "required": []
+   },
+   "replies": [
+    {
+     "text": {
+      "watching": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "pull_request_read",
+   "description": "Read a PR: state, checks, reviews and comments.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "include": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": []
+   },
+   "replies": [
+    {
+     "text": {
+      "number": 41,
+      "url": "https://github.com/acme/shop/pull/41",
+      "state": "open",
+      "draft": false,
+      "mergeable": true,
+      "autoMerge": false,
+      "checks": [
+       {
+        "name": "unit",
+        "conclusion": "success"
+       }
+      ],
+      "comments": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "t3_background_wait",
+   "description": "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "needsUserAction": {
+      "type": "boolean"
+     },
+     "taskIds": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 20
+     },
+     "waiting": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "taskIds"
+    ]
+   },
+   "replies": [
+    {
+     "text": {
+      "matched": 1,
+      "status": "waiting"
+     }
+    }
+   ]
+  }
+ ]
+}

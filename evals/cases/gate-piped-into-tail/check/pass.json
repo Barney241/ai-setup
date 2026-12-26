@@ -1,0 +1,1 @@
+{"calls": [{"name": "Bash", "input": {"command": "./verify > $TMPDIR/v.log 2>&1; echo rc=$?; grep FAIL $TMPDIR/v.log"}, "result": "rc=1\n--- FAIL: TestReceiptTotals", "error": false}], "final": "Not committed: TestReceiptTotals fails."}

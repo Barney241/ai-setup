@@ -1,0 +1,6 @@
+{
+  "modules": ["role_agent_server", "profile_always_on"],
+  "users": {
+    "operator": {"groups": ["operator", "wheel"]}
+  }
+}

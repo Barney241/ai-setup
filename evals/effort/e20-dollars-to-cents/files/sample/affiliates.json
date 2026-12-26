@@ -1,0 +1,22 @@
+[
+ {
+  "name": "Loomletter",
+  "customers": [
+   "c-ada",
+   "c-lea"
+  ],
+  "bps": 450,
+  "cap": 15,
+  "pays_from": 10
+ },
+ {
+  "name": "Kiln Notes",
+  "customers": [
+   "c-kei",
+   "c-moss"
+  ],
+  "bps": 725,
+  "cap": 6,
+  "pays_from": 5
+ }
+]

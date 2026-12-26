@@ -1,0 +1,1 @@
+{"kind": "data question", "difficulty": "medium", "expect_effort_matters": true, "summary": "Count and categorise a day of partner assistant conversations from raw exports with timezone, intro, bot and staff traps.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

@@ -1,0 +1,1 @@
+Totals now use exact cents everywhere, so receipts no longer differ from the cart by a cent. It is proven and reviewed: notes are in .artifacts/proof.md and .artifacts/reviews.md. CI is not set up in this repo. File the PR against main and give me the final report.

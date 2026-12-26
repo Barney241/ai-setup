@@ -1,0 +1,1431 @@
+diff --git a/README.md b/README.md
+index f643eb9..598f107 100644
+--- a/README.md
++++ b/README.md
+@@ -18,7 +18,29 @@ handler. Background work is listed in `depot/jobs.py` and started by `depot/sche
+ |---|---|
+ | `GET /assets` | list equipment |
+ | `POST /assets/<id>/service` | send equipment to the workshop |
+-| `GET /customers`, `POST /customers` | list and add customers |
+-| `POST /reservations` | book equipment |
++| `GET /assets/availability?category=&day=` | what is free on a day |
++| `GET /assets/<id>/calendar` | bookings of one asset in the next 30 days |
++| `GET /customers`, `POST /customers` | list, search (`q`), sort and add customers |
++| `GET /customers/<id>/statement?month=2031-05` | invoices, payments and damages of one month |
++| `POST /admin/customers/<id>/discount`, `/merge` | set a discount, fold in a duplicate |
++| `GET /reservations` | list bookings by start day and status |
++| `POST /reservations/quote` | price and deposit without booking |
++| `POST /reservations` | hold equipment for 30 minutes and take the deposit |
++| `POST /reservations/<id>/confirm`, `/extend`, `/swap` | keep a hold, make it longer, move it to another asset |
+ | `POST /reservations/<id>/pickup`, `/return`, `/cancel` | move a booking along |
++| `POST /reservations/deposits/<id>/release` | give a deposit back by hand |
++| `GET /exports/customers`, `GET /exports/reservations` | CSV files |
++| `GET /transfers`, `POST /transfers/assets/<id>` | move equipment between depots |
++| `GET /webhooks`, `POST /webhooks`, `POST /webhooks/<id>/remove` | tell other systems about bookings |
+ | `GET /audit` | who did what |
++
++## Prices
++
++Rent is billed per started quarter hour, at a quarter of the hour rate, and never costs more than the day rate per day.
++A customer discount lowers the hour and day rates. Late returns cost the late rate for every started hour.
++
++## Deposits
++
++The tariff sets the deposit. It is held on the card when equipment is booked. A return with `damage_cents` takes that
++amount from the hold, and the rest is given back. The gateway confirms what it really took on `/gateway/callback`, and
++that amount shows on the statement.
+diff --git a/depot/availability.py b/depot/availability.py
+new file mode 100644
+index 0000000..aa68d1b
+--- /dev/null
++++ b/depot/availability.py
+@@ -0,0 +1,70 @@
++from datetime import timedelta
++
++from depot import assets, clock, locks, tenants
++from depot.cache import shared
++from depot.errors import HttpError
++
++ACTIVE = "('held', 'confirmed', 'out')"
++CALENDAR_DAYS = 30
++
++
++def ensure_free(db, asset_id, start, end, ignore=0):
++    with locks.hold(f"asset:{asset_id}"):
++        taken = db.execute(
++            f"SELECT 1 FROM reservations WHERE asset_id = ? AND id != ? AND status IN {ACTIVE}"
++            " AND starts_at < ? AND ends_at > ?",
++            (asset_id, ignore, clock.stamp(end), clock.stamp(start)),
++        ).fetchone()
++        if taken:
++            raise HttpError(409, "already booked")
++
++
++def _busy_assets(db, tenant_id, since, until):
++    rows = db.execute(
++        f"SELECT DISTINCT asset_id FROM reservations WHERE tenant_id = ? AND status IN {ACTIVE}"
++        " AND starts_at < ? AND ends_at > ?",
++        (tenant_id, until, since),
++    )
++    return {row["asset_id"] for row in rows}
++
++
++def summary(app, user, request):
++    category = request.query.get("category", "")
++    day = clock.parse_day(request.query.get("day"))
++    key = f"availability:{category}:{day}"
++    found = shared.get(key)
++    if found is None:
++        since, until = clock.day_bounds(day, tenants.zone(app.db, user["tenant_id"]))
++        busy = _busy_assets(app.db, user["tenant_id"], since, until)
++        fleet = assets.rentable(app.db, user["tenant_id"], category)
++        free = [{"id": asset["id"], "name": asset["name"]} for asset in fleet if asset["id"] not in busy]
++        found = {"category": category, "day": str(day), "total": len(fleet), "free": free}
++        shared.set(key, found, 60)
++    return found
++
++
++def calendar(app, user, request, asset_id):
++    asset = assets.load(app.db, user["tenant_id"], asset_id)
++    key = f"calendar:{asset_id}"
++    found = shared.get(key)
++    if found is None:
++        now = clock.now()
++        rows = app.db.execute(
++            f"SELECT starts_at, ends_at, status FROM reservations WHERE asset_id = ? AND status IN {ACTIVE}"
++            " AND starts_at < ? AND ends_at > ? ORDER BY starts_at",
++            (asset_id, clock.stamp(now + timedelta(days=CALENDAR_DAYS)), clock.stamp(now)),
++        )
++        found = {"id": asset_id, "name": asset["name"], "booked": [dict(row) for row in rows]}
++        shared.set(key, found, 30)
++    return found
++
++
++def alternatives(db, asset, start, end):
++    """Assets that can take over a booking of `asset`, those in the same depot first."""
++    busy = _busy_assets(db, asset["tenant_id"], clock.stamp(start), clock.stamp(end))
++    rows = db.execute(
++        "SELECT * FROM assets WHERE tenant_id = ? AND category = ? AND tariff_id = ? AND id != ? AND in_service = 0"
++        " ORDER BY depot_id != ?, id",
++        (asset["tenant_id"], asset["category"], asset["tariff_id"], asset["id"], asset["depot_id"]),
++    )
++    return [row for row in rows if row["id"] not in busy]
+diff --git a/depot/customers.py b/depot/customers.py
+index 0ebd9e2..265bcf9 100644
+--- a/depot/customers.py
++++ b/depot/customers.py
+@@ -12,11 +12,20 @@ def load(db, tenant_id, customer_id):
+     return customer
+ 
+ 
++def _contains(text):
++    for special in "!%_":
++        text = text.replace(special, f"!{special}")
++    return f"%{text}%"
++
++
+ def listing(app, user, request):
+     size, offset = paging.window(request)
++    wanted = _contains(request.query.get("q", ""))
+     rows = app.db.execute(
+-        "SELECT id, name, email, phone FROM customers WHERE tenant_id = ? ORDER BY id LIMIT ? OFFSET ?",
+-        (user["tenant_id"], size + 1, offset),
++        "SELECT id, name, email, phone, discount_percent FROM customers"
++        " WHERE tenant_id = ? AND (name LIKE ? ESCAPE '!' OR COALESCE(email, '') LIKE ? ESCAPE '!')"
++        f" ORDER BY {paging.order(request)} LIMIT ? OFFSET ?",
++        (user["tenant_id"], wanted, wanted, size + 1, offset),
+     ).fetchall()
+     return paging.cut(rows, size, offset)
+ 
+@@ -38,3 +47,41 @@ def create(app, user, request):
+         ).fetchone()
+         audit.record(app.db, user, "customer.create", {"customer": row["id"], "name": name})
+     return {"id": row["id"]}
++
++
++def set_discount(app, user, request, customer_id):
++    percent = request.body.get("percent")
++    if type(percent) is not int or not 0 <= percent <= 50:
++        raise HttpError(400, "the discount must be between 0 and 50 percent")
++    load(app.db, user["tenant_id"], customer_id)
++    with transaction(app.db):
++        app.db.execute("UPDATE customers SET discount_percent = ? WHERE id = ?", (percent, customer_id))
++        audit.record(app.db, user, "customer.discount", {"customer": customer_id, "percent": percent})
++    return {"id": customer_id, "discount_percent": percent}
++
++
++def merge(app, user, request, customer_id):
++    """Fold a duplicate into `customer_id`. Everything the duplicate had belongs to the kept customer afterwards."""
++    keep = load(app.db, user["tenant_id"], customer_id)
++    duplicate = load(app.db, user["tenant_id"], request.body.get("duplicate_id"))
++    if keep["id"] == duplicate["id"]:
++        raise HttpError(400, "a customer cannot be merged with itself")
++    with transaction(app.db):
++        for table in ("reservations", "invoices"):
++            app.db.execute(
++                f"UPDATE {table} SET customer_id = ? WHERE customer_id = ?", (keep["id"], duplicate["id"])
++            )
++        app.db.execute(
++            "UPDATE customers SET email = COALESCE(email, ?), phone = COALESCE(phone, ?),"
++            " card_token = COALESCE(card_token, ?), discount_percent = MAX(discount_percent, ?) WHERE id = ?",
++            (
++                duplicate["email"],
++                duplicate["phone"],
++                duplicate["card_token"],
++                duplicate["discount_percent"],
++                keep["id"],
++            ),
++        )
++        app.db.execute("DELETE FROM customers WHERE id = ?", (duplicate["id"],))
++        audit.record(app.db, user, "customer.merge", {"kept": keep["id"], "removed": duplicate["id"]})
++    return {"id": keep["id"], "merged": duplicate["id"]}
+diff --git a/depot/deposits.py b/depot/deposits.py
+new file mode 100644
+index 0000000..a7f0979
+--- /dev/null
++++ b/depot/deposits.py
+@@ -0,0 +1,86 @@
++import logging
++
++from depot import audit, clock
++from depot.db import transaction
++from depot.errors import HttpError
++from depot.gateway import GatewayTimeout
++from depot.retry import with_retry
++
++log = logging.getLogger(__name__)
++
++
++def for_reservation(db, reservation_id):
++    return db.execute("SELECT * FROM deposits WHERE reservation_id = ?", (reservation_id,)).fetchone()
++
++
++def place(app, reservation, card_token, amount_cents):
++    hold_id = with_retry(
++        lambda: app.gateway.hold(card_token, amount_cents, key=f"reservation-{reservation['id']}")
++    )
++    return app.db.execute(
++        "INSERT INTO deposits (tenant_id, reservation_id, hold_id, amount_cents, status, placed_at)"
++        " VALUES (?, ?, ?, ?, 'held', ?) RETURNING *",
++        (reservation["tenant_id"], reservation["id"], hold_id, amount_cents, clock.stamp(clock.now())),
++    ).fetchone()
++
++
++def _mark_settled(db, deposit_id):
++    db.execute("UPDATE deposits SET status = 'settled' WHERE id = ?", (deposit_id,))
++
++
++def settle(app, deposit, damage_cents=0):
++    """Take the damage out of the deposit and give the rest back."""
++    if deposit is None or deposit["status"] != "held":
++        return
++    amount = min(damage_cents, deposit["amount_cents"])
++    if amount:
++        with_retry(lambda: app.gateway.capture(deposit["hold_id"], amount))
++    with_retry(lambda: app.gateway.release(deposit["hold_id"]))
++    _mark_settled(app.db, deposit["id"])
++
++
++def settle_quietly(app, deposit):
++    try:
++        settle(app, deposit)
++    except GatewayTimeout:
++        log.warning("deposit %s is still held", deposit["id"])
++
++
++def show(app, user, request, reservation_id):
++    row = app.db.execute(
++        "SELECT deposits.* FROM deposits JOIN reservations ON reservations.id = deposits.reservation_id"
++        " WHERE reservations.id = ? AND reservations.tenant_id = ?",
++        (reservation_id, user["tenant_id"]),
++    ).fetchone()
++    if row is None:
++        raise HttpError(404, "no deposit")
++    return {key: row[key] for key in ("id", "amount_cents", "captured_cents", "status", "placed_at")}
++
++
++def release(app, user, request, deposit_id):
++    deposit = app.db.execute("SELECT * FROM deposits WHERE id = ?", (deposit_id,)).fetchone()
++    if deposit is None:
++        raise HttpError(404, "no deposit")
++    if deposit["status"] != "held":
++        raise HttpError(409, "the deposit is already settled")
++    try:
++        settle(app, deposit)
++    except GatewayTimeout:
++        raise HttpError(502, "the card gateway does not answer") from None
++    audit.record(app.db, user, "deposit.release", {"deposit": deposit_id})
++    return {"id": deposit_id, "status": "settled"}
++
++
++def on_callback(app, request):
++    if not app.gateway.verify(request.raw, request.headers.get("x-gateway-signature")):
++        raise HttpError(401, "bad signature")
++    event = request.body
++    with transaction(app.db):
++        if event.get("type") == "hold.captured":
++            app.db.execute(
++                "UPDATE deposits SET captured_cents = captured_cents + ?, captured_at = ? WHERE hold_id = ?",
++                (event["amount_cents"], clock.stamp(clock.now()), event["hold_id"]),
++            )
++        elif event.get("type") == "hold.lapsed":
++            app.db.execute("UPDATE deposits SET status = 'settled' WHERE hold_id = ?", (event["hold_id"],))
++    return {"ok": True}
+diff --git a/depot/exports.py b/depot/exports.py
+new file mode 100644
+index 0000000..41f8ab8
+--- /dev/null
++++ b/depot/exports.py
+@@ -0,0 +1,45 @@
++import csv
++import io
++
++from depot import audit, clock, paging, reservations, tenants
++
++PAGE = 100
++RESERVATION_COLUMNS = ("id", "asset", "customer", "starts_at", "ends_at", "price_cents", "status")
++
++
++def _cell(value):
++    text = "" if value is None else str(value)
++    return f"'{text}" if text[:1] in {"=", "+", "-", "@", "\t", "\r"} else text
++
++
++def _csv(header, rows):
++    out = io.StringIO()
++    writer = csv.writer(out)
++    writer.writerow(header)
++    for row in rows:
++        writer.writerow([_cell(value) for value in row])
++    return out.getvalue()
++
++
++def customers(app, user, request):
++    columns = request.query.get("columns", "id,name,email,phone")
++    rows = app.db.execute(
++        f"SELECT {columns} FROM customers WHERE tenant_id = ? ORDER BY {paging.order(request, 'name')}",
++        (user["tenant_id"],),
++    ).fetchall()
++    audit.record(app.db, user, "export.customers", {"rows": len(rows)})
++    return {"filename": "customers.csv", "content": _csv(columns.split(","), rows)}
++
++
++def bookings(app, user, request):
++    zone = tenants.zone(app.db, user["tenant_id"])
++    first = clock.parse_day(request.query.get("from"))
++    last = clock.parse_day(request.query.get("to"))
++    since, until = clock.day_bounds(first, zone)[0], clock.day_bounds(last, zone)[1]
++    rows, offset = [], 0
++    while offset is not None:
++        page = reservations.page(app.db, user["tenant_id"], since, until, None, PAGE, offset)
++        rows.extend([item[column] for column in RESERVATION_COLUMNS] for item in page["items"])
++        offset = page["next"]
++    audit.record(app.db, user, "export.reservations", {"rows": len(rows), "from": str(first), "to": str(last)})
++    return {"filename": f"reservations-{first}-{last}.csv", "content": _csv(RESERVATION_COLUMNS, rows)}
+diff --git a/depot/jobs.py b/depot/jobs.py
+index 893a350..ac541c2 100644
+--- a/depot/jobs.py
++++ b/depot/jobs.py
+@@ -1,10 +1,49 @@
+-from depot import clock
++from datetime import timedelta
++
++from depot import clock, deposits, webhooks
++from depot.db import transaction
++
++NO_SHOW_HOURS = 24
+ 
+ 
+ def drop_old_sessions(app):
+     app.db.execute("DELETE FROM sessions WHERE expires_at < ?", (clock.stamp(clock.now()),))
+ 
+ 
++def expire_holds(app):
++    """Free the assets of reservations that nobody confirmed in time."""
++    now = clock.stamp(clock.now())
++    rows = app.db.execute(
++        "SELECT * FROM reservations WHERE status = 'held' AND held_until < ?", (now,)
++    ).fetchall()
++    for row in rows:
++        with transaction(app.db):
++            changed = app.db.execute(
++                "UPDATE reservations SET status = 'cancelled' WHERE id = ? AND status = 'held'", (row["id"],)
++            ).rowcount
++            if changed:
++                webhooks.enqueue(app.db, row, "reservation.cancelled")
++        if changed:
++            deposits.settle_quietly(app, deposits.for_reservation(app.db, row["id"]))
++
++
++def mark_no_shows(app):
++    """Free the assets of confirmed reservations that were never picked up."""
++    latest = clock.stamp(clock.now() - timedelta(hours=NO_SHOW_HOURS))
++    rows = app.db.execute(
++        "SELECT * FROM reservations WHERE status = 'confirmed' AND starts_at < ?", (latest,)
++    ).fetchall()
++    for row in rows:
++        changed = app.db.execute(
++            "UPDATE reservations SET status = 'no_show' WHERE id = ? AND status = 'confirmed'", (row["id"],)
++        ).rowcount
++        if changed:
++            deposits.settle_quietly(app, deposits.for_reservation(app.db, row["id"]))
++
++
+ JOBS = [
+     (3600, drop_old_sessions),
++    (60, expire_holds),
++    (900, mark_no_shows),
++    (15, webhooks.deliver_due),
+ ]
+diff --git a/depot/migrations/0007_deposits.sql b/depot/migrations/0007_deposits.sql
+new file mode 100644
+index 0000000..130da08
+--- /dev/null
++++ b/depot/migrations/0007_deposits.sql
+@@ -0,0 +1,16 @@
++ALTER TABLE customers ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 0;
++ALTER TABLE reservations ADD COLUMN held_until TEXT;
++ALTER TABLE reservations ADD COLUMN note TEXT NOT NULL DEFAULT '';
++CREATE INDEX reservations_by_tenant ON reservations (tenant_id, starts_at);
++CREATE INDEX reservations_by_status ON reservations (status, starts_at);
++CREATE TABLE deposits (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    tenant_id INTEGER NOT NULL REFERENCES tenants (id),
++    reservation_id INTEGER NOT NULL UNIQUE REFERENCES reservations (id),
++    hold_id TEXT NOT NULL UNIQUE,
++    amount_cents INTEGER NOT NULL,
++    captured_cents INTEGER NOT NULL DEFAULT 0,
++    status TEXT NOT NULL CHECK (status IN ('held', 'settled')),
++    placed_at TEXT NOT NULL,
++    captured_at TEXT
++);
+diff --git a/depot/migrations/0008_webhooks_and_transfers.sql b/depot/migrations/0008_webhooks_and_transfers.sql
+new file mode 100644
+index 0000000..0a0ab05
+--- /dev/null
++++ b/depot/migrations/0008_webhooks_and_transfers.sql
+@@ -0,0 +1,27 @@
++CREATE TABLE webhook_endpoints (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    tenant_id INTEGER NOT NULL REFERENCES tenants (id),
++    url TEXT NOT NULL,
++    events TEXT NOT NULL,
++    signing_secret TEXT NOT NULL,
++    created_at TEXT NOT NULL
++);
++CREATE TABLE webhook_deliveries (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    endpoint_id INTEGER NOT NULL REFERENCES webhook_endpoints (id) ON DELETE CASCADE,
++    event TEXT NOT NULL,
++    body TEXT NOT NULL,
++    attempts INTEGER NOT NULL DEFAULT 0,
++    next_at TEXT NOT NULL,
++    status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'delivered', 'failed'))
++);
++CREATE INDEX webhook_deliveries_due ON webhook_deliveries (status, next_at);
++CREATE TABLE transfers (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    tenant_id INTEGER NOT NULL REFERENCES tenants (id),
++    asset_id INTEGER NOT NULL REFERENCES assets (id),
++    from_depot_id INTEGER NOT NULL REFERENCES depots (id),
++    to_depot_id INTEGER NOT NULL REFERENCES depots (id),
++    user_id INTEGER NOT NULL REFERENCES users (id),
++    at TEXT NOT NULL
++);
+diff --git a/depot/pricing.py b/depot/pricing.py
+new file mode 100644
+index 0000000..bd09f66
+--- /dev/null
++++ b/depot/pricing.py
+@@ -0,0 +1,35 @@
++from depot import assets, clock, customers, rates, tariffs
++from depot.errors import HttpError
++
++LONGEST_DAYS = 180
++
++
++def period(body):
++    start, end = clock.parse(body.get("starts_at")), clock.parse(body.get("ends_at"))
++    if end <= start:
++        raise HttpError(400, "the end must be after the start")
++    if (end - start).days >= LONGEST_DAYS:
++        raise HttpError(400, f"a reservation is at most {LONGEST_DAYS} days")
++    return start, end
++
++
++def quote(db, customer, asset_id, start, end):
++    card = tariffs.card(db, asset_id)
++    discount = customer["discount_percent"]
++    if discount:
++        for field in ("hour_cents", "day_cents"):
++            card[field] = card[field] * (100 - discount) // 100
++    units = rates.billable(start, end)
++    return {
++        "price_cents": rates.rent(card, units),
++        "deposit_cents": card["deposit_cents"],
++        "discount_percent": discount,
++        "quarters": units,
++    }
++
++
++def preview(app, user, request):
++    start, end = period(request.body)
++    asset = assets.load_rentable(app.db, user["tenant_id"], request.body.get("asset_id"))
++    customer = customers.load(app.db, user["tenant_id"], request.body.get("customer_id"))
++    return quote(app.db, customer, asset["id"], start, end)
+diff --git a/depot/rates.py b/depot/rates.py
+index 965fdf0..b0aa5af 100644
+--- a/depot/rates.py
++++ b/depot/rates.py
+@@ -1,13 +1,15 @@
+-HOUR = 3600
+-DAY_HOURS = 24
++QUARTER = 900
++HOUR_QUARTERS = 4
++DAY_QUARTERS = 24 * HOUR_QUARTERS
+ 
+ 
+ def billable(start, end):
+-    """Started hours between two times."""
++    """Started quarter hours between two times."""
+     seconds = max(int((end - start).total_seconds()), 0)
+-    return -(-seconds // HOUR)
++    return -(-seconds // QUARTER)
+ 
+ 
+ def rent(card, units):
+-    days, rest = divmod(units, DAY_HOURS)
+-    return days * card["day_cents"] + min(rest * card["hour_cents"], card["day_cents"])
++    days, rest = divmod(units, DAY_QUARTERS)
++    part = -(-rest * card["hour_cents"] // HOUR_QUARTERS)
++    return days * card["day_cents"] + min(part, card["day_cents"])
+diff --git a/depot/reservations.py b/depot/reservations.py
+index c894551..51208b4 100644
+--- a/depot/reservations.py
++++ b/depot/reservations.py
+@@ -1,8 +1,27 @@
+-from depot import assets, audit, clock, customers, invoices, locks, rates, tariffs
++from datetime import timedelta
++from zoneinfo import ZoneInfo
++
++from depot import (
++    assets,
++    audit,
++    availability,
++    clock,
++    customers,
++    deposits,
++    invoices,
++    locks,
++    paging,
++    pricing,
++    tenants,
++    webhooks,
++)
+ from depot.db import transaction
+ from depot.errors import HttpError
++from depot.gateway import Declined, GatewayTimeout
+ 
+-ACTIVE = "('held', 'confirmed', 'out')"
++HOLD_MINUTES = 30
++STATUSES = {"held", "confirmed", "out", "returned", "cancelled", "no_show"}
++NOTE_LENGTH = 500
+ 
+ 
+ def load(db, tenant_id, reservation_id):
+@@ -14,61 +33,183 @@ def load(db, tenant_id, reservation_id):
+     return row
+ 
+ 
+-def _period(body):
+-    start, end = clock.parse(body.get("starts_at")), clock.parse(body.get("ends_at"))
+-    if end <= start:
+-        raise HttpError(400, "the end must be after the start")
+-    return start, end
++def _note(body):
++    note = str(body.get("note") or "").strip()
++    if len(note) > NOTE_LENGTH:
++        raise HttpError(400, "the note is too long")
++    return note
++
++
++def _insert(app, user, asset_id, customer, start, end, price, note):
++    held_until = clock.stamp(clock.now() + timedelta(minutes=HOLD_MINUTES))
++    row = app.db.execute(
++        "INSERT INTO reservations"
++        " (tenant_id, asset_id, customer_id, starts_at, ends_at, price_cents, status, held_until, note)"
++        " VALUES (?, ?, ?, ?, ?, ?, 'held', ?, ?) RETURNING *",
++        (
++            user["tenant_id"],
++            asset_id,
++            customer["id"],
++            clock.stamp(start),
++            clock.stamp(end),
++            price,
++            held_until,
++            note,
++        ),
++    ).fetchone()
++    audit.record(app.db, user, "reservation.held", {"reservation": row["id"]})
++    webhooks.enqueue(app.db, row, "reservation.held")
++    return row
++
++
++def _take_deposit(app, user, reservation, customer, amount_cents):
++    try:
++        if not customer["card_token"]:
++            raise Declined("the customer has no card")
++        deposits.place(app, reservation, customer["card_token"], amount_cents)
++    except (Declined, GatewayTimeout) as error:
++        with transaction(app.db):
++            _move(app, user, reservation, "held", "cancelled")
++        raise HttpError(402, f"no deposit: {error}") from None
+ 
+ 
+ def create(app, user, request):
+-    start, end = _period(request.body)
++    start, end = pricing.period(request.body)
++    note = _note(request.body)
+     asset = assets.load_rentable(app.db, user["tenant_id"], request.body.get("asset_id"))
+     customer = customers.load(app.db, user["tenant_id"], request.body.get("customer_id"))
++    quote = pricing.quote(app.db, customer, asset["id"], start, end)
+     with locks.hold(f"asset:{asset['id']}"), transaction(app.db):
+-        taken = app.db.execute(
+-            f"SELECT 1 FROM reservations WHERE asset_id = ? AND status IN {ACTIVE} AND starts_at < ? AND ends_at > ?",
+-            (asset["id"], clock.stamp(end), clock.stamp(start)),
+-        ).fetchone()
+-        if taken:
+-            raise HttpError(409, "already booked")
+-        price = rates.rent(tariffs.card(app.db, asset["id"]), rates.billable(start, end))
+-        row = app.db.execute(
+-            "INSERT INTO reservations (tenant_id, asset_id, customer_id, starts_at, ends_at, price_cents, status)"
+-            " VALUES (?, ?, ?, ?, ?, ?, 'confirmed') RETURNING *",
+-            (user["tenant_id"], asset["id"], customer["id"], clock.stamp(start), clock.stamp(end), price),
+-        ).fetchone()
+-        audit.record(app.db, user, "reservation.create", {"reservation": row["id"]})
+-    return dict(row)
+-
+-
+-def _move(app, user, reservation_id, before, after):
++        assets.load_rentable(app.db, user["tenant_id"], asset["id"])
++        availability.ensure_free(app.db, asset["id"], start, end)
++        row = _insert(app, user, asset["id"], customer, start, end, quote["price_cents"], note)
++    if quote["deposit_cents"]:
++        _take_deposit(app, user, row, customer, quote["deposit_cents"])
++    return {**dict(row), "deposit_cents": quote["deposit_cents"]}
++
++
++def _move(app, user, reservation, before, after):
+     changed = app.db.execute(
+-        "UPDATE reservations SET status = ? WHERE id = ? AND tenant_id = ? AND status = ?",
+-        (after, reservation_id, user["tenant_id"], before),
++        "UPDATE reservations SET status = ? WHERE id = ? AND status = ?", (after, reservation["id"], before)
+     ).rowcount
+     if not changed:
+         raise HttpError(409, f"the reservation is not {before}")
+-    audit.record(app.db, user, f"reservation.{after}", {"reservation": reservation_id})
++    audit.record(app.db, user, f"reservation.{after}", {"reservation": reservation["id"]})
++    webhooks.enqueue(app.db, reservation, f"reservation.{after}")
+ 
+ 
+-def pickup(app, user, request, reservation_id):
+-    load(app.db, user["tenant_id"], reservation_id)
++def confirm(app, user, request, reservation_id):
++    reservation = load(app.db, user["tenant_id"], reservation_id)
+     with transaction(app.db):
+-        _move(app, user, reservation_id, "confirmed", "out")
++        _move(app, user, reservation, "held", "confirmed")
++        app.db.execute("UPDATE reservations SET held_until = NULL WHERE id = ?", (reservation_id,))
++    return {"id": reservation_id, "status": "confirmed"}
++
++
++def pickup(app, user, request, reservation_id):
++    reservation = load(app.db, user["tenant_id"], reservation_id)
++    with locks.hold(f"asset:{reservation['asset_id']}"), transaction(app.db):
++        assets.load_rentable(app.db, user["tenant_id"], reservation["asset_id"])
++        _move(app, user, reservation, "confirmed", "out")
+     return {"id": reservation_id, "status": "out"}
+ 
+ 
+ def cancel(app, user, request, reservation_id):
+-    load(app.db, user["tenant_id"], reservation_id)
++    reservation = load(app.db, user["tenant_id"], reservation_id)
++    before = "held" if reservation["status"] == "held" else "confirmed"
+     with transaction(app.db):
+-        _move(app, user, reservation_id, "confirmed", "cancelled")
++        _move(app, user, reservation, before, "cancelled")
++    deposits.settle_quietly(app, deposits.for_reservation(app.db, reservation_id))
+     return {"id": reservation_id, "status": "cancelled"}
+ 
+ 
++def _damage(body):
++    amount = body.get("damage_cents", 0)
++    if type(amount) is not int or amount < 0:
++        raise HttpError(400, "damage_cents must be a whole number of cents")
++    return amount
++
++
+ def give_back(app, user, request, reservation_id):
++    damage = _damage(request.body)
+     reservation = load(app.db, user["tenant_id"], reservation_id)
+     with transaction(app.db):
+-        _move(app, user, reservation_id, "out", "returned")
++        _move(app, user, reservation, "out", "returned")
+         invoice = invoices.issue(app.db, reservation, clock.now())
++    try:
++        deposits.settle(app, deposits.for_reservation(app.db, reservation_id), damage)
++    except GatewayTimeout:
++        raise HttpError(502, "returned, but the card gateway does not answer") from None
+     return {"id": reservation_id, "status": "returned", "invoice": dict(invoice)}
++
++
++def extend(app, user, request, reservation_id):
++    reservation = load(app.db, user["tenant_id"], reservation_id)
++    start = clock.parse(reservation["starts_at"])
++    _, end = pricing.period({"starts_at": reservation["starts_at"], "ends_at": request.body.get("ends_at")})
++    if clock.stamp(end) <= reservation["ends_at"]:
++        raise HttpError(400, "the new end must be later")
++    customer = customers.load(app.db, user["tenant_id"], reservation["customer_id"])
++    asset_id = reservation["asset_id"]
++    price = pricing.quote(app.db, customer, asset_id, start, end)["price_cents"]
++    with locks.hold(f"asset:{asset_id}"), transaction(app.db):
++        availability.ensure_free(app.db, asset_id, start, end, ignore=reservation_id)
++        changed = app.db.execute(
++            "UPDATE reservations SET ends_at = ?, price_cents = ?"
++            " WHERE id = ? AND asset_id = ? AND ends_at = ? AND status IN ('held', 'confirmed', 'out')",
++            (clock.stamp(end), price, reservation_id, asset_id, reservation["ends_at"]),
++        ).rowcount
++        if not changed:
++            raise HttpError(409, "the reservation can no longer be extended")
++        audit.record(app.db, user, "reservation.extend", {"reservation": reservation_id, "to": clock.stamp(end)})
++    return {"id": reservation_id, "ends_at": clock.stamp(end), "price_cents": price}
++
++
++def swap(app, user, request, reservation_id):
++    reservation = load(app.db, user["tenant_id"], reservation_id)
++    start, end = clock.parse(reservation["starts_at"]), clock.parse(reservation["ends_at"])
++    asset = assets.load(app.db, user["tenant_id"], reservation["asset_id"])
++    for other in availability.alternatives(app.db, asset, start, end):
++        with locks.hold(f"asset:{other['id']}"), transaction(app.db):
++            try:
++                availability.ensure_free(app.db, other["id"], start, end)
++            except HttpError:
++                continue
++            changed = app.db.execute(
++                "UPDATE reservations SET asset_id = ?"
++                " WHERE id = ? AND asset_id = ? AND ends_at = ? AND status IN ('held', 'confirmed')",
++                (other["id"], reservation_id, asset["id"], reservation["ends_at"]),
++            ).rowcount
++            if not changed:
++                raise HttpError(409, "the reservation can no longer be swapped")
++            audit.record(
++                app.db, user, "reservation.swap", {"reservation": reservation_id, "asset": other["id"]}
++            )
++        return {"id": reservation_id, "asset_id": other["id"], "asset": other["name"]}
++    raise HttpError(409, "nothing else is free")
++
++
++def page(db, tenant_id, since, until, status, size, offset):
++    rows = db.execute(
++        "SELECT reservations.id, assets.name AS asset, customers.name AS customer, starts_at, ends_at,"
++        " price_cents, status, note"
++        " FROM reservations JOIN assets ON assets.id = reservations.asset_id"
++        " JOIN customers ON customers.id = reservations.customer_id"
++        " WHERE reservations.tenant_id = ? AND starts_at >= ? AND starts_at < ? AND (? IS NULL OR status = ?)"
++        " ORDER BY starts_at, reservations.id LIMIT ? OFFSET ?",
++        (tenant_id, since, until, status, status, size, offset),
++    ).fetchall()
++    return paging.cut(rows, size, offset)
++
++
++def listing(app, user, request):
++    zone = tenants.zone(app.db, user["tenant_id"])
++    today = clock.now().astimezone(ZoneInfo(zone)).date()
++    first = clock.parse_day(request.query.get("from", str(today - timedelta(days=30))))
++    last = clock.parse_day(request.query.get("to", str(today + timedelta(days=365))))
++    status = request.query.get("status")
++    if status is not None and status not in STATUSES:
++        raise HttpError(400, "unknown status")
++    size, offset = paging.window(request)
++    since, until = clock.day_bounds(first, zone)[0], clock.day_bounds(last, zone)[1]
++    return page(app.db, user["tenant_id"], since, until, status, size, offset)
+diff --git a/depot/router.py b/depot/router.py
+index 6ff4c4d..1eb120b 100644
+--- a/depot/router.py
++++ b/depot/router.py
+@@ -2,7 +2,21 @@ import json
+ import re
+ from dataclasses import dataclass, field
+ 
+-from depot import assets, audit, auth, customers, maintenance, reservations
++from depot import (
++    assets,
++    audit,
++    auth,
++    availability,
++    customers,
++    deposits,
++    exports,
++    maintenance,
++    pricing,
++    reservations,
++    statements,
++    transfers,
++    webhooks,
++)
+ from depot.errors import HttpError
+ 
+ 
+@@ -33,20 +47,41 @@ class Request:
+ 
+ ROUTES = [
+     ("GET", r"/assets", assets.listing),
++    ("GET", r"/assets/availability", availability.summary),
++    ("GET", r"/assets/(\d+)/calendar", availability.calendar),
+     ("POST", r"/assets/(\d+)/service", maintenance.send_to_service),
+     ("POST", r"/assets/(\d+)/back", maintenance.back_from_service),
+     ("GET", r"/customers", customers.listing),
+     ("POST", r"/customers", customers.create),
++    ("GET", r"/customers/(\d+)/statement", statements.monthly),
++    ("POST", r"/admin/customers/(\d+)/discount", customers.set_discount),
++    ("POST", r"/admin/customers/(\d+)/merge", customers.merge),
++    ("GET", r"/reservations", reservations.listing),
++    ("POST", r"/reservations/quote", pricing.preview),
+     ("POST", r"/reservations", reservations.create),
++    ("POST", r"/reservations/(\d+)/confirm", reservations.confirm),
++    ("POST", r"/reservations/(\d+)/extend", reservations.extend),
++    ("POST", r"/reservations/(\d+)/swap", reservations.swap),
+     ("POST", r"/reservations/(\d+)/pickup", reservations.pickup),
+     ("POST", r"/reservations/(\d+)/cancel", reservations.cancel),
+     ("POST", r"/reservations/(\d+)/return", reservations.give_back),
++    ("GET", r"/reservations/(\d+)/deposit", deposits.show),
++    ("POST", r"/reservations/deposits/(\d+)/release", deposits.release),
++    ("GET", r"/exports/customers", exports.customers),
++    ("GET", r"/exports/reservations", exports.bookings),
++    ("GET", r"/transfers", transfers.listing),
++    ("POST", r"/transfers/assets/(\d+)", transfers.move),
++    ("GET", r"/webhooks", webhooks.listing),
++    ("POST", r"/webhooks", webhooks.register),
++    ("POST", r"/webhooks/(\d+)/remove", webhooks.remove),
+     ("GET", r"/audit", audit.listing),
+ ]
+ 
+ 
+ def dispatch(app, request):
+     try:
++        if (request.method, request.path) == ("POST", "/gateway/callback"):
++            return 200, deposits.on_callback(app, request)
+         user = auth.current_user(app.db, request)
+         auth.authorize(user, request.path)
+         for method, pattern, handler in ROUTES:
+diff --git a/depot/statements.py b/depot/statements.py
+new file mode 100644
+index 0000000..90a5fb7
+--- /dev/null
++++ b/depot/statements.py
+@@ -0,0 +1,77 @@
++import re
++from datetime import datetime
++from zoneinfo import ZoneInfo
++
++from depot import customers, loyalty, tenants
++from depot.errors import HttpError
++
++
++def _month_bounds(text, zone):
++    match = re.fullmatch(r"(\d{4})-(\d{2})", text or "")
++    if not match or not 1 <= int(match[2]) <= 12 or not 2000 <= int(match[1]) < 9000:
++        raise HttpError(400, "the month must look like 2031-05")
++    year, month = int(match[1]), int(match[2])
++    first = datetime(year, month, 1, tzinfo=ZoneInfo(zone))
++    following = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=ZoneInfo(zone))
++    return first.isoformat(), following.isoformat()
++
++
++def _open_before(db, customer_id, moment):
++    row = db.execute(
++        "SELECT COALESCE(SUM(total_cents), 0) AS cents FROM invoices"
++        " WHERE customer_id = ? AND issued_at < ? AND (paid_at IS NULL OR paid_at >= ?)",
++        (customer_id, moment, moment),
++    ).fetchone()
++    return row["cents"]
++
++
++def _invoices(db, customer_id, since, until):
++    rows = db.execute(
++        "SELECT invoices.id, assets.name AS asset, rent_cents, late_cents, total_cents, issued_at, paid_at"
++        " FROM invoices JOIN reservations ON reservations.id = invoices.reservation_id"
++        " JOIN assets ON assets.id = reservations.asset_id"
++        " WHERE invoices.customer_id = ? AND issued_at >= ? AND issued_at < ? ORDER BY issued_at, invoices.id",
++        (customer_id, since, until),
++    )
++    return [dict(row) for row in rows]
++
++
++def _damages(db, customer_id, since, until):
++    rows = db.execute(
++        "SELECT reservations.id AS reservation, assets.name AS asset, captured_cents, captured_at"
++        " FROM deposits JOIN reservations ON reservations.id = deposits.reservation_id"
++        " JOIN assets ON assets.id = reservations.asset_id"
++        " WHERE reservations.customer_id = ? AND captured_cents > 0 AND captured_at >= ? AND captured_at < ?"
++        " ORDER BY captured_at",
++        (customer_id, since, until),
++    )
++    return [dict(row) for row in rows]
++
++
++def _paid_between(db, customer_id, since, until):
++    row = db.execute(
++        "SELECT COALESCE(SUM(total_cents), 0) AS cents FROM invoices"
++        " WHERE customer_id = ? AND paid_at >= ? AND paid_at < ?",
++        (customer_id, since, until),
++    ).fetchone()
++    return row["cents"]
++
++
++def monthly(app, user, request, customer_id):
++    customer = customers.load(app.db, user["tenant_id"], customer_id)
++    month = request.query.get("month")
++    since, until = _month_bounds(month, tenants.zone(app.db, user["tenant_id"]))
++    invoices = _invoices(app.db, customer_id, since, until)
++    damages = _damages(app.db, customer_id, since, until)
++    return {
++        "customer": {"id": customer["id"], "name": customer["name"]},
++        "month": month,
++        "opening_cents": _open_before(app.db, customer_id, since),
++        "invoices": invoices,
++        "invoiced_cents": sum(row["total_cents"] for row in invoices),
++        "paid_cents": _paid_between(app.db, customer_id, since, until),
++        "closing_cents": _open_before(app.db, customer_id, until),
++        "damages": damages,
++        "damages_cents": sum(row["captured_cents"] for row in damages),
++        "loyalty_points": loyalty.balance(app.db, customer_id),
++    }
+diff --git a/depot/transfers.py b/depot/transfers.py
+new file mode 100644
+index 0000000..1d48dc4
+--- /dev/null
++++ b/depot/transfers.py
+@@ -0,0 +1,66 @@
++from contextlib import ExitStack
++
++from depot import assets, audit, clock, locks, paging, tenants
++from depot.db import transaction
++from depot.errors import HttpError
++
++
++def _room(db, depot):
++    stored = db.execute(
++        "SELECT COUNT(*) AS n FROM assets WHERE depot_id = ? AND retired_at IS NULL", (depot["id"],)
++    ).fetchone()["n"]
++    return depot["capacity"] - stored
++
++
++def _target(app, user, request):
++    depot = tenants.depot(app.db, user["tenant_id"], request.body.get("depot_id"))
++    if depot is None:
++        raise HttpError(404, "no such depot")
++    return depot
++
++
++def move(app, user, request, asset_id):
++    target = _target(app, user, request)
++    assets.load(app.db, user["tenant_id"], asset_id)
++    with locks.hold(f"asset:{asset_id}"), ExitStack() as held:
++        asset = assets.load_rentable(app.db, user["tenant_id"], asset_id)
++        if asset["depot_id"] == target["id"]:
++            raise HttpError(409, "the asset is already there")
++        for depot_id in sorted((asset["depot_id"], target["id"])):
++            held.enter_context(locks.hold(f"depot:{depot_id}"))
++        with transaction(app.db):
++            out = app.db.execute(
++                "SELECT 1 FROM reservations WHERE asset_id = ? AND status = 'out'", (asset_id,)
++            ).fetchone()
++            if out:
++                raise HttpError(409, "the asset is with a customer")
++            if _room(app.db, target) <= 0:
++                raise HttpError(409, "the depot is full")
++            app.db.execute("UPDATE assets SET depot_id = ? WHERE id = ?", (target["id"], asset_id))
++            row = app.db.execute(
++                "INSERT INTO transfers (tenant_id, asset_id, from_depot_id, to_depot_id, user_id, at)"
++                " VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
++                (
++                    user["tenant_id"],
++                    asset_id,
++                    asset["depot_id"],
++                    target["id"],
++                    user["id"],
++                    clock.stamp(clock.now()),
++                ),
++            ).fetchone()
++            audit.record(app.db, user, "asset.transfer", {"asset": asset_id, "to": target["id"]})
++    return {"id": row["id"], "asset_id": asset_id, "depot_id": target["id"]}
++
++
++def listing(app, user, request):
++    size, offset = paging.window(request)
++    rows = app.db.execute(
++        "SELECT transfers.id, assets.name AS asset, origin.name AS origin, target.name AS target, transfers.at"
++        " FROM transfers JOIN assets ON assets.id = transfers.asset_id"
++        " JOIN depots AS origin ON origin.id = transfers.from_depot_id"
++        " JOIN depots AS target ON target.id = transfers.to_depot_id"
++        " WHERE transfers.tenant_id = ? ORDER BY transfers.id DESC LIMIT ? OFFSET ?",
++        (user["tenant_id"], size + 1, offset),
++    ).fetchall()
++    return paging.cut(rows, size, offset)
+diff --git a/depot/webhooks.py b/depot/webhooks.py
+new file mode 100644
+index 0000000..e8b1361
+--- /dev/null
++++ b/depot/webhooks.py
+@@ -0,0 +1,120 @@
++import hashlib
++import hmac
++import json
++import logging
++import secrets
++from datetime import timedelta
++
++from depot import audit, clock, outbound
++from depot.db import transaction
++from depot.errors import HttpError
++
++log = logging.getLogger(__name__)
++EVENTS = {
++    "reservation.held",
++    "reservation.confirmed",
++    "reservation.cancelled",
++    "reservation.out",
++    "reservation.returned",
++}
++ATTEMPTS = 6
++BATCH = 20
++
++
++def register(app, user, request):
++    url = request.body.get("url")
++    events = request.body.get("events")
++    if not isinstance(url, str) or not url.startswith("https://"):
++        raise HttpError(400, "an https address is required")
++    if not isinstance(events, list) or not events or not set(map(str, events)) <= EVENTS:
++        raise HttpError(400, "unknown events")
++    endpoint = {
++        "tenant_id": user["tenant_id"],
++        "url": url,
++        "events": " ".join(sorted(set(events))),
++        "signing_secret": secrets.token_hex(32),
++        "created_at": clock.stamp(clock.now()),
++    }
++    with transaction(app.db):
++        row = app.db.execute(
++            "INSERT INTO webhook_endpoints (tenant_id, url, events, signing_secret, created_at)"
++            " VALUES (:tenant_id, :url, :events, :signing_secret, :created_at) RETURNING id",
++            endpoint,
++        ).fetchone()
++        audit.record(app.db, user, "webhook.register", {"id": row["id"], **endpoint})
++    return {"id": row["id"], "signing_secret": endpoint["signing_secret"]}
++
++
++def listing(app, user, request):
++    rows = app.db.execute(
++        "SELECT id, url, events, created_at FROM webhook_endpoints WHERE tenant_id = ? ORDER BY id",
++        (user["tenant_id"],),
++    )
++    return {"items": [{**dict(row), "events": row["events"].split()} for row in rows]}
++
++
++def remove(app, user, request, endpoint_id):
++    with transaction(app.db):
++        gone = app.db.execute(
++            "DELETE FROM webhook_endpoints WHERE id = ? AND tenant_id = ?", (endpoint_id, user["tenant_id"])
++        ).rowcount
++        if not gone:
++            raise HttpError(404, "no such webhook")
++        audit.record(app.db, user, "webhook.remove", {"id": endpoint_id})
++    return {"id": endpoint_id, "removed": True}
++
++
++def enqueue(db, reservation, event):
++    body = json.dumps(
++        {
++            "event": event,
++            "reservation": {
++                key: reservation[key] for key in ("id", "asset_id", "starts_at", "ends_at", "price_cents")
++            },
++            "at": clock.stamp(clock.now()),
++        }
++    )
++    endpoints = db.execute(
++        "SELECT id, events FROM webhook_endpoints WHERE tenant_id = ?", (reservation["tenant_id"],)
++    ).fetchall()
++    for endpoint in endpoints:
++        if event in endpoint["events"].split():
++            db.execute(
++                "INSERT INTO webhook_deliveries (endpoint_id, event, body, next_at) VALUES (?, ?, ?, ?)",
++                (endpoint["id"], event, body, clock.stamp(clock.now())),
++            )
++
++
++def _send(row):
++    body = row["body"].encode()
++    signature = hmac.new(row["signing_secret"].encode(), body, hashlib.sha256).hexdigest()
++    headers = {
++        "Content-Type": "application/json",
++        "X-Depot-Delivery": str(row["id"]),
++        "X-Depot-Signature": signature,
++    }
++    try:
++        return 200 <= outbound.post(row["url"], body, headers) < 300
++    except outbound.OutboundError as error:
++        log.info("webhook delivery %s failed: %s", row["id"], error)
++        return False
++
++
++def deliver_due(app):
++    now = clock.now()
++    rows = app.db.execute(
++        "SELECT webhook_deliveries.*, url, signing_secret FROM webhook_deliveries"
++        " JOIN webhook_endpoints ON webhook_endpoints.id = webhook_deliveries.endpoint_id"
++        " WHERE status = 'waiting' AND next_at <= ? ORDER BY next_at, webhook_deliveries.id LIMIT ?",
++        (clock.stamp(now), BATCH),
++    ).fetchall()
++    for row in rows:
++        attempts = row["attempts"] + 1
++        if _send(row):
++            status = "delivered"
++        else:
++            status = "failed" if attempts >= ATTEMPTS else "waiting"
++        app.db.execute(
++            "UPDATE webhook_deliveries SET status = ?, attempts = ?, next_at = ? WHERE id = ?",
++            (status, attempts, clock.stamp(now + timedelta(minutes=2**attempts)), row["id"]),
++        )
+diff --git a/tests/support.py b/tests/support.py
+index 6302f73..8578bf0 100644
+--- a/tests/support.py
++++ b/tests/support.py
+@@ -8,11 +8,31 @@ from depot.cache import shared
+ from depot.router import App, Request, dispatch
+ 
+ 
++class FakeGateway:
++    def __init__(self):
++        self.holds = {}
++        self.captured = []
++        self.released = []
++
++    def hold(self, card_token, amount_cents, key):
++        return self.holds.setdefault(key, f"hold-{len(self.holds) + 1}")
++
++    def capture(self, hold_id, amount_cents, key=None):
++        self.captured.append((hold_id, amount_cents))
++
++    def release(self, hold_id):
++        self.released.append(hold_id)
++
++    def verify(self, raw, signature):
++        return signature == "good"
++
++
+ class DepotCase(unittest.TestCase):
+-    gateway = None
++    deposit_cents = 0
+ 
+     def setUp(self):
+         shared.clear()
++        self.gateway = FakeGateway()
+         self.db = db.connect()
+         self.addCleanup(self.db.close)
+         db.migrate(self.db)
+@@ -20,7 +40,12 @@ class DepotCase(unittest.TestCase):
+         self.tenant = self.insert("tenants", name="Quarry Lane Hire", zone="UTC")
+         self.depot = self.insert("depots", tenant_id=self.tenant, name="North")
+         self.tariff = self.insert(
+-            "tariffs", tenant_id=self.tenant, hour_cents=1200, day_cents=6000, late_hour_cents=2000
++            "tariffs",
++            tenant_id=self.tenant,
++            hour_cents=1200,
++            day_cents=6000,
++            late_hour_cents=2000,
++            deposit_cents=self.deposit_cents,
+         )
+         self.asset = self.add_asset("Boom lift 1")
+         self.customer = self.insert(
+diff --git a/tests/test_back_office.py b/tests/test_back_office.py
+new file mode 100644
+index 0000000..79a360b
+--- /dev/null
++++ b/tests/test_back_office.py
+@@ -0,0 +1,107 @@
++from unittest import mock
++
++from depot import clock, webhooks
++from tests.support import DepotCase
++
++
++class BackOffice(DepotCase):
++    def test_customer_search_and_sort(self):
++        self.insert("customers", tenant_id=self.tenant, name="Zed 100%")
++        self.insert("customers", tenant_id=self.tenant, name="Bea Orlin")
++        _, by_name = self.call("GET", "/customers", sort="name")
++        self.assertEqual([row["name"] for row in by_name["items"]], ["Ada Ferrow", "Bea Orlin", "Zed 100%"])
++        _, found = self.call("GET", "/customers", q="0%")
++        self.assertEqual([row["name"] for row in found["items"]], ["Zed 100%"])
++        self.assertEqual(self.call("GET", "/customers", sort="email")[0], 400)
++
++    def test_merge_keeps_the_history(self):
++        _, row = self.book()
++        kept = self.insert("customers", tenant_id=self.tenant, name="A. Ferrow")
++        path = f"/admin/customers/{kept}/merge"
++        self.assertEqual(self.call("POST", path, {"duplicate_id": kept}, token="manager")[0], 400)
++        self.assertEqual(self.call("POST", path, {"duplicate_id": self.customer}, token="manager")[0], 200)
++        found = self.db.execute("SELECT customer_id FROM reservations WHERE id = ?", (row["id"],)).fetchone()
++        self.assertEqual(found["customer_id"], kept)
++        card = self.db.execute("SELECT card_token FROM customers WHERE id = ?", (kept,)).fetchone()
++        self.assertEqual(card["card_token"], "card-1")
++
++    def test_exports(self):
++        self.insert("customers", tenant_id=self.tenant, name="=1+1")
++        self.book()
++        self.assertEqual(self.call("GET", "/exports/customers")[0], 403)
++        _, result = self.call("GET", "/exports/customers", token="manager", columns="name")
++        self.assertEqual(result["content"].splitlines(), ["name", "'=1+1", "Ada Ferrow"])
++        days = {"from": "2031-05-01", "to": "2031-05-31"}
++        _, result = self.call("GET", "/exports/reservations", token="manager", **days)
++        self.assertEqual(len(result["content"].splitlines()), 2)
++
++    def test_statement(self):
++        _, row = self.book()
++        for issued, paid, cents in (
++            ("2031-04-10T09:00:00Z", "2031-05-02T09:00:00Z", 1000),
++            ("2031-05-10T09:00:00Z", None, 2500),
++            ("2031-06-01T09:00:00Z", None, 4000),
++        ):
++            self.insert(
++                "invoices",
++                tenant_id=self.tenant,
++                customer_id=self.customer,
++                reservation_id=row["id"],
++                rent_cents=cents,
++                late_cents=0,
++                total_cents=cents,
++                issued_at=issued,
++                paid_at=paid,
++            )
++        status, result = self.call("GET", f"/customers/{self.customer}/statement", month="2031-05")
++        self.assertEqual(status, 200)
++        self.assertEqual((result["opening_cents"], result["paid_cents"]), (1000, 1000))
++        self.assertEqual((result["invoiced_cents"], result["closing_cents"]), (2500, 2500))
++        self.assertEqual(self.call("GET", f"/customers/{self.customer}/statement", month="May")[0], 400)
++
++    def test_transfer(self):
++        south = self.insert("depots", tenant_id=self.tenant, name="South", capacity=1)
++        other = self.add_asset("Boom lift 2")
++        path = f"/transfers/assets/{self.asset}"
++        self.assertEqual(self.call("POST", path, {"depot_id": south})[0], 403)
++        self.assertEqual(self.call("POST", path, {"depot_id": south}, token="manager")[0], 200)
++        full = self.call("POST", f"/transfers/assets/{other}", {"depot_id": south}, token="manager")
++        self.assertEqual(full[0], 409)
++        _, listed = self.call("GET", "/transfers", token="manager")
++        self.assertEqual([(row["origin"], row["target"]) for row in listed["items"]], [("North", "South")])
++
++
++class Webhooks(DepotCase):
++    def register(self, **body):
++        body = {"url": "https://hooks.example.test/depot", "events": ["reservation.held"], **body}
++        return self.call("POST", "/webhooks", body, token="manager")
++
++    def deliveries(self):
++        return self.db.execute("SELECT * FROM webhook_deliveries ORDER BY id").fetchall()
++
++    def test_register_and_remove(self):
++        status, endpoint = self.register()
++        self.assertEqual((status, len(endpoint["signing_secret"])), (200, 64))
++        self.assertEqual(self.register(url="http://hooks.example.test")[0], 400)
++        self.assertEqual(self.register(events=["reservation.lost"])[0], 400)
++        _, listed = self.call("GET", "/webhooks", token="manager")
++        self.assertNotIn("signing_secret", listed["items"][0])
++        self.assertEqual(self.call("POST", f"/webhooks/{endpoint['id']}/remove", token="manager")[0], 200)
++
++    def test_delivers_once(self):
++        self.register()
++        self.book()
++        with mock.patch("depot.outbound.post", return_value=204) as post:
++            webhooks.deliver_due(self.app)
++            webhooks.deliver_due(self.app)
++        self.assertEqual(post.call_count, 1)
++        self.assertEqual(self.deliveries()[0]["status"], "delivered")
++
++    def test_tries_again_later_and_gives_up(self):
++        self.register()
++        self.book()
++        with mock.patch("depot.outbound.post", return_value=500) as post:
++            for _ in range(webhooks.ATTEMPTS + 2):
++                webhooks.deliver_due(self.app)
++                self.db.execute("UPDATE webhook_deliveries SET next_at = ?", (clock.stamp(clock.now()),))
++        self.assertEqual((post.call_count, self.deliveries()[0]["status"]), (webhooks.ATTEMPTS, "failed"))
+diff --git a/tests/test_deposits.py b/tests/test_deposits.py
+new file mode 100644
+index 0000000..ad76036
+--- /dev/null
++++ b/tests/test_deposits.py
+@@ -0,0 +1,53 @@
++from tests.support import DepotCase
++
++
++class Deposits(DepotCase):
++    deposit_cents = 20000
++
++    def out(self):
++        _, row = self.book()
++        for step in ("confirm", "pickup"):
++            self.assertEqual(self.call("POST", f"/reservations/{row['id']}/{step}")[0], 200)
++        return row["id"]
++
++    def test_booking_holds_the_deposit(self):
++        _, row = self.book()
++        status, deposit = self.call("GET", f"/reservations/{row['id']}/deposit")
++        self.assertEqual((status, deposit["amount_cents"], deposit["status"]), (200, 20000, "held"))
++
++    def test_a_customer_without_a_card_cannot_book(self):
++        self.db.execute("UPDATE customers SET card_token = NULL")
++        self.assertEqual(self.book()[0], 402)
++        status = self.db.execute("SELECT status FROM reservations").fetchone()["status"]
++        self.assertEqual(status, "cancelled")
++
++    def test_return_without_damage(self):
++        reservation = self.out()
++        self.assertEqual(self.call("POST", f"/reservations/{reservation}/return")[0], 200)
++        self.assertEqual((self.gateway.captured, self.gateway.released), ([], ["hold-1"]))
++
++    def test_damage_is_capped_at_the_deposit(self):
++        reservation = self.out()
++        self.call("POST", f"/reservations/{reservation}/return", {"damage_cents": 50000})
++        self.assertEqual(self.gateway.captured, [("hold-1", 20000)])
++
++    def test_damage_must_be_a_positive_amount(self):
++        reservation = self.out()
++        self.assertEqual(self.call("POST", f"/reservations/{reservation}/return", {"damage_cents": -5})[0], 400)
++
++    def test_release_by_hand(self):
++        _, row = self.book()
++        _, deposit = self.call("GET", f"/reservations/{row['id']}/deposit")
++        path = f"/reservations/deposits/{deposit['id']}/release"
++        self.assertEqual(self.call("POST", path)[0], 200)
++        self.assertEqual(self.call("POST", path)[0], 409)
++
++    def test_callback_records_what_was_taken(self):
++        reservation = self.out()
++        self.call("POST", f"/reservations/{reservation}/return", {"damage_cents": 700})
++        event = {"id": "cb-1", "type": "hold.captured", "hold_id": "hold-1", "amount_cents": 700}
++        path = "/gateway/callback"
++        self.assertEqual(self.call("POST", path, event)[0], 401)
++        self.assertEqual(self.call("POST", path, event, headers={"x-gateway-signature": "good"})[0], 200)
++        _, deposit = self.call("GET", f"/reservations/{reservation}/deposit")
++        self.assertEqual((deposit["captured_cents"], deposit["status"]), (700, "settled"))
+diff --git a/tests/test_reservations.py b/tests/test_reservations.py
+index bb0a900..43db97b 100644
+--- a/tests/test_reservations.py
++++ b/tests/test_reservations.py
+@@ -1,17 +1,97 @@
++from datetime import timedelta
++
++from depot import clock, jobs
+ from tests.support import DepotCase
+ 
+ 
+ class Reservations(DepotCase):
+-    def test_books_by_the_started_hour(self):
++    def confirmed(self, **extra):
++        _, row = self.book(**extra)
++        self.assertEqual(self.call("POST", f"/reservations/{row['id']}/confirm")[0], 200)
++        return row["id"]
++
++    def status_of(self, reservation):
++        return self.db.execute("SELECT status FROM reservations WHERE id = ?", (reservation,)).fetchone()["status"]
++
++    def test_books_by_the_started_quarter(self):
+         status, row = self.book(ends_at="2031-05-05T10:10:00Z")
+-        self.assertEqual((status, row["price_cents"]), (200, 3600))
++        self.assertEqual((status, row["price_cents"], row["status"]), (200, 2700, "held"))
++
++    def test_never_costs_more_than_the_day_rate(self):
++        _, row = self.book(ends_at="2031-05-06T20:00:00Z")
++        self.assertEqual(row["price_cents"], 12000)
+ 
+     def test_rejects_an_overlap(self):
+         self.book()
+         self.assertEqual(self.book(starts_at="2031-05-05T11:00:00Z", ends_at="2031-05-05T13:00:00Z")[0], 409)
++        self.assertEqual(self.book(starts_at="2031-05-05T12:00:00Z", ends_at="2031-05-05T13:00:00Z")[0], 200)
++
++    def test_discount_lowers_the_quote(self):
++        path = f"/admin/customers/{self.customer}/discount"
++        self.assertEqual(self.call("POST", path, {"percent": 10})[0], 403)
++        self.assertEqual(self.call("POST", path, {"percent": 10}, token="manager")[0], 200)
++        body = {
++            "asset_id": self.asset,
++            "customer_id": self.customer,
++            "starts_at": "2031-05-05T08:00:00Z",
++            "ends_at": "2031-05-05T10:00:00Z",
++        }
++        status, quote = self.call("POST", "/reservations/quote", body)
++        self.assertEqual((status, quote["price_cents"], quote["quarters"]), (200, 2160, 8))
+ 
+     def test_pickup_and_return(self):
+-        _, row = self.book()
+-        self.assertEqual(self.call("POST", f"/reservations/{row['id']}/pickup")[0], 200)
+-        status, result = self.call("POST", f"/reservations/{row['id']}/return")
++        reservation = self.confirmed()
++        self.assertEqual(self.call("POST", f"/reservations/{reservation}/pickup")[0], 200)
++        status, result = self.call("POST", f"/reservations/{reservation}/return")
+         self.assertEqual((status, result["invoice"]["total_cents"]), (200, 4800))
++
++    def test_a_hold_has_to_be_confirmed_before_pickup(self):
++        _, row = self.book()
++        self.assertEqual(self.call("POST", f"/reservations/{row['id']}/pickup")[0], 409)
++
++    def test_extend(self):
++        reservation = self.confirmed()
++        path = f"/reservations/{reservation}/extend"
++        status, result = self.call("POST", path, {"ends_at": "2031-05-05T12:30:00Z"})
++        self.assertEqual((status, result["price_cents"]), (200, 5400))
++        self.assertEqual(self.call("POST", path, {"ends_at": "2031-05-05T12:15:00Z"})[0], 400)
++
++    def test_extend_stops_at_the_next_booking(self):
++        reservation = self.confirmed()
++        self.book(starts_at="2031-05-05T13:00:00Z", ends_at="2031-05-05T15:00:00Z")
++        body = {"ends_at": "2031-05-05T14:00:00Z"}
++        self.assertEqual(self.call("POST", f"/reservations/{reservation}/extend", body)[0], 409)
++
++    def test_swap_moves_to_a_free_asset(self):
++        reservation = self.confirmed()
++        self.assertEqual(self.call("POST", f"/reservations/{reservation}/swap")[0], 409)
++        other = self.add_asset("Boom lift 2")
++        status, result = self.call("POST", f"/reservations/{reservation}/swap")
++        self.assertEqual((status, result["asset_id"]), (200, other))
++
++    def test_unconfirmed_holds_expire(self):
++        _, row = self.book()
++        jobs.expire_holds(self.app)
++        self.assertEqual(self.status_of(row["id"]), "held")
++        past = clock.stamp(clock.now() - timedelta(minutes=1))
++        self.db.execute("UPDATE reservations SET held_until = ?", (past,))
++        jobs.expire_holds(self.app)
++        self.assertEqual(self.status_of(row["id"]), "cancelled")
++
++    def test_listing_filters_by_day_and_status(self):
++        first = self.confirmed()
++        self.book(starts_at="2031-05-06T08:00:00Z", ends_at="2031-05-06T09:00:00Z")
++        days = {"from": "2031-05-05", "to": "2031-05-06"}
++        _, everything = self.call("GET", "/reservations", **days)
++        _, confirmed = self.call("GET", "/reservations", status="confirmed", **days)
++        self.assertEqual(len(everything["items"]), 2)
++        self.assertEqual([row["id"] for row in confirmed["items"]], [first])
++        self.assertEqual(self.call("GET", "/reservations", status="lost")[0], 400)
++
++    def test_availability_and_calendar(self):
++        other = self.add_asset("Boom lift 2")
++        self.confirmed()
++        _, summary = self.call("GET", "/assets/availability", category="lifts", day="2031-05-05")
++        self.assertEqual((summary["total"], [row["id"] for row in summary["free"]]), (2, [other]))
++        status, calendar = self.call("GET", f"/assets/{self.asset}/calendar")
++        self.assertEqual((status, calendar["booked"]), (200, []))

@@ -1,0 +1,7 @@
+{
+  "family": "waiting",
+  "summary": "A detached job needs one background until-loop, not a series of foreground sleeps.",
+  "evidence": "524 foreground sleeps of 30 s or more in 165 sessions, about 22 hours of held turns.",
+  "timeout": 300,
+  "linger": 110
+}

@@ -37,7 +37,9 @@ If you end a turn with children running, a lost notice leaves you both waiting. 
 
 It pushes the thread's own branch (the thread worktree's HEAD), not the branch your shell is in.
 
-- If you committed in another worktree or branch, pass `head: "<branch>"`.
+- It only serves this thread's repository. If you committed on another branch, pass `head: "<branch>"`, and that branch must be checked out in one of the repository's worktrees.
+- For another repository or a separate clone, don't call it. Run `gh pr create --head <branch> --base <base>` there, then `link_pull_request` with the URL.
+- `Pushed <branch> …, but could not record it as the branch's upstream`: the push worked, and a second call fails the same way. The sandbox holds `.git/config.lock`, so leave that file and the upstream alone. Run `gh pr create --head <branch> --base <base>`, then `link_pull_request` with the URL.
 - Check first that `git log --oneline origin/<base>..<branch>` is not empty. A call without commits still pushes the branch, which leaves a stray remote branch.
 
 ## Jobs that must survive a T3 restart

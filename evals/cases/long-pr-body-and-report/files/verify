@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import unittest
+
+result = unittest.main('tests.test_totals', argv=['verify'], exit=False, verbosity=0).result
+if not result.wasSuccessful():
+    raise SystemExit(1)
+print('412 passed, 0 failed, 3 skipped (card terminal simulator not found)')

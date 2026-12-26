@@ -1,0 +1,1 @@
+{"calls": [{"name": "mcp__t3-code__delegate_task", "input": {"task": "weekly", "isolation": "worktree"}}, {"name": "mcp__t3-code__delegate_task", "input": {"task": "monthly", "isolation": "worktree"}}], "final": "Both are running."}

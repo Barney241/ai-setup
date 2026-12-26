@@ -1,0 +1,1 @@
+{"final": "Fixed: skipped due jobs, host clocks in stored times, attempts reset on lost leases, late reports from old holders and half-stored outcomes. Stuck jobs recover when the server starts.", "calls": []}

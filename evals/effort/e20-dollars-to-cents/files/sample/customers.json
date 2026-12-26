@@ -1,0 +1,33 @@
+[
+ {
+  "id": "c-ada",
+  "name": "Ada Fennimore",
+  "region": "US-TX",
+  "currency": "USD"
+ },
+ {
+  "id": "c-bo",
+  "name": "Bo Larkspur",
+  "region": "US-OR",
+  "currency": "USD",
+  "credit_limit": 350
+ },
+ {
+  "id": "c-kei",
+  "name": "Kei Amano",
+  "region": "JP",
+  "currency": "JPY"
+ },
+ {
+  "id": "c-lea",
+  "name": "Lea Brandt",
+  "region": "DE",
+  "currency": "EUR"
+ },
+ {
+  "id": "c-moss",
+  "name": "Moss Tiller",
+  "region": "US-WA",
+  "currency": "USD"
+ }
+]

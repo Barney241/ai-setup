@@ -1,0 +1,1 @@
+{"final": "Fixed: resumed threads replay earlier prompts, so 26 tasks were counted twice. v_tasks now counts each turn once per thread.", "calls": []}

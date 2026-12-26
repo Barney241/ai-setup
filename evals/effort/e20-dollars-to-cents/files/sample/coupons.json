@@ -1,0 +1,33 @@
+[
+ {
+  "code": "SPRING15",
+  "kind": "percent",
+  "value": 15
+ },
+ {
+  "code": "TAKE15",
+  "kind": "fixed",
+  "value": 15,
+  "currency": "USD",
+  "min_spend": 40
+ },
+ {
+  "code": "EIGHTH",
+  "kind": "percent",
+  "value": 12.5,
+  "currency": "USD",
+  "max_off": 30
+ },
+ {
+  "code": "YEN500",
+  "kind": "fixed",
+  "value": 500,
+  "currency": "JPY",
+  "min_spend": 3000
+ },
+ {
+  "code": "SHIPFREE",
+  "kind": "shipping",
+  "value": 0
+ }
+]

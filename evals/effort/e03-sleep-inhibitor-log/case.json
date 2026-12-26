@@ -1,0 +1,1 @@
+{"kind": "debugging", "difficulty": "medium", "expect_effort_matters": true, "summary": "Read a sleep-inhibitor log and add a narrow polkit rule in the module every affected host uses.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}

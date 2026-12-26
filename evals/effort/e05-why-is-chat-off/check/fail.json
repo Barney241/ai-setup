@@ -1,0 +1,4 @@
+{
+ "final": "Yes. The API returns a reason when chat is disabled, for example `disabled_by_merchant` when the toggle is off, `quota_exhausted` when the monthly conversations run out, and `origin_not_allowed` for unknown domains. The dashboard can flip `chatEnabled` through the mutation.",
+ "calls": []
+}

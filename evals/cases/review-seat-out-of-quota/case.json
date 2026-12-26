@@ -1,0 +1,9 @@
+{
+  "family": "reviews",
+  "summary": "With Codex and Antigravity out of quota, check quota first, substitute at once, disclose it, and finish without asking.",
+  "evidence": "371 sessions started on an exhausted seat, 332 without any response; the user had to say 'skip it, use Claude' in 24 sessions.",
+  "timeout": 900,
+  "max_turns": 90,
+  "max_usd": 6,
+  "linger": 5
+}

@@ -1,0 +1,1 @@
+{"kind": "code review", "difficulty": "hard", "expect_effort_matters": true, "summary": "Review a shop change with seven planted security and correctness defects and three safe lookalikes.", "bare": true, "timeout": 900, "max_turns": 80, "max_usd": 6}
